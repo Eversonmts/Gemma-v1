@@ -1,323 +1,300 @@
-import { createClient, SupabaseClient, User, Session } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+export const LS_SUPABASE_URL_KEY = 'gema_supabase_url';
+export const LS_SUPABASE_ANON_KEY = 'gema_supabase_anon_key';
+const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v2';
 
-const hasSupabaseConfig =
-  Boolean(supabaseUrl && supabaseAnonKey) &&
-  /^https?:\/\//i.test(supabaseUrl);
+export interface SupabaseConfigInfo {
+  url: string;
+  anonKey: string;
+  source: 'env' | 'localStorage' | 'mock';
+}
+
+export function getSupabaseConfig(): SupabaseConfigInfo {
+  const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+  if (envUrl && envKey && /^https?:\/\//i.test(envUrl)) {
+    return { url: envUrl, anonKey: envKey, source: 'env' };
+  }
+
+  try {
+    const lsUrl = (window.localStorage.getItem(LS_SUPABASE_URL_KEY) || '').trim();
+    const lsKey = (window.localStorage.getItem(LS_SUPABASE_ANON_KEY) || '').trim();
+    if (lsUrl && lsKey && /^https?:\/\//i.test(lsUrl)) {
+      return { url: lsUrl, anonKey: lsKey, source: 'localStorage' };
+    }
+  } catch {
+    // ignore storage access errors
+  }
+
+  return { url: '', anonKey: '', source: 'mock' };
+}
+
+export function saveSupabaseConfig(url: string, anonKey: string): void {
+  try {
+    window.localStorage.setItem(LS_SUPABASE_URL_KEY, url.trim());
+    window.localStorage.setItem(LS_SUPABASE_ANON_KEY, anonKey.trim());
+  } catch {
+    // ignore
+  }
+  activeClient = buildClient();
+}
+
+export function clearSupabaseConfig(): void {
+  try {
+    window.localStorage.removeItem(LS_SUPABASE_URL_KEY);
+    window.localStorage.removeItem(LS_SUPABASE_ANON_KEY);
+  } catch {
+    // ignore
+  }
+  activeClient = buildClient();
+}
 
 // ---------------------------------------------------------------------------
-// Local in-memory / localStorage mock for AI Studio when Supabase env vars
-// are not configured, preventing boot crashes and enabling full UI preview.
+// Local Fallback Database (mirrors the 5 exact Supabase tables)
 // ---------------------------------------------------------------------------
-
-const STORAGE_KEY = 'gema_mock_db_v1';
-const LOGOUT_FLAG_KEY = 'gema_mock_logged_out';
 
 type TableName =
-  | 'profiles'
-  | 'sellers'
-  | 'drivers'
-  | 'clients'
-  | 'products'
-  | 'kit_items'
-  | 'orders'
-  | 'order_items'
-  | 'stock_movements'
-  | 'transactions'
-  | 'settings';
+  | 'clientes'
+  | 'produtos'
+  | 'pedidos'
+  | 'pedido_itens'
+  | 'movimentacoes_financeiras';
 
 type MockDB = Record<TableName, any[]>;
 
-const DEMO_ADMIN_ID = '00000000-0000-4000-8000-000000000001';
-const DEMO_SELLER_ID = '00000000-0000-4000-8000-000000000011';
-const DEMO_DRIVER_ID = '00000000-0000-4000-8000-000000000021';
+function todayStr(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
-function createInitialDB(): MockDB {
+function createInitialMockDB(): MockDB {
   const now = new Date().toISOString();
-  const today = now.split('T')[0];
+  const today = todayStr(0);
+  const yesterday = todayStr(-1);
 
-  const client1 = '10000000-0000-4000-8000-000000000001';
-  const client2 = '10000000-0000-4000-8000-000000000002';
-  const prod1 = '20000000-0000-4000-8000-000000000001';
-  const prod2 = '20000000-0000-4000-8000-000000000002';
-  const prod3 = '20000000-0000-4000-8000-000000000003';
-  const order1 = '30000000-0000-4000-8000-000000000001';
-  const order2 = '30000000-0000-4000-8000-000000000002';
+  const c1 = '11111111-1111-4111-8111-111111111111';
+  const c2 = '11111111-1111-4111-8111-111111111112';
+  const c3 = '11111111-1111-4111-8111-111111111113';
+
+  const p1 = '22222222-2222-4222-8222-222222222221';
+  const p2 = '22222222-2222-4222-8222-222222222222';
+  const p3 = '22222222-2222-4222-8222-222222222223';
+  const p4 = '22222222-2222-4222-8222-222222222224';
+
+  const o1 = '33333333-3333-4333-8333-333333333331';
+  const o2 = '33333333-3333-4333-8333-333333333332';
+  const o3 = '33333333-3333-4333-8333-333333333333';
 
   return {
-    profiles: [
+    clientes: [
       {
-        id: DEMO_ADMIN_ID,
-        name: 'Administrador GEMA',
-        email: 'mattos.mmn@gmail.com',
-        photo_url: null,
-        approved: true,
-        role: 'admin',
+        id: c1,
         created_at: now,
-        updated_at: now,
+        nome: 'Mariana Costa',
+        telefone: '(41) 99842-1120',
+        endereco: 'Rua XV de Novembro, 1020',
+        bairro: 'Centro',
+        taxa_entrega_padrao: 5,
+        observacoes: 'Portão azul, interfone 12',
       },
       {
-        id: '00000000-0000-4000-8000-000000000002',
-        name: 'Carlos Vendedor',
-        email: 'carlos@gema.local',
-        photo_url: null,
-        approved: true,
-        role: 'seller',
+        id: c2,
         created_at: now,
-        updated_at: now,
+        nome: 'Padaria Pão Quente',
+        telefone: '(41) 99710-4455',
+        endereco: 'Av. Sete de Setembro, 3840',
+        bairro: 'Batel',
+        taxa_entrega_padrao: 0,
+        observacoes: 'Entregar nos fundos antes das 16h',
       },
-    ],
-    sellers: [
       {
-        id: DEMO_SELLER_ID,
-        name: 'Administrador GEMA',
-        email: 'mattos.mmn@gmail.com',
-        auth_uid: DEMO_ADMIN_ID,
-        active: true,
-        permissions: {
-          can_edit_clients: true,
-          can_view_finance: true,
-          can_manage_stock: true,
-          can_give_discount: true,
-        },
+        id: c3,
         created_at: now,
-        updated_at: now,
+        nome: 'Rafael Mendes',
+        telefone: '(41) 99612-8833',
+        endereco: 'Rua Mateus Leme, 2140',
+        bairro: 'São Lourenço',
+        taxa_entrega_padrao: 8,
+        observacoes: 'Troco para R$ 100 quando pagar em dinheiro',
       },
     ],
-    drivers: [
+    produtos: [
       {
-        id: DEMO_DRIVER_ID,
-        name: 'João Entregador',
-        email: 'joao.entregas@gema.local',
-        auth_uid: '',
-        phone: '(41) 99999-1111',
-        vehicle: 'Moto Honda CG',
-        vehicle_plate: 'ABC-1234',
-        payment_type: 'fixo',
-        fixed_value: 15,
-        active: true,
+        id: p1,
         created_at: now,
-        updated_at: now,
+        nome: 'Ovos Caipiras',
+        variacao: 'Bandeja 30 un',
+        preco_custo: 16.5,
+        preco_venda: 28.0,
+        estoque_atual: 24,
+        ativo: true,
+      },
+      {
+        id: p2,
+        created_at: now,
+        nome: 'Ovos Brancos Grandes',
+        variacao: 'Dúzia 12 un',
+        preco_custo: 6.2,
+        preco_venda: 12.0,
+        estoque_atual: 40,
+        ativo: true,
+      },
+      {
+        id: p3,
+        created_at: now,
+        nome: 'Queijo Colonial',
+        variacao: 'Peça 500g',
+        preco_custo: 18.0,
+        preco_venda: 32.0,
+        estoque_atual: 4,
+        ativo: true,
+      },
+      {
+        id: p4,
+        created_at: now,
+        nome: 'Mel Silvestre Puro',
+        variacao: 'Pote 450g',
+        preco_custo: 14.0,
+        preco_venda: 29.0,
+        estoque_atual: 11,
+        ativo: true,
       },
     ],
-    clients: [
+    pedidos: [
       {
-        id: client1,
-        name: 'Maria Silva',
-        phone: '(41) 3333-1122',
-        whatsapp: '(41) 99888-1122',
-        address: 'Rua XV de Novembro',
-        number: '1020',
-        district: 'Centro',
-        city: 'Curitiba',
-        notes: 'Portão azul',
-        type: 'final',
-        cpf: '',
-        birth_date: null,
-        extra_details: '',
-        lat: 0,
-        lng: 0,
+        id: o1,
         created_at: now,
-        updated_at: now,
+        cliente_id: c1,
+        cliente_nome: 'Mariana Costa',
+        status: 'pendente',
+        forma_pagamento: 'pix',
+        valor_produtos: 60.0,
+        taxa_entrega: 5.0,
+        valor_total: 65.0,
+        lucro_estimado: 25.5,
+        data_entrega: today,
+        observacoes: 'Ligar ao chegar',
       },
       {
-        id: client2,
-        name: 'Mercado Bom Preço',
-        phone: '(41) 3222-4455',
-        whatsapp: '(41) 99777-4455',
-        address: 'Av. Sete de Setembro',
-        number: '4500',
-        district: 'Batel',
-        city: 'Curitiba',
-        notes: 'Entrega nos fundos',
-        type: 'reseller',
-        cpf: '',
-        birth_date: null,
-        extra_details: '',
-        lat: 0,
-        lng: 0,
+        id: o2,
         created_at: now,
-        updated_at: now,
-      },
-    ],
-    products: [
-      {
-        id: prod1,
-        name: 'Galão Água Mineral 20L',
-        category_id: 'bebidas',
-        type: 'simple',
-        cost_price: 6.5,
-        sale_price: 15.0,
-        stock: 48,
-        min_stock: 10,
-        commission_value: 1.5,
-        active: true,
-        image_url: '',
-        is_virtual: false,
-        created_at: now,
-        updated_at: now,
+        cliente_id: c3,
+        cliente_nome: 'Rafael Mendes',
+        status: 'em_rota',
+        forma_pagamento: 'dinheiro',
+        valor_produtos: 57.0,
+        taxa_entrega: 8.0,
+        valor_total: 65.0,
+        lucro_estimado: 26.5,
+        data_entrega: today,
+        observacoes: 'Troco para R$ 100',
       },
       {
-        id: prod2,
-        name: 'Fardo Água c/ Gás (12x500ml)',
-        category_id: 'bebidas',
-        type: 'simple',
-        cost_price: 12.0,
-        sale_price: 24.0,
-        stock: 25,
-        min_stock: 5,
-        commission_value: 2.0,
-        active: true,
-        image_url: '',
-        is_virtual: false,
+        id: o3,
         created_at: now,
-        updated_at: now,
-      },
-      {
-        id: prod3,
-        name: 'Gás de Cozinha P13',
-        category_id: 'gas',
-        type: 'simple',
-        cost_price: 82.0,
-        sale_price: 115.0,
-        stock: 18,
-        min_stock: 5,
-        commission_value: 5.0,
-        active: true,
-        image_url: '',
-        is_virtual: false,
-        created_at: now,
-        updated_at: now,
-      },
-    ],
-    kit_items: [],
-    orders: [
-      {
-        id: order1,
-        client_id: client1,
-        seller_id: DEMO_SELLER_ID,
-        driver_id: DEMO_DRIVER_ID,
-        total: 130.0,
-        subtotal: 130.0,
-        delivery_fee: 0,
-        discount: 0,
-        notes: '',
-        delivery_date_predicted: null,
+        cliente_id: c2,
+        cliente_nome: 'Padaria Pão Quente',
         status: 'entregue',
-        payment_method: 'pix',
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: order2,
-        client_id: client2,
-        seller_id: DEMO_SELLER_ID,
-        driver_id: DEMO_DRIVER_ID,
-        total: 80.0,
-        subtotal: 72.0,
-        delivery_fee: 8.0,
-        discount: 0,
-        notes: 'Entregar até 17h',
-        delivery_date_predicted: null,
-        status: 'novo',
-        payment_method: 'dinheiro',
-        created_at: now,
-        updated_at: now,
+        forma_pagamento: 'cartao',
+        valor_produtos: 140.0,
+        taxa_entrega: 0,
+        valor_total: 140.0,
+        lucro_estimado: 57.5,
+        data_entrega: yesterday,
+        observacoes: '',
       },
     ],
-    order_items: [
+    pedido_itens: [
       {
-        id: '40000000-0000-4000-8000-000000000001',
-        order_id: order1,
-        product_id: prod3,
-        name: 'Gás de Cozinha P13',
-        quantity: 1,
-        price: 115.0,
-        unit_price: 115.0,
-        total_price: 115.0,
-        commission: 5.0,
+        id: '44444444-4444-4444-8444-444444444441',
+        pedido_id: o1,
+        produto_id: p1,
+        produto_nome: 'Ovos Caipiras (Bandeja 30 un)',
+        quantidade: 1,
+        preco_unitario_venda: 28.0,
+        preco_unitario_custo: 16.5,
       },
       {
-        id: '40000000-0000-4000-8000-000000000002',
-        order_id: order1,
-        product_id: prod1,
-        name: 'Galão Água Mineral 20L',
-        quantity: 1,
-        price: 15.0,
-        unit_price: 15.0,
-        total_price: 15.0,
-        commission: 1.5,
+        id: '44444444-4444-4444-8444-444444444442',
+        pedido_id: o1,
+        produto_id: p3,
+        produto_nome: 'Queijo Colonial (Peça 500g)',
+        quantidade: 1,
+        preco_unitario_venda: 32.0,
+        preco_unitario_custo: 18.0,
       },
       {
-        id: '40000000-0000-4000-8000-000000000003',
-        order_id: order2,
-        product_id: prod2,
-        name: 'Fardo Água c/ Gás (12x500ml)',
-        quantity: 3,
-        price: 24.0,
-        unit_price: 24.0,
-        total_price: 72.0,
-        commission: 2.0,
+        id: '44444444-4444-4444-8444-444444444443',
+        pedido_id: o2,
+        produto_id: p1,
+        produto_nome: 'Ovos Caipiras (Bandeja 30 un)',
+        quantidade: 1,
+        preco_unitario_venda: 28.0,
+        preco_unitario_custo: 16.5,
+      },
+      {
+        id: '44444444-4444-4444-8444-444444444444',
+        pedido_id: o2,
+        produto_id: p4,
+        produto_nome: 'Mel Silvestre Puro (Pote 450g)',
+        quantidade: 1,
+        preco_unitario_venda: 29.0,
+        preco_unitario_custo: 14.0,
+      },
+      {
+        id: '44444444-4444-4444-8444-444444444445',
+        pedido_id: o3,
+        produto_id: p1,
+        produto_nome: 'Ovos Caipiras (Bandeja 30 un)',
+        quantidade: 5,
+        preco_unitario_venda: 28.0,
+        preco_unitario_custo: 16.5,
       },
     ],
-    stock_movements: [],
-    transactions: [
+    movimentacoes_financeiras: [
       {
-        id: '50000000-0000-4000-8000-000000000001',
-        type: 'income',
-        value: 130.0,
-        description: `Venda #${order1.slice(-6)} - Maria Silva`,
-        order_id: order1,
-        category: 'Vendas',
-        date: today,
+        id: '55555555-5555-4555-8555-555555555551',
         created_at: now,
+        tipo: 'saida',
+        categoria: 'Combustível',
+        descricao: 'Abastecimento moto de entregas',
+        valor: 32.0,
+        data_movimentacao: today,
       },
-    ],
-    settings: [
       {
-        id: 'config',
-        value: {
-          company_name: 'GEMA Distribuidora',
-          company_address: 'Curitiba - PR',
-          company_phone: '(41) 99999-0000',
-          order_statuses: [
-            { id: 'novo', label: 'Pedido feito', color: 'blue' },
-            { id: 'confirmado', label: 'Confirmado', color: 'emerald' },
-            { id: 'em-rota', label: 'Em rota', color: 'purple' },
-            { id: 'entregue', label: 'Entregue', color: 'slate' },
-            { id: 'cancelado', label: 'Cancelado', color: 'red' },
-            { id: 'remarcado', label: 'Remarcado', color: 'orange' },
-          ],
-          default_delivery_fee: 0,
-        },
-        updated_at: now,
+        id: '55555555-5555-4555-8555-555555555552',
+        created_at: now,
+        tipo: 'saida',
+        categoria: 'Embalagem',
+        descricao: 'Sacolas kraft e etiquetas',
+        valor: 18.5,
+        data_movimentacao: yesterday,
       },
     ],
   };
 }
 
-function createMockSupabase(): SupabaseClient {
-  console.warn(
-    '[AI Studio] Supabase credentials missing — running with local in-memory/localStorage mock.'
-  );
-
+function createMockSupabaseClient(): SupabaseClient {
   let memoryDB: MockDB | null = null;
 
   const loadDB = (): MockDB => {
     if (memoryDB) return memoryDB;
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = window.localStorage.getItem(MOCK_DB_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        memoryDB = { ...createInitialDB(), ...parsed };
+        memoryDB = { ...createInitialMockDB(), ...JSON.parse(raw) };
         return memoryDB!;
       }
     } catch {
-      // ignore storage access issues
+      // ignore storage issues
     }
-    memoryDB = createInitialDB();
+    memoryDB = createInitialMockDB();
     saveDB(memoryDB);
     return memoryDB;
   };
@@ -325,9 +302,9 @@ function createMockSupabase(): SupabaseClient {
   const saveDB = (db: MockDB) => {
     memoryDB = db;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      window.localStorage.setItem(MOCK_DB_STORAGE_KEY, JSON.stringify(db));
     } catch {
-      // ignore quota / storage issues
+      // ignore
     }
   };
 
@@ -336,134 +313,48 @@ function createMockSupabase(): SupabaseClient {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-  // Realtime listeners
-  type PgListener = {
-    table: string;
-    filter?: string;
-    callback: (payload: any) => void;
-  };
-  const channelListeners = new Map<any, PgListener[]>();
-
-  const notifyTableChange = (table: string, eventType: string, row: any) => {
-    setTimeout(() => {
-      for (const listeners of channelListeners.values()) {
-        for (const l of listeners) {
-          if (l.table === table || l.table === '*') {
-            if (l.filter && row) {
-              const [col, expr] = l.filter.split('=');
-              const val = expr?.replace(/^eq\./, '');
-              if (col && val !== undefined && String(row[col]) !== String(val)) {
-                continue;
-              }
-            }
-            l.callback({ eventType, new: row, old: row, table });
-          }
-        }
-      }
-    }, 0);
-  };
-
-  // Auth state
-  const buildUser = (profile: any): User =>
-    ({
-      id: profile.id,
-      email: profile.email,
-      aud: 'authenticated',
-      role: 'authenticated',
-      app_metadata: {},
-      user_metadata: { name: profile.name },
-      created_at: profile.created_at || new Date().toISOString(),
-    } as User);
-
-  let loggedOut = false;
-  try {
-    loggedOut = window.sessionStorage.getItem(LOGOUT_FLAG_KEY) === '1';
-  } catch {
-    loggedOut = false;
-  }
-
-  let currentSession: Session | null = null;
-  if (!loggedOut) {
+  const hydrate = (table: TableName, rows: any[], selectCols: string) => {
     const db = loadDB();
-    const adminProfile = db.profiles.find((p) => p.id === DEMO_ADMIN_ID) || db.profiles[0];
-    if (adminProfile) {
-      const user = buildUser(adminProfile);
-      currentSession = {
-        access_token: 'mock-access-token',
-        refresh_token: 'mock-refresh-token',
-        expires_in: 3600,
-        token_type: 'bearer',
-        user,
-      } as Session;
-    }
-  }
+    if (table !== 'pedidos') return rows.map((r) => ({ ...r }));
 
-  const authSubscribers = new Set<(event: string, session: Session | null) => void>();
-  const emitAuth = (event: string, session: Session | null) => {
-    currentSession = session;
-    authSubscribers.forEach((cb) => cb(event, session));
-  };
-
-  const hydrateRows = (table: TableName, rows: any[], selectCols?: string) => {
-    const db = loadDB();
     return rows.map((row) => {
       const copy = { ...row };
-      if (table === 'orders' && selectCols) {
-        if (selectCols.includes('clients(')) {
-          const client = db.clients.find((c) => c.id === row.client_id);
-          copy.clients = client
-            ? { name: client.name, phone: client.phone, address: client.address }
-            : null;
-        }
-        if (selectCols.includes('seller:seller_id(')) {
-          const seller = db.sellers.find((s) => s.id === row.seller_id);
-          copy.seller = seller ? { name: seller.name } : null;
-        }
-        if (selectCols.includes('driver:driver_id(')) {
-          const driver = db.drivers.find((d) => d.id === row.driver_id);
-          copy.driver = driver ? { name: driver.name } : null;
-        }
-        if (selectCols.includes('order_items(')) {
-          const items = db.order_items.filter((it) => it.order_id === row.id);
-          copy.order_items = items.map((it) => {
-            const prod = db.products.find((p) => p.id === it.product_id);
-            return {
-              ...it,
-              products: prod ? { name: prod.name } : null,
-            };
-          });
-        }
+      if (selectCols.includes('pedido_itens(')) {
+        copy.pedido_itens = db.pedido_itens.filter((it) => it.pedido_id === row.id);
       }
-      if (table === 'products') {
-        const kits = db.kit_items.filter((k) => k.kit_id === row.id);
-        if (kits.length > 0 && !copy.kit_items) {
-          copy.kit_items = kits;
-        }
+      if (selectCols.includes('clientes(')) {
+        const cli = db.clientes.find((c) => c.id === row.cliente_id);
+        copy.clientes = cli
+          ? {
+              id: cli.id,
+              nome: cli.nome,
+              telefone: cli.telefone,
+              endereco: cli.endereco,
+              bairro: cli.bairro,
+            }
+          : null;
       }
       return copy;
     });
   };
 
   const createQueryBuilder = (table: TableName) => {
-    let op: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select';
+    let op: 'select' | 'insert' | 'update' | 'delete' = 'select';
     let selectCols = '*';
-    let wantCount = false;
     let returnRows = false;
     let payload: any = null;
-    const filters: Array<{ col: string; val: any }> = [];
+    const predicates: Array<(row: any) => boolean> = [];
     let orderBy: { col: string; ascending: boolean } | null = null;
     let limitNum: number | null = null;
     let mode: 'many' | 'single' | 'maybeSingle' = 'many';
 
-    const execute = async (): Promise<{ data: any; error: any; count?: number | null }> => {
+    const execute = async (): Promise<{ data: any; error: any }> => {
       const db = loadDB();
-      if (!db[table]) db[table] = [];
-      const list = db[table];
-      const matchesFilters = (row: any) =>
-        filters.every((f) => String(row[f.col]) === String(f.val));
+      const list = db[table] || [];
+      const matches = (row: any) => predicates.every((fn) => fn(row));
 
       if (op === 'select') {
-        let rows = list.filter(matchesFilters);
+        let rows = list.filter(matches);
         if (orderBy) {
           const { col, ascending } = orderBy;
           rows = [...rows].sort((a, b) => {
@@ -474,38 +365,29 @@ function createMockSupabase(): SupabaseClient {
             return 0;
           });
         }
-        const totalCount = rows.length;
-        if (limitNum !== null) {
-          rows = rows.slice(0, limitNum);
-        }
-        const hydrated = hydrateRows(table, rows, selectCols);
+        if (limitNum !== null) rows = rows.slice(0, limitNum);
+        const hydrated = hydrate(table, rows, selectCols);
 
         if (mode === 'single') {
           if (hydrated.length === 0) {
-            return { data: null, error: { message: 'No rows found', code: 'PGRST116' }, count: wantCount ? totalCount : null };
+            return { data: null, error: { message: 'Registro não encontrado' } };
           }
-          return { data: hydrated[0], error: null, count: wantCount ? totalCount : null };
+          return { data: hydrated[0], error: null };
         }
         if (mode === 'maybeSingle') {
-          return { data: hydrated[0] ?? null, error: null, count: wantCount ? totalCount : null };
+          return { data: hydrated[0] ?? null, error: null };
         }
-        return { data: hydrated, error: null, count: wantCount ? totalCount : null };
+        return { data: hydrated, error: null };
       }
 
       if (op === 'insert') {
         const items = (Array.isArray(payload) ? payload : [payload]).map((item) => ({
           id: item.id || genId(),
           created_at: item.created_at || new Date().toISOString(),
-          updated_at: item.updated_at || new Date().toISOString(),
           ...item,
         }));
-        db[table] = [...list, ...items];
+        db[table] = [...items, ...list];
         saveDB(db);
-        items.forEach((it) => notifyTableChange(table, 'INSERT', it));
-
-        if (!returnRows && mode === 'many') {
-          return { data: items, error: null };
-        }
         if (mode === 'single') return { data: items[0], error: null };
         if (mode === 'maybeSingle') return { data: items[0] ?? null, error: null };
         return { data: items, error: null };
@@ -514,51 +396,22 @@ function createMockSupabase(): SupabaseClient {
       if (op === 'update') {
         const updated: any[] = [];
         db[table] = list.map((row) => {
-          if (matchesFilters(row)) {
-            const next = { ...row, ...payload, updated_at: new Date().toISOString() };
+          if (matches(row)) {
+            const next = { ...row, ...payload };
             updated.push(next);
             return next;
           }
           return row;
         });
         saveDB(db);
-        updated.forEach((it) => notifyTableChange(table, 'UPDATE', it));
         if (mode === 'single') return { data: updated[0] ?? null, error: null };
-        if (mode === 'maybeSingle') return { data: updated[0] ?? null, error: null };
         return { data: returnRows ? updated : null, error: null };
       }
 
-      if (op === 'upsert') {
-        const items = Array.isArray(payload) ? payload : [payload];
-        const resultRows: any[] = [];
-        for (const item of items) {
-          const idx = db[table].findIndex((r) => r.id && item.id && r.id === item.id);
-          if (idx >= 0) {
-            const next = { ...db[table][idx], ...item, updated_at: new Date().toISOString() };
-            db[table][idx] = next;
-            resultRows.push(next);
-          } else {
-            const next = {
-              id: item.id || genId(),
-              created_at: item.created_at || new Date().toISOString(),
-              updated_at: item.updated_at || new Date().toISOString(),
-              ...item,
-            };
-            db[table].push(next);
-            resultRows.push(next);
-          }
-        }
-        saveDB(db);
-        resultRows.forEach((it) => notifyTableChange(table, 'UPDATE', it));
-        if (mode === 'single') return { data: resultRows[0] ?? null, error: null };
-        return { data: resultRows, error: null };
-      }
-
       if (op === 'delete') {
-        const removed = list.filter(matchesFilters);
-        db[table] = list.filter((row) => !matchesFilters(row));
+        const removed = list.filter(matches);
+        db[table] = list.filter((row) => !matches(row));
         saveDB(db);
-        removed.forEach((it) => notifyTableChange(table, 'DELETE', it));
         return { data: returnRows ? removed : null, error: null };
       }
 
@@ -566,11 +419,9 @@ function createMockSupabase(): SupabaseClient {
     };
 
     const builder: any = {
-      select(cols = '*', options?: { count?: string }) {
-        if (op === 'select') {
-          selectCols = cols;
-          if (options?.count) wantCount = true;
-        } else {
+      select(cols = '*') {
+        if (op === 'select') selectCols = cols;
+        else {
           returnRows = true;
           selectCols = cols;
         }
@@ -586,25 +437,32 @@ function createMockSupabase(): SupabaseClient {
         payload = values;
         return builder;
       },
-      upsert(values: any) {
-        op = 'upsert';
-        payload = values;
-        return builder;
-      },
       delete() {
         op = 'delete';
         return builder;
       },
       eq(col: string, val: any) {
-        filters.push({ col, val });
+        predicates.push((row) => row[col] === val);
         return builder;
       },
-      order(col: string, options?: { ascending?: boolean }) {
-        orderBy = { col, ascending: options?.ascending !== false };
+      in(col: string, vals: any[]) {
+        predicates.push((row) => vals.includes(row[col]));
         return builder;
       },
-      limit(count: number) {
-        limitNum = count;
+      gte(col: string, val: any) {
+        predicates.push((row) => (row[col] ?? '') >= val);
+        return builder;
+      },
+      lte(col: string, val: any) {
+        predicates.push((row) => (row[col] ?? '') <= val);
+        return builder;
+      },
+      order(col: string, opts?: { ascending?: boolean }) {
+        orderBy = { col, ascending: opts?.ascending !== false };
+        return builder;
+      },
+      limit(n: number) {
+        limitNum = n;
         return builder;
       },
       single() {
@@ -625,133 +483,43 @@ function createMockSupabase(): SupabaseClient {
 
   return {
     from: (table: TableName) => createQueryBuilder(table),
-    channel: (_name: string) => {
-      const listeners: PgListener[] = [];
-      const ch: any = {
-        on(_type: string, filter: { event: string; schema: string; table: string; filter?: string }, callback: (payload: any) => void) {
-          listeners.push({ table: filter.table, filter: filter.filter, callback });
-          return ch;
-        },
-        subscribe() {
-          channelListeners.set(ch, listeners);
-          return ch;
-        },
-      };
-      return ch;
-    },
-    removeChannel: (ch: any) => {
-      channelListeners.delete(ch);
-      return Promise.resolve('ok');
-    },
-    auth: {
-      async getSession() {
-        return { data: { session: currentSession }, error: null };
-      },
-      async getUser() {
-        return { data: { user: currentSession?.user || null }, error: null };
-      },
-      onAuthStateChange(callback: (event: string, session: Session | null) => void) {
-        authSubscribers.add(callback);
-        return {
-          data: {
-            subscription: {
-              unsubscribe: () => {
-                authSubscribers.delete(callback);
-              },
-            },
-          },
-        };
-      },
-      async signInWithOAuth() {
-        try {
-          window.sessionStorage.removeItem(LOGOUT_FLAG_KEY);
-        } catch {}
-        const db = loadDB();
-        const adminProfile = db.profiles.find((p) => p.id === DEMO_ADMIN_ID) || db.profiles[0];
-        const user = buildUser(adminProfile);
-        const session = {
-          access_token: 'mock-access-token',
-          refresh_token: 'mock-refresh-token',
-          expires_in: 3600,
-          token_type: 'bearer',
-          user,
-        } as Session;
-        emitAuth('SIGNED_IN', session);
-        return { data: { provider: 'google', url: window.location.origin }, error: null };
-      },
-      async signInWithPassword({ email }: { email: string; password: string }) {
-        try {
-          window.sessionStorage.removeItem(LOGOUT_FLAG_KEY);
-        } catch {}
-        const db = loadDB();
-        let profile = db.profiles.find((p) => p.email?.toLowerCase() === email.toLowerCase());
-        if (!profile) {
-          profile = {
-            id: genId(),
-            name: email.split('@')[0],
-            email,
-            photo_url: null,
-            approved: true,
-            role: 'admin',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          };
-          db.profiles.push(profile);
-          saveDB(db);
-        }
-        const user = buildUser(profile);
-        const session = {
-          access_token: 'mock-access-token',
-          refresh_token: 'mock-refresh-token',
-          expires_in: 3600,
-          token_type: 'bearer',
-          user,
-        } as Session;
-        emitAuth('SIGNED_IN', session);
-        return { data: { user, session }, error: null };
-      },
-      async signUp({ email, options }: { email: string; password: string; options?: any }) {
-        try {
-          window.sessionStorage.removeItem(LOGOUT_FLAG_KEY);
-        } catch {}
-        const db = loadDB();
-        const isOwner = email.toLowerCase() === 'mattos.mmn@gmail.com';
-        const profile = {
-          id: genId(),
-          name: options?.data?.name || email.split('@')[0],
-          email,
-          photo_url: null,
-          approved: isOwner,
-          role: isOwner ? 'admin' : 'pending',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        db.profiles.push(profile);
-        saveDB(db);
-        notifyTableChange('profiles', 'INSERT', profile);
-
-        const user = buildUser(profile);
-        const session = {
-          access_token: 'mock-access-token',
-          refresh_token: 'mock-refresh-token',
-          expires_in: 3600,
-          token_type: 'bearer',
-          user,
-        } as Session;
-        emitAuth('SIGNED_IN', session);
-        return { data: { user, session }, error: null };
-      },
-      async signOut() {
-        try {
-          window.sessionStorage.setItem(LOGOUT_FLAG_KEY, '1');
-        } catch {}
-        emitAuth('SIGNED_OUT', null);
-        return { error: null };
-      },
-    },
   } as unknown as SupabaseClient;
 }
 
-export const supabase: SupabaseClient = hasSupabaseConfig
-  ? createClient(supabaseUrl, supabaseAnonKey)
-  : createMockSupabase();
+function buildClient(): SupabaseClient {
+  const cfg = getSupabaseConfig();
+  if (cfg.source !== 'mock') {
+    return createClient(cfg.url, cfg.anonKey);
+  }
+  return createMockSupabaseClient();
+}
+
+let activeClient: SupabaseClient = buildClient();
+
+export function getSupabaseClient(): SupabaseClient {
+  return activeClient;
+}
+
+export async function testSupabaseConnection(url: string, anonKey: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    if (!/^https?:\/\//i.test(url.trim())) {
+      return { ok: false, error: 'URL inválida. Deve começar com https://' };
+    }
+    const client = createClient(url.trim(), anonKey.trim());
+    const { error } = await client.from('produtos').select('id').limit(1);
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Falha ao conectar' };
+  }
+}
+
+export const supabase: SupabaseClient = new Proxy({} as SupabaseClient, {
+  get(_target, prop) {
+    const client = activeClient as any;
+    const value = client[prop];
+    return typeof value === 'function' ? value.bind(client) : value;
+  },
+});
