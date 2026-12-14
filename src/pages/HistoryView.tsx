@@ -84,27 +84,35 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
 
+  const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
-  const canEditOrders =
-    !currentUser ||
-    (currentUser.perfil !== 'entregador' &&
-      (currentUser.perfil === 'admin' || currentUser.editar_pedidos));
-  const canChangeStatus =
-    !currentUser ||
-    currentUser.perfil === 'admin' ||
-    currentUser.perfil === 'entregador' ||
-    currentUser.mudar_status_entrega;
+  const restrictBySeller =
+    isSeller ||
+    (Boolean(currentUser) &&
+      !currentUser?.ver_todos_clientes &&
+      currentUser?.perfil !== 'entregador');
+  const canEditOrders = !currentUser || Boolean(currentUser.editar_pedidos);
+  const canDeleteOrders = !currentUser || Boolean(currentUser.excluir_pedidos);
+  const canChangeStatus = !currentUser || Boolean(currentUser.mudar_status_entrega);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
+      const orderSelect = isAdmin
+        ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
+        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
+
+      let query = supabase
         .from('pedidos')
-        .select(
-          '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-        )
+        .select(orderSelect)
         .order('data_entrega', { ascending: false })
         .order('created_at', { ascending: false });
+
+      if (restrictBySeller && currentUser?.id) {
+        query = query.eq('vendedor_id', currentUser.id);
+      }
+
+      const { data, error } = await query;
 
       if (error) {
         setSupabaseError(extractSupabaseError(error));
@@ -112,13 +120,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       }
 
       setSupabaseError(null);
-      setOrders((data || []) as Pedido[]);
+      setOrders((data || []) as unknown as Pedido[]);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar histórico de pedidos'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin, restrictBySeller, currentUser?.id]);
 
   useEffect(() => {
     loadOrders();
@@ -129,7 +137,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setUpdatingId(order.id);
     setSupabaseError(null);
 
-    const res = await transitionOrderStatus(order, nextStatus);
+    const res = await transitionOrderStatus(order, nextStatus, currentUser);
     setUpdatingId(null);
 
     if (!res.ok) {
@@ -191,7 +199,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((o) => {
-      if (isSeller && currentUser && !currentUser.ver_todos_clientes) {
+      if (restrictBySeller && currentUser) {
         if (o.vendedor_id !== currentUser.id) return false;
       }
 
@@ -212,7 +220,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         itemsText.toLowerCase().includes(q)
       );
     });
-  }, [orders, activeRange, statusFilter, search, isSeller, currentUser]);
+  }, [orders, activeRange, statusFilter, search, restrictBySeller, currentUser]);
 
   const totalFilteredValue = useMemo(
     () =>
@@ -518,28 +526,28 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   )}
                 </div>
 
-                {(canEditOrders || canChangeStatus) && (
+                {(canEditOrders || canDeleteOrders || canChangeStatus) && (
                   <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-border">
-                    {canEditOrders && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onEditOrder(order)}
-                          className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          <Edit2 className="w-3.5 h-3.5 text-muted" />
-                          Editar Pedido
-                        </button>
+                    {canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
+                      <button
+                        type="button"
+                        onClick={() => onEditOrder(order)}
+                        className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Edit2 className="w-3.5 h-3.5 text-muted" />
+                        Editar Pedido
+                      </button>
+                    )}
 
-                        <button
-                          type="button"
-                          onClick={() => setDeletingOrder(order)}
-                          className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Excluir
-                        </button>
-                      </>
+                    {canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
+                      <button
+                        type="button"
+                        onClick={() => setDeletingOrder(order)}
+                        className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Excluir
+                      </button>
                     )}
 
                     {canChangeStatus && (

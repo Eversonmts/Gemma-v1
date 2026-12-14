@@ -17,6 +17,7 @@ import {
   MovimentacaoFinanceira,
   Pedido,
   PeriodFilter,
+  UsuarioEquipe,
 } from '../types/gema';
 import {
   extractSupabaseError,
@@ -26,6 +27,7 @@ import {
 
 interface FinanceViewProps {
   refreshTrigger: number;
+  currentUser?: UsuarioEquipe | null;
   onOpenNewOrder: () => void;
   onDataChanged: () => void;
   onOpenResellers: () => void;
@@ -43,10 +45,17 @@ const INCOME_CATEGORIES = ['Venda Avulsa', 'Reembolso', 'Ajuste de Caixa', 'Outr
 
 export const FinanceView: React.FC<FinanceViewProps> = ({
   refreshTrigger,
+  currentUser = null,
   onOpenNewOrder,
   onDataChanged,
   onOpenResellers,
 }) => {
+  const isAdmin = currentUser?.perfil === 'admin';
+  const canManageExpenses = isAdmin && Boolean(currentUser?.lancar_despesas);
+  const canCreateOrder = isAdmin && Boolean(currentUser?.criar_pedidos);
+  const canOpenResellers =
+    isAdmin &&
+    Boolean(currentUser?.gerenciar_fiado_revenda || currentUser?.ver_todos_clientes);
   const [period, setPeriod] = useState<PeriodFilter>('hoje');
   const [orders, setOrders] = useState<Pedido[]>([]);
   const [movements, setMovements] = useState<MovimentacaoFinanceira[]>([]);
@@ -270,6 +279,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const periodLabel =
     period === 'hoje' ? 'Hoje' : period === 'semana' ? 'Esta Semana' : 'Este Mês';
 
+  if (!isAdmin) {
+    return (
+      <div className="bg-white rounded-2xl border border-border px-6 py-12 text-center">
+        <p className="text-sm font-semibold text-ink">Acesso restrito ao Administrador</p>
+        <p className="text-xs text-muted mt-1">
+          Os dados de custos, despesas e lucro líquido são confidenciais.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -381,8 +401,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       <button
         type="button"
-        onClick={onOpenResellers}
-        className="w-full text-left bg-amber-50/80 hover:bg-amber-50 border border-amber-200 rounded-2xl p-5 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer"
+        onClick={() => {
+          if (canOpenResellers) onOpenResellers();
+        }}
+        className={`w-full text-left bg-amber-50/80 border border-amber-200 rounded-2xl p-5 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          canOpenResellers ? 'hover:bg-amber-50 cursor-pointer' : 'cursor-default'
+        }`}
       >
         <div className="space-y-1">
           <div className="flex items-center gap-2">
@@ -402,38 +426,48 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           </p>
         </div>
 
-        <span className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap shrink-0">
-          Ver Clientes Revenda
-          <ArrowUpRight className="w-4 h-4" />
-        </span>
+        {canOpenResellers && (
+          <span className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap shrink-0">
+            Ver Clientes Revenda
+            <ArrowUpRight className="w-4 h-4" />
+          </span>
+        )}
       </button>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={() => openMovementModal('saida')}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-ink text-white text-sm font-semibold inline-flex items-center gap-2 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Lançar Despesa
-        </button>
-        <button
-          type="button"
-          onClick={() => openMovementModal('entrada')}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white border border-border text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4 text-primary" />
-          Entrada Avulsa
-        </button>
-        <button
-          type="button"
-          onClick={onOpenNewOrder}
-          className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0 ml-auto"
-        >
-          <Plus className="w-4 h-4" />
-          Novo Pedido
-        </button>
-      </div>
+      {(canManageExpenses || canCreateOrder) && (
+        <div className="flex flex-wrap items-center gap-3">
+          {canManageExpenses && (
+            <>
+              <button
+                type="button"
+                onClick={() => openMovementModal('saida')}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-ink text-white text-sm font-semibold inline-flex items-center gap-2 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Lançar Despesa
+              </button>
+              <button
+                type="button"
+                onClick={() => openMovementModal('entrada')}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white border border-border text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 text-primary" />
+                Entrada Avulsa
+              </button>
+            </>
+          )}
+          {canCreateOrder && (
+            <button
+              type="button"
+              onClick={onOpenNewOrder}
+              className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0 ml-auto"
+            >
+              <Plus className="w-4 h-4" />
+              Novo Pedido
+            </button>
+          )}
+        </div>
+      )}
 
       <section className="bg-white rounded-2xl border border-border overflow-hidden">
         <div className="px-5 py-4 border-b border-border flex items-center justify-between">
@@ -496,32 +530,34 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     {mov.tipo === 'entrada' ? '+' : '-'} {formatBRL(mov.valor)}
                   </span>
 
-                  {confirmDeleteId === mov.id ? (
-                    <div className="flex items-center gap-1">
+                  {canManageExpenses && (
+                    confirmDeleteId === mov.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMovement(mov.id)}
+                          className="min-h-[40px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Excluir
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="min-h-[40px] px-2.5 rounded-lg bg-slate-100 text-ink text-xs font-semibold cursor-pointer"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => handleDeleteMovement(mov.id)}
-                        className="min-h-[40px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                        onClick={() => setConfirmDeleteId(mov.id)}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                        aria-label={`Excluir ${mov.descricao}`}
                       >
-                        Excluir
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="min-h-[40px] px-2.5 rounded-lg bg-slate-100 text-ink text-xs font-semibold cursor-pointer"
-                      >
-                        Não
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(mov.id)}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                      aria-label={`Excluir ${mov.descricao}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    )
                   )}
                 </div>
               </li>

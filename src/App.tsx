@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Toaster } from 'react-hot-toast';
 import {
   BarChart3,
@@ -11,6 +11,7 @@ import {
   Truck,
   Users,
 } from 'lucide-react';
+import { supabase } from './lib/supabase';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
@@ -27,37 +28,51 @@ import {
   ClientType,
   CreatedOrderSummary,
   Pedido,
-  TeamRole,
   UsuarioEquipe,
 } from './types/gema';
 
 type AppTab = 'painel' | 'financeiro' | 'pedidos' | 'historico' | 'produtos' | 'clientes';
 
-const LS_TEAM_USER_KEY = 'gema_team_user_v1';
-
-function detectRequestedMode(): TeamRole | null {
-  if (typeof window === 'undefined') return null;
-  const path = window.location.pathname.toLowerCase();
-  const params = new URLSearchParams(window.location.search);
-  const modo = (params.get('modo') || '').toLowerCase();
-  if (path.startsWith('/vendedor') || modo === 'vendedor') return 'vendedor';
-  if (path.startsWith('/entregador') || modo === 'entregador') return 'entregador';
-  return null;
-}
+const LS_AUTH_USER_KEY = 'gema_auth_user_v2';
 
 function loadStoredUser(): UsuarioEquipe | null {
   try {
-    const raw = window.localStorage.getItem(LS_TEAM_USER_KEY);
+    const raw = window.localStorage.getItem(LS_AUTH_USER_KEY);
     return raw ? (JSON.parse(raw) as UsuarioEquipe) : null;
   } catch {
     return null;
   }
 }
 
+function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
+  const tabs: AppTab[] = [];
+  if (user.ver_dashboard) tabs.push('painel');
+  if (user.perfil === 'admin' && user.ver_financeiro) tabs.push('financeiro');
+  if (
+    user.criar_pedidos ||
+    user.editar_pedidos ||
+    user.excluir_pedidos ||
+    user.mudar_status_entrega ||
+    user.perfil === 'entregador'
+  ) {
+    tabs.push('pedidos');
+  }
+  if (user.ver_historico_geral) tabs.push('historico');
+  if (user.ver_produtos) tabs.push('produtos');
+  if (
+    user.ver_todos_clientes ||
+    user.cadastrar_clientes ||
+    user.editar_clientes ||
+    user.excluir_clientes ||
+    user.gerenciar_fiado_revenda
+  ) {
+    tabs.push('clientes');
+  }
+  if (tabs.length === 0) tabs.push('pedidos');
+  return tabs;
+}
+
 export default function App() {
-  const [requestedMode, setRequestedMode] = useState<TeamRole | null>(() =>
-    detectRequestedMode()
-  );
   const [currentUser, setCurrentUser] = useState<UsuarioEquipe | null>(() =>
     loadStoredUser()
   );
@@ -76,60 +91,109 @@ export default function App() {
   const triggerRefresh = () => setRefreshTrigger((n) => n + 1);
 
   const persistUser = (user: UsuarioEquipe | null) => {
-    setCurrentUser(user);
-    try {
-      if (user) {
-        window.localStorage.setItem(LS_TEAM_USER_KEY, JSON.stringify(user));
-      } else {
-        window.localStorage.removeItem(LS_TEAM_USER_KEY);
+    if (user) {
+      const sanitized = { ...user };
+      delete sanitized.senha;
+      setCurrentUser(sanitized);
+      try {
+        window.localStorage.setItem(LS_AUTH_USER_KEY, JSON.stringify(sanitized));
+      } catch {
+        // ignore storage errors
       }
-    } catch {
-      // ignore storage errors
+    } else {
+      setCurrentUser(null);
+      try {
+        window.localStorage.removeItem(LS_AUTH_USER_KEY);
+      } catch {
+        // ignore storage errors
+      }
     }
   };
 
-  // Enforce driver view and tab access permissions whenever active user changes
-  const isDriver = currentUser?.perfil === 'entregador';
-  const canSeeFinance =
-    !currentUser || currentUser.perfil === 'admin' || currentUser.ver_financeiro;
-
+  // Re-verify active session & latest permissions from Supabase on mount / refresh
   useEffect(() => {
-    if (isDriver) {
-      setActiveTab('pedidos');
-    } else if (activeTab === 'financeiro' && !canSeeFinance) {
-      setActiveTab('painel');
-    }
-  }, [isDriver, canSeeFinance, activeTab]);
+    if (!currentUser?.id) return;
+    let active = true;
+    const syncUser = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('usuarios_equipe')
+          .select('*')
+          .eq('id', currentUser.id)
+          .eq('ativo', true)
+          .maybeSingle();
+        if (!active || error) return;
+        if (!data) {
+          persistUser(null);
+          return;
+        }
+        const sanitized = { ...(data as UsuarioEquipe) };
+        delete sanitized.senha;
+        setCurrentUser(sanitized);
+        try {
+          window.localStorage.setItem(LS_AUTH_USER_KEY, JSON.stringify(sanitized));
+        } catch {
+          // ignore
+        }
+      } catch {
+        // ignore sync failure offline
+      }
+    };
+    syncUser();
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, refreshTrigger]);
 
-  // Require login gate when accessing /vendedor or /entregador without an authenticated user
-  if (requestedMode && !currentUser) {
+  const allowedTabs = useMemo(
+    () => (currentUser ? getAllowedTabs(currentUser) : []),
+    [currentUser]
+  );
+
+  // Keep activeTab strictly within the authenticated user's permitted tabs
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!allowedTabs.includes(activeTab)) {
+      setActiveTab(allowedTabs[0] || 'pedidos');
+    }
+  }, [currentUser, allowedTabs, activeTab]);
+
+  // Unified Login Gate when not authenticated
+  if (!currentUser) {
     return (
       <>
         <Toaster position="top-center" />
+        <OfflineIndicator />
         <TeamLoginGate
-          expectedMode={requestedMode}
           onAuthenticated={(user) => {
             persistUser(user);
-            setActiveTab(user.perfil === 'entregador' ? 'pedidos' : 'painel');
-          }}
-          onExitToDefaultAdmin={() => {
-            setRequestedMode(null);
-            if (typeof window !== 'undefined') {
-              window.history.replaceState({}, '', '/');
-            }
+            const nextAllowed = getAllowedTabs(user);
+            setActiveTab(nextAllowed[0] || 'pedidos');
           }}
         />
       </>
     );
   }
 
+  const isAdmin = currentUser.perfil === 'admin';
+  const canCreateOrders = Boolean(currentUser.criar_pedidos);
+  const canSeeDashboard = allowedTabs.includes('painel');
+  const canSeeFinance = isAdmin && allowedTabs.includes('financeiro');
+  const canSeeOrders = allowedTabs.includes('pedidos');
+  const canSeeHistory = allowedTabs.includes('historico');
+  const canSeeProducts = allowedTabs.includes('produtos');
+  const canSeeClients = allowedTabs.includes('clientes');
+
   const openNewOrder = (client: Cliente | null = null) => {
+    if (!canCreateOrders) return;
     setEditingOrder(null);
     setPreselectedClient(client);
     setIsNewOrderOpen(true);
   };
 
   const openEditOrder = (order: Pedido) => {
+    if (!currentUser.editar_pedidos) return;
+    if (currentUser.perfil === 'vendedor' && order.vendedor_id !== currentUser.id) return;
     setPreselectedClient(null);
     setEditingOrder(order);
     setIsNewOrderOpen(true);
@@ -140,38 +204,37 @@ export default function App() {
     if (summary) {
       setCreatedOrderSummary(summary);
     }
-    if (!editingOrder) {
+    if (!editingOrder && canSeeOrders) {
       setActiveTab('pedidos');
     }
   };
 
-  const desktopNavItems: Array<{
-    id: AppTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }> = isDriver
-    ? [{ id: 'pedidos', label: 'Entregas do Dia', icon: Truck }]
-    : [
-        { id: 'painel', label: 'Painel', icon: BarChart3 },
-        ...(canSeeFinance
-          ? [{ id: 'financeiro' as const, label: 'Financeiro', icon: DollarSign }]
-          : []),
-        { id: 'pedidos', label: 'Pedidos', icon: Truck },
-        { id: 'historico', label: 'Histórico', icon: History },
-        { id: 'produtos', label: 'Produtos', icon: Package },
-        { id: 'clientes', label: 'Clientes', icon: Users },
-      ];
-
-  const mobileNavItems: Array<{
+  const allNavDefs: Array<{
     id: AppTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'painel', label: 'Painel', icon: BarChart3 },
+    { id: 'financeiro', label: 'Financeiro', icon: DollarSign },
     { id: 'pedidos', label: 'Pedidos', icon: Truck },
+    { id: 'historico', label: 'Histórico', icon: History },
     { id: 'produtos', label: 'Produtos', icon: Package },
     { id: 'clientes', label: 'Clientes', icon: Users },
   ];
+
+  const desktopNavItems = allNavDefs.filter((item) => allowedTabs.includes(item.id));
+  const mobileNavItems = (
+    [
+      { id: 'painel', label: 'Painel', icon: BarChart3 },
+      { id: 'pedidos', label: 'Pedidos', icon: Truck },
+      { id: 'produtos', label: 'Produtos', icon: Package },
+      { id: 'clientes', label: 'Clientes', icon: Users },
+    ] as Array<{
+      id: AppTab;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+    }>
+  ).filter((item) => allowedTabs.includes(item.id));
 
   return (
     <div className="min-h-screen bg-canvas text-ink flex flex-col">
@@ -184,17 +247,15 @@ export default function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setActiveTab(isDriver ? 'pedidos' : 'painel')}
+              onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
               className="font-display text-xl font-extrabold tracking-tight text-primary whitespace-nowrap shrink-0 cursor-pointer"
             >
               Gema
             </button>
 
-            {currentUser && (
-              <span className="px-2 py-0.5 rounded-lg bg-slate-100 border border-border text-[11px] font-semibold text-ink truncate max-w-[140px]">
-                {currentUser.nome}
-              </span>
-            )}
+            <span className="px-2 py-0.5 rounded-lg bg-slate-100 border border-border text-[11px] font-semibold text-ink truncate max-w-[140px]">
+              {currentUser.nome}
+            </span>
           </div>
 
           <nav className="hidden md:flex items-center gap-5" aria-label="Navegação principal">
@@ -219,19 +280,17 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
-            {currentUser && (
-              <button
-                type="button"
-                onClick={() => persistUser(null)}
-                title="Sair do perfil"
-                aria-label="Sair do perfil"
-                className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-xs font-semibold text-muted hover:text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">Sair</span>
-              </button>
-            )}
-            {!isDriver && (
+            <button
+              type="button"
+              onClick={() => persistUser(null)}
+              title="Sair / Trocar Conta"
+              aria-label="Sair / Trocar Conta"
+              className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-xs font-semibold text-muted hover:text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="hidden sm:inline">Sair / Trocar Conta</span>
+            </button>
+            {isAdmin && (
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
@@ -239,7 +298,7 @@ export default function App() {
                 aria-label="Configurações"
               >
                 <Settings className="w-4 h-4 text-muted" />
-                <span className="hidden sm:inline">Configurações</span>
+                <span className="hidden sm:inline">Equipe & Auditoria</span>
               </button>
             )}
           </div>
@@ -248,65 +307,77 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
-        {!isDriver && (
+        {canSeeDashboard && (
           <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
             <DashboardView
               refreshTrigger={refreshTrigger}
               currentUser={currentUser}
               onOpenNewOrder={() => openNewOrder(null)}
-              onOpenOrders={() => setActiveTab('pedidos')}
+              onOpenOrders={() => {
+                if (canSeeOrders) setActiveTab('pedidos');
+              }}
               onOpenFinance={
                 canSeeFinance ? () => setActiveTab('financeiro') : undefined
               }
               onOpenResellers={() => {
-                setClientsSubTab('revenda');
-                setActiveTab('clientes');
+                if (canSeeClients) {
+                  setClientsSubTab('revenda');
+                  setActiveTab('clientes');
+                }
               }}
             />
           </div>
         )}
 
-        {!isDriver && canSeeFinance && activeTab === 'financeiro' && (
+        {canSeeFinance && activeTab === 'financeiro' && (
           <FinanceView
             refreshTrigger={refreshTrigger}
+            currentUser={currentUser}
             onOpenNewOrder={() => openNewOrder(null)}
             onDataChanged={triggerRefresh}
             onOpenResellers={() => {
-              setClientsSubTab('revenda');
-              setActiveTab('clientes');
+              if (canSeeClients) {
+                setClientsSubTab('revenda');
+                setActiveTab('clientes');
+              }
             }}
           />
         )}
 
-        {(isDriver || activeTab === 'pedidos') && (
+        {canSeeOrders && activeTab === 'pedidos' && (
           <OrdersView
             refreshTrigger={refreshTrigger}
             currentUser={currentUser}
             onOpenNewOrder={() => openNewOrder(null)}
             onEditOrder={openEditOrder}
             onOrderUpdated={triggerRefresh}
-            onOpenHistory={() => setActiveTab('historico')}
+            onOpenHistory={() => {
+              if (canSeeHistory) setActiveTab('historico');
+            }}
           />
         )}
 
-        {!isDriver && activeTab === 'historico' && (
+        {canSeeHistory && activeTab === 'historico' && (
           <HistoryView
             refreshTrigger={refreshTrigger}
             currentUser={currentUser}
             onEditOrder={openEditOrder}
             onOrderUpdated={triggerRefresh}
-            onBackToOrders={() => setActiveTab('pedidos')}
+            onBackToOrders={() => {
+              if (canSeeOrders) setActiveTab('pedidos');
+            }}
           />
         )}
 
-        {!isDriver && activeTab === 'produtos' && (
+        {canSeeProducts && activeTab === 'produtos' && (
           <ProductsView
             refreshTrigger={refreshTrigger}
+            currentUser={currentUser}
             onProductsChanged={triggerRefresh}
           />
         )}
 
-        {!isDriver && activeTab === 'clientes' && (
+        {canSeeClients && activeTab === 'clientes' && (
           <ClientsView
             refreshTrigger={refreshTrigger}
             subTab={clientsSubTab}
@@ -319,13 +390,13 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Bottom Navigation Bar (hidden for driver single-screen focus) */}
-      {!isDriver && (
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      {(mobileNavItems.length > 1 || canCreateOrders) && (
         <nav
           aria-label="Navegação inferior"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-border pb-safe"
         >
-          <div className="grid grid-cols-5 items-center h-16 px-1">
+          <div className="flex items-center justify-around h-16 px-2">
             {mobileNavItems.slice(0, 2).map((item) => {
               const Icon = item.icon;
               const active =
@@ -337,7 +408,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
                     active ? 'text-primary' : 'text-muted'
                   }`}
                 >
@@ -349,19 +420,21 @@ export default function App() {
               );
             })}
 
-            <div className="flex items-center justify-center">
-              <button
-                type="button"
-                onClick={() => openNewOrder(null)}
-                className="min-h-[48px] min-w-[48px] px-3 rounded-2xl bg-primary text-white shadow-md flex flex-col items-center justify-center active:scale-95 transition-transform cursor-pointer"
-                aria-label="Novo Pedido"
-              >
-                <Plus className="w-5 h-5" />
-                <span className="text-[10px] font-bold leading-none mt-0.5 whitespace-nowrap">
-                  Pedido
-                </span>
-              </button>
-            </div>
+            {canCreateOrders && (
+              <div className="flex items-center justify-center px-1">
+                <button
+                  type="button"
+                  onClick={() => openNewOrder(null)}
+                  className="min-h-[48px] min-w-[48px] px-3 rounded-2xl bg-primary text-white shadow-md flex flex-col items-center justify-center active:scale-95 transition-transform cursor-pointer"
+                  aria-label="Novo Pedido"
+                >
+                  <Plus className="w-5 h-5" />
+                  <span className="text-[10px] font-bold leading-none mt-0.5 whitespace-nowrap">
+                    Pedido
+                  </span>
+                </button>
+              </div>
+            )}
 
             {mobileNavItems.slice(2, 4).map((item) => {
               const Icon = item.icon;
@@ -371,7 +444,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
                     active ? 'text-primary' : 'text-muted'
                   }`}
                 >
@@ -409,12 +482,12 @@ export default function App() {
         currentUser={currentUser}
         onClose={() => setIsSettingsOpen(false)}
         onConfigChanged={triggerRefresh}
+        onLogout={() => persistUser(null)}
         onSwitchUser={(user) => {
           persistUser(user);
-          if (user?.perfil === 'entregador') {
-            setActiveTab('pedidos');
-          } else {
-            setActiveTab('painel');
+          if (user) {
+            const nextAllowed = getAllowedTabs(user);
+            setActiveTab(nextAllowed[0] || 'pedidos');
           }
         }}
       />

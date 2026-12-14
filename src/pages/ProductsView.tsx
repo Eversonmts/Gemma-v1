@@ -3,7 +3,7 @@ import { Edit2, Layers, Minus, Package, Plus, Search, Trash2, X } from 'lucide-r
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
-import { ProductType, Produto } from '../types/gema';
+import { ProductType, Produto, UsuarioEquipe } from '../types/gema';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
@@ -12,13 +12,17 @@ import {
 
 interface ProductsViewProps {
   refreshTrigger: number;
+  currentUser?: UsuarioEquipe | null;
   onProductsChanged: () => void;
 }
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
   refreshTrigger,
+  currentUser = null,
   onProductsChanged,
 }) => {
+  const isAdmin = currentUser?.perfil === 'admin';
+  const canEditProducts = !currentUser || Boolean(currentUser.editar_produtos_estoque);
   const [products, setProducts] = useState<Produto[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -43,9 +47,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
+      const selectCols = isAdmin
+        ? '*'
+        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
       const { data, error } = await supabase
         .from('produtos')
-        .select('*')
+        .select(selectCols)
         .order('nome', { ascending: true });
 
       if (error) {
@@ -54,13 +61,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       }
 
       setSupabaseError(null);
-      setProducts((data || []) as Produto[]);
+      setProducts((data || []) as unknown as Produto[]);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar produtos'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     loadProducts();
@@ -131,10 +138,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setSaving(true);
     setModalError(null);
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         nome: nome.trim(),
         variacao: variacao.trim() || null,
-        preco_custo: cost,
         preco_venda: sale,
         estoque_atual: tipoProduto === 'raiz' ? Math.max(0, stock) : 0,
         ativo,
@@ -142,6 +148,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         produto_raiz_id: tipoProduto === 'kit' ? produtoRaizId : null,
         quantidade_por_kit: tipoProduto === 'kit' ? kitQty : 1,
       };
+      if (isAdmin) {
+        payload.preco_custo = cost;
+      } else if (!editing) {
+        payload.preco_custo = 0;
+      }
 
       if (editing) {
         const { error } = await supabase.from('produtos').update(payload).eq('id', editing.id);
@@ -257,14 +268,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Novo Produto
-        </button>
+        {canEditProducts && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Novo Produto
+          </button>
+        )}
       </div>
 
       <SupabaseErrorAlert
@@ -363,51 +376,62 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(p)}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-ink hover:bg-slate-100 cursor-pointer"
-                      aria-label={`Editar ${p.nome}`}
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(p)}
-                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                      aria-label={`Excluir ${p.nome}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {canEditProducts && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(p)}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-ink hover:bg-slate-100 cursor-pointer"
+                        aria-label={`Editar ${p.nome}`}
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(p)}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        aria-label={`Excluir ${p.nome}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {/* Prices & Margin */}
-                <div className="grid grid-cols-3 gap-2 pt-3 border-t border-border">
-                  <div>
-                    <p className="text-[11px] text-muted">Venda</p>
-                    <p className="font-mono-num text-sm font-bold text-ink">
+                {/* Prices & Margin (Cost & Profit strictly Admin-only) */}
+                {isAdmin ? (
+                  <div className="grid grid-cols-3 gap-2 pt-3 border-t border-border">
+                    <div>
+                      <p className="text-[11px] text-muted">Venda</p>
+                      <p className="font-mono-num text-sm font-bold text-ink">
+                        {formatBRL(p.preco_venda)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted">Custo</p>
+                      <p className="font-mono-num text-sm font-semibold text-muted">
+                        {formatBRL(p.preco_custo)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted">Lucro/un</p>
+                      <p
+                        className={`font-mono-num text-sm font-bold ${
+                          margin >= 0 ? 'text-primary' : 'text-red-600'
+                        }`}
+                      >
+                        {formatBRL(margin)}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between pt-3 border-t border-border">
+                    <span className="text-xs font-medium text-muted">Preço de Venda</span>
+                    <span className="font-mono-num text-base font-bold text-primary">
                       {formatBRL(p.preco_venda)}
-                    </p>
+                    </span>
                   </div>
-                  <div>
-                    <p className="text-[11px] text-muted">Custo</p>
-                    <p className="font-mono-num text-sm font-semibold text-muted">
-                      {formatBRL(p.preco_custo)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-muted">Lucro/un</p>
-                    <p
-                      className={`font-mono-num text-sm font-bold ${
-                        margin >= 0 ? 'text-primary' : 'text-red-600'
-                      }`}
-                    >
-                      {formatBRL(margin)}
-                    </p>
-                  </div>
-                </div>
+                )}
 
                 {/* Physical Root Stock vs Virtual Kit Stock */}
                 {isKit ? (
@@ -444,29 +468,34 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       Estoque físico
                     </span>
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => adjustStock(p, -1)}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
-                        aria-label="Diminuir estoque"
-                      >
-                        <Minus className="w-4 h-4" />
-                      </button>
+                      {canEditProducts && (
+                        <button
+                          type="button"
+                          onClick={() => adjustStock(p, -1)}
+                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+                          aria-label="Diminuir estoque"
+                        >
+                          <Minus className="w-4 h-4" />
+                        </button>
+                      )}
                       <span
                         className={`font-mono-num min-w-[36px] text-center text-base font-bold ${
                           lowStock ? 'text-amber-700' : 'text-ink'
                         }`}
                       >
                         {p.estoque_atual}
+                        {!canEditProducts && ' un'}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => adjustStock(p, 1)}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
-                        aria-label="Aumentar estoque"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
+                      {canEditProducts && (
+                        <button
+                          type="button"
+                          onClick={() => adjustStock(p, 1)}
+                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+                          aria-label="Aumentar estoque"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -611,20 +640,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-muted">Preço Custo (R$)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    inputMode="decimal"
-                    placeholder="0,00"
-                    value={precoCusto}
-                    onChange={(e) => setPrecoCusto(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                  />
-                </div>
+              <div className={isAdmin ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
+                {isAdmin && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-muted">Preço Custo (R$)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={precoCusto}
+                      onChange={(e) => setPrecoCusto(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                )}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-semibold text-muted">Preço Venda (R$) *</label>
                   <input

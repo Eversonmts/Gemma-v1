@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { resolveRootProductSpec, todayISO } from './format';
-import { OrderStatus, Pedido, PedidoItem, Produto } from '../types/gema';
+import { formatStatusTransitionChange, recordAuditLog } from './auditLog';
+import { OrderStatus, Pedido, PedidoItem, Produto, UsuarioEquipe } from '../types/gema';
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 
 function aggregateRootUnits(
@@ -25,7 +26,8 @@ function aggregateRootUnits(
 
 export async function transitionOrderStatus(
   order: Pedido,
-  nextStatus: OrderStatus
+  nextStatus: OrderStatus,
+  currentUser?: UsuarioEquipe | null
 ): Promise<{ ok: boolean; error?: SupabaseErrorState }> {
   if (order.status === nextStatus) {
     return { ok: true };
@@ -219,6 +221,19 @@ export async function transitionOrderStatus(
 
     if (statusErr) {
       return { ok: false, error: extractSupabaseError(statusErr) };
+    }
+
+    if (currentUser) {
+      const auditRes = await recordAuditLog({
+        currentUser,
+        entidade: 'pedido',
+        registroId: order.id,
+        registroReferencia: order.cliente_nome,
+        changes: [formatStatusTransitionChange(order.status, nextStatus)],
+      });
+      if (!auditRes.ok && auditRes.error) {
+        return { ok: false, error: auditRes.error };
+      }
     }
 
     return { ok: true };

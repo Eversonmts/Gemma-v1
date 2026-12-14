@@ -27,6 +27,7 @@ import {
   todayISO,
 } from '../lib/format';
 import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
+import { diffClientChanges, recordAuditLog } from '../lib/auditLog';
 import {
   Cliente,
   ClientType,
@@ -112,16 +113,29 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [inlineObs, setInlineObs] = useState('');
   const [savingOrder, setSavingOrder] = useState(false);
 
+  const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
-  const restrictBySeller = isSeller && !currentUser?.ver_todos_clientes;
+  const restrictBySeller =
+    isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes);
+  const canCreateClients = !currentUser || Boolean(currentUser.cadastrar_clientes);
+  const canEditClients = !currentUser || Boolean(currentUser.editar_clientes);
+  const canDeleteClients = !currentUser || Boolean(currentUser.excluir_clientes);
+  const canManageFiado = isAdmin || Boolean(currentUser?.gerenciar_fiado_revenda);
+  const canCreateOrders = !currentUser || Boolean(currentUser.criar_pedidos);
 
   const loadClients = useCallback(async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('clientes')
         .select('*')
         .order('nome', { ascending: true });
+
+      if (restrictBySeller && currentUser?.id) {
+        query = query.eq('vendedor_id', currentUser.id);
+      }
+
+      const { data, error } = await query;
 
       if (error) {
         setSupabaseError(extractSupabaseError(error));
@@ -135,7 +149,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [restrictBySeller, currentUser?.id]);
 
   useEffect(() => {
     loadClients();
@@ -144,17 +158,20 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const loadProductsForInlineOrder = useCallback(async () => {
     setLoadingProducts(true);
     try {
+      const selectCols = isAdmin
+        ? '*'
+        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
       const { data, error } = await supabase
         .from('produtos')
-        .select('*')
+        .select(selectCols)
         .order('nome', { ascending: true });
       if (!error && data) {
-        setAllProducts(data as Produto[]);
+        setAllProducts(data as unknown as Produto[]);
       }
     } finally {
       setLoadingProducts(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   const prepareInlineOrderForClient = useCallback(
     (clientObj: Cliente) => {
@@ -171,7 +188,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     [loadProductsForInlineOrder]
   );
 
-  // Real-time anti-duplicate phone lookup across ALL clients (ignoring seller filter)
+  // Real-time silent anti-duplicate lookup by exact phone (contact fields only — no financial history)
   useEffect(() => {
     if (!isModalOpen || editing) return;
     const digits = cleanPhoneDigits(telefone);
@@ -182,9 +199,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const { data, error } = await supabase.from('clientes').select('*');
+      const { data, error } = await supabase
+        .from('clientes')
+        .select(
+          'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+        );
       if (cancelled || error || !data) return;
-      const allGlobalClients = data as Cliente[];
+      const allGlobalClients = data as unknown as Cliente[];
       const found = allGlobalClients.find((c) => phonesMatch(telefone, c.telefone)) || null;
       if (found) {
         setDuplicateClient(found);
@@ -230,6 +251,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   };
 
   const openEdit = (c: Cliente) => {
+    if (!canEditClients || (isSeller && c.vendedor_id !== currentUser?.id)) {
+      toast.error('Você só pode editar clientes cadastrados por você.');
+      return;
+    }
     const isRevenda = c.tipo_cliente === 'revenda';
     setEditing(c);
     setDuplicateClient(null);
@@ -254,8 +279,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (duplicateClient) {
-      prepareInlineOrderForClient(duplicateClient);
-      toast.success(`Cliente "${duplicateClient.nome}" carregado para pedido`);
+      if (canCreateOrders) {
+        prepareInlineOrderForClient(duplicateClient);
+        toast.success(`Cliente "${duplicateClient.nome}" carregado para pedido`);
+      } else {
+        toast.success(`Cliente "${duplicateClient.nome}" já está cadastrado`);
+        setIsModalOpen(false);
+      }
       return;
     }
 
@@ -295,6 +325,22 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       };
 
       if (editing) {
+        if (!canEditClients || (isSeller && editing.vendedor_id !== currentUser?.id)) {
+          toast.error('Você só pode editar clientes cadastrados por você.');
+          return;
+        }
+
+        const changes = diffClientChanges(editing, {
+          nome: payload.nome,
+          telefone: payload.telefone,
+          endereco: payload.endereco,
+          bairro: payload.bairro,
+          taxa_entrega_padrao: payload.taxa_entrega_padrao,
+          tipo_cliente: payload.tipo_cliente,
+          preco_padrao_revenda: payload.preco_padrao_revenda,
+          observacoes: payload.observacoes,
+        });
+
         const { error } = await supabase.from('clientes').update(payload).eq('id', editing.id);
         if (error) {
           const parsed = extractSupabaseError(error);
@@ -302,6 +348,22 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           setSupabaseError(parsed);
           return;
         }
+
+        if (changes.length > 0) {
+          const auditRes = await recordAuditLog({
+            currentUser,
+            entidade: 'cliente',
+            registroId: editing.id,
+            registroReferencia: payload.nome,
+            changes,
+          });
+          if (!auditRes.ok && auditRes.error) {
+            setModalError(auditRes.error);
+            setSupabaseError(auditRes.error);
+            return;
+          }
+        }
+
         toast.success('Cliente atualizado');
         setIsModalOpen(false);
         onSubTabChange(tipoCliente);
@@ -324,12 +386,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         return;
       }
 
-      toast.success('Cliente salvo! Adicione os produtos abaixo para concluir o pedido.');
       onSubTabChange(tipoCliente);
       await loadClients();
       onClientsChanged();
-      if (createdClient) {
+      if (createdClient && canCreateOrders) {
+        toast.success('Cliente salvo! Adicione os produtos abaixo para concluir o pedido.');
         prepareInlineOrderForClient(createdClient as Cliente);
+      } else {
+        toast.success('Cliente cadastrado!');
+        setIsModalOpen(false);
       }
     } catch (err: any) {
       const parsed = extractSupabaseError(err, 'Erro ao salvar cliente');
@@ -551,14 +616,16 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          {subTab === 'revenda' ? 'Novo Revendedor' : 'Novo Cliente'}
-        </button>
+        {canCreateClients && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            {subTab === 'revenda' ? 'Novo Revendedor' : 'Novo Cliente'}
+          </button>
+        )}
       </div>
 
       <SupabaseErrorAlert
@@ -708,14 +775,16 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     </span>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => onStartOrderForClient(c)}
-                    className="h-8 px-2.5 rounded-lg bg-primary text-white text-xs font-semibold inline-flex items-center gap-1 hover:bg-primary-hover transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Pedido
-                  </button>
+                  {canCreateOrders && (
+                    <button
+                      type="button"
+                      onClick={() => onStartOrderForClient(c)}
+                      className="h-8 px-2.5 rounded-lg bg-primary text-white text-xs font-semibold inline-flex items-center gap-1 hover:bg-primary-hover transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Pedido
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -726,7 +795,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     Histórico
                   </button>
 
-                  {isRevenda && (
+                  {isRevenda && canManageFiado && (
                     <button
                       type="button"
                       onClick={() => setWalletClient(c)}
@@ -737,23 +806,27 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => openEdit(c)}
-                    className="h-8 px-2.5 rounded-lg border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Edit2 className="w-3.5 h-3.5 text-muted" />
-                    Editar
-                  </button>
+                  {canEditClients && (!isSeller || c.vendedor_id === currentUser?.id) && (
+                    <button
+                      type="button"
+                      onClick={() => openEdit(c)}
+                      className="h-8 px-2.5 rounded-lg border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Edit2 className="w-3.5 h-3.5 text-muted" />
+                      Editar
+                    </button>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => setDeletingClient(c)}
-                    className="h-8 px-2 rounded-lg border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1 hover:bg-red-100 transition-colors whitespace-nowrap cursor-pointer ml-auto"
-                    aria-label={`Excluir ${c.nome}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {canDeleteClients && (!isSeller || c.vendedor_id === currentUser?.id) && (
+                    <button
+                      type="button"
+                      onClick={() => setDeletingClient(c)}
+                      className="h-8 px-2 rounded-lg border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1 hover:bg-red-100 transition-colors whitespace-nowrap cursor-pointer ml-auto"
+                      aria-label={`Excluir ${c.nome}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -774,6 +847,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       {/* Modal: Client Order History */}
       <ClientHistoryModal
         client={historyClient}
+        currentUser={currentUser}
+        canCreateOrder={canCreateOrders}
+        canManageFiado={canManageFiado}
         onClose={() => setHistoryClient(null)}
         onNewOrder={(c) => onStartOrderForClient(c)}
         onOpenWallet={(c) => setWalletClient(c)}

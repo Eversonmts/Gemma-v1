@@ -78,25 +78,34 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
 
+  const isAdmin = currentUser?.perfil === 'admin';
   const isDriver = currentUser?.perfil === 'entregador';
   const isSeller = currentUser?.perfil === 'vendedor';
-  const canEditOrders =
-    !currentUser || (currentUser.perfil !== 'entregador' && (currentUser.perfil === 'admin' || currentUser.editar_pedidos));
-  const canChangeStatus =
-    !currentUser ||
-    currentUser.perfil === 'admin' ||
-    currentUser.perfil === 'entregador' ||
-    currentUser.mudar_status_entrega;
+  const restrictBySeller =
+    isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes && !isDriver);
+  const canCreateOrder = !currentUser || Boolean(currentUser.criar_pedidos);
+  const canEditOrders = !currentUser || Boolean(currentUser.editar_pedidos);
+  const canDeleteOrders = !currentUser || Boolean(currentUser.excluir_pedidos);
+  const canChangeStatus = !currentUser || Boolean(currentUser.mudar_status_entrega);
+  const canViewHistory = !currentUser || Boolean(currentUser.ver_historico_geral);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
+      const orderSelect = isAdmin
+        ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
+        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
+
+      let query = supabase
         .from('pedidos')
-        .select(
-          '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-        )
+        .select(orderSelect)
         .order('created_at', { ascending: false });
+
+      if (restrictBySeller && currentUser?.id) {
+        query = query.eq('vendedor_id', currentUser.id);
+      }
+
+      const { data, error } = await query;
 
       if (error) {
         setSupabaseError(extractSupabaseError(error));
@@ -104,13 +113,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       }
 
       setSupabaseError(null);
-      setOrders((data || []) as Pedido[]);
+      setOrders((data || []) as unknown as Pedido[]);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin, restrictBySeller, currentUser?.id]);
 
   useEffect(() => {
     loadOrders();
@@ -121,7 +130,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     setUpdatingId(order.id);
     setSupabaseError(null);
 
-    const res = await transitionOrderStatus(order, nextStatus);
+    const res = await transitionOrderStatus(order, nextStatus, currentUser);
     setUpdatingId(null);
 
     if (!res.ok) {
@@ -173,11 +182,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   };
 
   const roleScopedOrders = useMemo(() => {
-    if (isSeller && currentUser && !currentUser.ver_todos_clientes) {
+    if (restrictBySeller && currentUser) {
       return orders.filter((o) => o.vendedor_id === currentUser.id);
     }
     return orders;
-  }, [orders, isSeller, currentUser]);
+  }, [orders, restrictBySeller, currentUser]);
 
   const ordersForDate = useMemo(() => {
     return roleScopedOrders.filter(
@@ -236,25 +245,29 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           </p>
         </div>
 
-        {!isDriver && (
+        {(canViewHistory || canCreateOrder) && (
           <div className="flex items-center gap-2 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={onOpenHistory}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <History className="w-4 h-4 text-primary" />
-              Histórico de Pedidos
-            </button>
+            {canViewHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <History className="w-4 h-4 text-primary" />
+                Histórico de Pedidos
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={onOpenNewOrder}
-              className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              Novo Pedido
-            </button>
+            {canCreateOrder && (
+              <button
+                type="button"
+                onClick={onOpenNewOrder}
+                className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Novo Pedido
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -424,7 +437,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 <span className="flex-1 min-w-[180px]">Endereço / Bairro</span>
                 <span className="w-[84px] shrink-0 text-center">Contato</span>
                 <span className="w-32 shrink-0">Status</span>
-                {canEditOrders && (
+                {(canEditOrders || canDeleteOrders) && (
                   <span className="w-[84px] shrink-0 text-right">Ações</span>
                 )}
               </div>
@@ -536,27 +549,31 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     </div>
 
                     {/* 6 & 7. Botão Editar (lápis) + Botão Excluir */}
-                    {canEditOrders && (
+                    {(canEditOrders || canDeleteOrders) && (
                       <div className="w-[84px] shrink-0 flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onEditOrder(order)}
-                          title="Editar pedido"
-                          aria-label={`Editar pedido de ${order.cliente_nome}`}
-                          className="h-9 w-9 rounded-lg border border-border bg-white text-ink hover:bg-slate-100 flex items-center justify-center cursor-pointer transition-colors"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
+                          <button
+                            type="button"
+                            onClick={() => onEditOrder(order)}
+                            title="Editar pedido"
+                            aria-label={`Editar pedido de ${order.cliente_nome}`}
+                            className="h-9 w-9 rounded-lg border border-border bg-white text-ink hover:bg-slate-100 flex items-center justify-center cursor-pointer transition-colors"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
-                        <button
-                          type="button"
-                          onClick={() => setDeletingOrder(order)}
-                          title="Excluir pedido"
-                          aria-label={`Excluir pedido de ${order.cliente_nome}`}
-                          className="h-9 w-9 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 flex items-center justify-center cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
+                          <button
+                            type="button"
+                            onClick={() => setDeletingOrder(order)}
+                            title="Excluir pedido"
+                            aria-label={`Excluir pedido de ${order.cliente_nome}`}
+                            className="h-9 w-9 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 flex items-center justify-center cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

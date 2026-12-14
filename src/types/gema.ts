@@ -14,12 +14,29 @@ export interface UsuarioEquipe {
   id: string;
   created_at: string;
   nome: string;
+  email: string;
+  senha?: string;
   perfil: TeamRole;
-  codigo_acesso: string;
+  ativo: boolean;
+  // Dashboard & Financeiro
+  ver_dashboard: boolean;
   ver_financeiro: boolean;
+  lancar_despesas: boolean;
+  // Clientes & Fiado
   ver_todos_clientes: boolean;
+  cadastrar_clientes: boolean;
+  editar_clientes: boolean;
+  excluir_clientes: boolean;
+  gerenciar_fiado_revenda: boolean;
+  // Pedidos & Entregas
+  criar_pedidos: boolean;
   editar_pedidos: boolean;
+  excluir_pedidos: boolean;
   mudar_status_entrega: boolean;
+  ver_historico_geral: boolean;
+  // Produtos & Estoque
+  ver_produtos: boolean;
+  editar_produtos_estoque: boolean;
 }
 
 export interface Cliente {
@@ -117,4 +134,17 @@ export interface CreatedOrderSummary {
   valorTotal: number;
   formaPagamentoLabel: string;
   dataEntrega: string;
+}
+
+export type AuditEntity = 'pedido' | 'cliente';
+
+export interface HistoricoAuditoria {
+  id: string;
+  created_at: string;
+  usuario_id: string | null;
+  usuario_nome: string;
+  entidade: AuditEntity;
+  registro_id: string;
+  registro_referencia: string;
+  detalhes_alteracao: string;
 }

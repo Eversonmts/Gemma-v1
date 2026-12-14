@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { History, ShoppingBag, Wallet, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { formatBRL, formatShortDate } from '../lib/format';
-import { Cliente, OrderStatus, Pedido } from '../types/gema';
+import { Cliente, OrderStatus, Pedido, UsuarioEquipe } from '../types/gema';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
@@ -11,6 +11,9 @@ import {
 
 interface ClientHistoryModalProps {
   client: Cliente | null;
+  currentUser?: UsuarioEquipe | null;
+  canCreateOrder?: boolean;
+  canManageFiado?: boolean;
   onClose: () => void;
   onNewOrder: (client: Cliente) => void;
   onOpenWallet?: (client: Cliente) => void;
@@ -32,6 +35,9 @@ const PAYMENT_LABEL: Record<string, string> = {
 
 export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
   client,
+  currentUser = null,
+  canCreateOrder = true,
+  canManageFiado = true,
   onClose,
   onNewOrder,
   onOpenWallet,
@@ -43,23 +49,35 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
   useEffect(() => {
     if (!client) return;
     let active = true;
+    const isAdmin = currentUser?.perfil === 'admin';
+    const isSeller = currentUser?.perfil === 'vendedor';
     const load = async () => {
       setLoading(true);
       setError(null);
       try {
-        const { data, error: fetchErr } = await supabase
+        const selectCols = isAdmin
+          ? '*, pedido_itens(*)'
+          : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes, vendedor_id, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda)';
+
+        let query = supabase
           .from('pedidos')
-          .select('*, pedido_itens(*)')
+          .select(selectCols)
           .eq('cliente_id', client.id)
           .order('data_entrega', { ascending: false })
           .order('created_at', { ascending: false });
+
+        if (isSeller && currentUser?.id) {
+          query = query.eq('vendedor_id', currentUser.id);
+        }
+
+        const { data, error: fetchErr } = await query;
 
         if (!active) return;
         if (fetchErr) {
           setError(extractSupabaseError(fetchErr));
           return;
         }
-        setOrders((data || []) as Pedido[]);
+        setOrders((data || []) as unknown as Pedido[]);
       } catch (err: any) {
         if (active) setError(extractSupabaseError(err, 'Erro ao carregar histórico'));
       } finally {
@@ -70,7 +88,7 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, currentUser?.perfil, currentUser?.id]);
 
   if (!client) return null;
 
@@ -156,32 +174,36 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-border bg-slate-50 flex flex-wrap items-center gap-2 shrink-0">
-          {isRevenda && onOpenWallet && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenWallet(client);
-              }}
-              className="min-h-[44px] px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
-            >
-              <Wallet className="w-4 h-4" />
-              Carteira Fiado
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onNewOrder(client);
-            }}
-            className="min-h-[44px] px-4 rounded-xl bg-primary text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-primary-hover cursor-pointer ml-auto"
-          >
-            <ShoppingBag className="w-4 h-4" />
-            + Novo Pedido
-          </button>
-        </div>
+        {(canManageFiado && isRevenda && onOpenWallet) || canCreateOrder ? (
+          <div className="px-6 py-4 border-t border-border bg-slate-50 flex flex-wrap items-center gap-2 shrink-0">
+            {canManageFiado && isRevenda && onOpenWallet && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenWallet(client);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+              >
+                <Wallet className="w-4 h-4" />
+                Carteira Fiado
+              </button>
+            )}
+            {canCreateOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onNewOrder(client);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-primary text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-primary-hover cursor-pointer ml-auto"
+              >
+                <ShoppingBag className="w-4 h-4" />
+                + Novo Pedido
+              </button>
+            )}
+          </div>
+        ) : null}
       </div>
     </div>
   );

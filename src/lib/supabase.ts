@@ -1,16 +1,16 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-export const LS_SUPABASE_URL_KEY = 'gema_supabase_url';
-export const LS_SUPABASE_ANON_KEY = 'gema_supabase_anon_key';
-const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v4';
+const LS_SUPABASE_URL_KEY = 'gema_supabase_url';
+const LS_SUPABASE_ANON_KEY = 'gema_supabase_anon_key';
+const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v5';
 
-export interface SupabaseConfigInfo {
+interface SupabaseConfigInfo {
   url: string;
   anonKey: string;
   source: 'env' | 'localStorage' | 'mock';
 }
 
-export function getSupabaseConfig(): SupabaseConfigInfo {
+function getSupabaseConfig(): SupabaseConfigInfo {
   const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
   const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
@@ -31,26 +31,6 @@ export function getSupabaseConfig(): SupabaseConfigInfo {
   return { url: '', anonKey: '', source: 'mock' };
 }
 
-export function saveSupabaseConfig(url: string, anonKey: string): void {
-  try {
-    window.localStorage.setItem(LS_SUPABASE_URL_KEY, url.trim());
-    window.localStorage.setItem(LS_SUPABASE_ANON_KEY, anonKey.trim());
-  } catch {
-    // ignore
-  }
-  activeClient = buildClient();
-}
-
-export function clearSupabaseConfig(): void {
-  try {
-    window.localStorage.removeItem(LS_SUPABASE_URL_KEY);
-    window.localStorage.removeItem(LS_SUPABASE_ANON_KEY);
-  } catch {
-    // ignore
-  }
-  activeClient = buildClient();
-}
-
 // ---------------------------------------------------------------------------
 // Local Fallback Database (mirrors the Supabase tables)
 // ---------------------------------------------------------------------------
@@ -62,7 +42,8 @@ type TableName =
   | 'pedido_itens'
   | 'movimentacoes_financeiras'
   | 'revenda_pagamentos'
-  | 'usuarios_equipe';
+  | 'usuarios_equipe'
+  | 'historico_auditoria';
 
 type MockDB = Record<TableName, any[]>;
 
@@ -103,34 +84,73 @@ function createInitialMockDB(): MockDB {
         id: uAdmin,
         created_at: now,
         nome: 'Administrador',
+        email: 'admin@gema.com',
+        senha: '123456',
         perfil: 'admin',
-        codigo_acesso: '1234',
+        ativo: true,
+        ver_dashboard: true,
         ver_financeiro: true,
+        lancar_despesas: true,
         ver_todos_clientes: true,
+        cadastrar_clientes: true,
+        editar_clientes: true,
+        excluir_clientes: true,
+        gerenciar_fiado_revenda: true,
+        criar_pedidos: true,
         editar_pedidos: true,
+        excluir_pedidos: true,
         mudar_status_entrega: true,
+        ver_historico_geral: true,
+        ver_produtos: true,
+        editar_produtos_estoque: true,
       },
       {
         id: uSeller,
         created_at: now,
         nome: 'Carlos Vendedor',
+        email: 'carlos@gema.com',
+        senha: '123456',
         perfil: 'vendedor',
-        codigo_acesso: '1010',
+        ativo: true,
+        ver_dashboard: true,
         ver_financeiro: false,
+        lancar_despesas: false,
         ver_todos_clientes: false,
+        cadastrar_clientes: true,
+        editar_clientes: true,
+        excluir_clientes: false,
+        gerenciar_fiado_revenda: false,
+        criar_pedidos: true,
         editar_pedidos: true,
+        excluir_pedidos: false,
         mudar_status_entrega: false,
+        ver_historico_geral: true,
+        ver_produtos: true,
+        editar_produtos_estoque: false,
       },
       {
         id: uDriver,
         created_at: now,
         nome: 'João Entregador',
+        email: 'joao@gema.com',
+        senha: '123456',
         perfil: 'entregador',
-        codigo_acesso: '2020',
+        ativo: true,
+        ver_dashboard: false,
         ver_financeiro: false,
-        ver_todos_clientes: false,
+        lancar_despesas: false,
+        ver_todos_clientes: true,
+        cadastrar_clientes: false,
+        editar_clientes: false,
+        excluir_clientes: false,
+        gerenciar_fiado_revenda: false,
+        criar_pedidos: false,
         editar_pedidos: false,
+        excluir_pedidos: false,
         mudar_status_entrega: true,
+        ver_historico_geral: false,
+        ver_produtos: false,
+        editar_produtos_estoque: false,
       },
     ],
     clientes: [
@@ -358,6 +378,7 @@ function createInitialMockDB(): MockDB {
         valor: 120.0,
       },
     ],
+    historico_auditoria: [],
   };
 }
 
@@ -577,41 +598,10 @@ function buildClient(): SupabaseClient {
   return createMockSupabaseClient();
 }
 
-let activeClient: SupabaseClient = buildClient();
+const activeClient: SupabaseClient = buildClient();
 
 export function getSupabaseClient(): SupabaseClient {
   return activeClient;
-}
-
-export async function testSupabaseConnection(
-  url: string,
-  anonKey: string
-): Promise<{ ok: boolean; error?: { message: string; details?: string | null } }> {
-  try {
-    if (!/^https?:\/\//i.test(url.trim())) {
-      return {
-        ok: false,
-        error: { message: 'URL inválida. Deve começar com https://', details: null },
-      };
-    }
-    const client = createClient(url.trim(), anonKey.trim());
-    const { error } = await client.from('produtos').select('id').limit(1);
-    if (error) {
-      return {
-        ok: false,
-        error: {
-          message: error.message,
-          details: error.details || error.hint || null,
-        },
-      };
-    }
-    return { ok: true };
-  } catch (err: any) {
-    return {
-      ok: false,
-      error: { message: err?.message || 'Falha ao conectar', details: err?.details || null },
-    };
-  }
 }
 
 export const supabase: SupabaseClient = new Proxy({} as SupabaseClient, {

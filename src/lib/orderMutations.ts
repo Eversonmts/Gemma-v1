@@ -132,12 +132,31 @@ export async function createOrderWithInventoryAndFiado(
       }
     }
 
-    const valorProdutos = cartItems.reduce(
+    const resolveItemCost = (line: CreateOrderCartItem): number => {
+      if (Number(line.precoCusto) > 0) return Number(line.precoCusto);
+      if (!line.produtoId) return 0;
+      const freshProd = latestProducts.find((p) => p.id === line.produtoId);
+      if (!freshProd) return 0;
+      const explicitCost = Number(freshProd.preco_custo) || 0;
+      if (explicitCost > 0) return explicitCost;
+      const spec = resolveRootProductSpec(freshProd, latestProducts);
+      if (spec && freshProd.tipo_produto === 'kit') {
+        return (Number(spec.rootProduct.preco_custo) || 0) * spec.multiplier;
+      }
+      return 0;
+    };
+
+    const resolvedItems = cartItems.map((line) => ({
+      ...line,
+      resolvedCost: resolveItemCost(line),
+    }));
+
+    const valorProdutos = resolvedItems.reduce(
       (sum, line) => sum + line.precoUnitario * line.quantidade,
       0
     );
-    const lucroEstimado = cartItems.reduce(
-      (sum, line) => sum + (line.precoUnitario - line.precoCusto) * line.quantidade,
+    const lucroEstimado = resolvedItems.reduce(
+      (sum, line) => sum + (line.precoUnitario - line.resolvedCost) * line.quantidade,
       0
     );
     const delivery = Math.max(0, Number(taxaEntrega) || 0);

@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, resolveRootProductSpec, todayISO } from '../lib/format';
 import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
+import { diffOrderChanges, recordAuditLog } from '../lib/auditLog';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -65,6 +66,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
 
+  const isAdmin = currentUser?.perfil === 'admin';
+  const isSeller = currentUser?.perfil === 'vendedor';
+  const restrictBySeller =
+    isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes);
   const isEditing = Boolean(editingOrder);
 
   useEffect(() => {
@@ -74,9 +79,23 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       setLoadingData(true);
       setModalError(null);
       try {
+        let clientQuery = supabase
+          .from('clientes')
+          .select(
+            'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+          )
+          .order('nome', { ascending: true });
+        if (restrictBySeller && currentUser?.id) {
+          clientQuery = clientQuery.eq('vendedor_id', currentUser.id);
+        }
+
+        const productCols = isAdmin
+          ? '*'
+          : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
+
         const [cRes, pRes, iRes] = await Promise.all([
-          supabase.from('clientes').select('*').order('nome', { ascending: true }),
-          supabase.from('produtos').select('*').order('nome', { ascending: true }),
+          clientQuery,
+          supabase.from('produtos').select(productCols).order('nome', { ascending: true }),
           editingOrder
             ? supabase.from('pedido_itens').select('*').eq('pedido_id', editingOrder.id)
             : Promise.resolve({ data: null, error: null }),
@@ -95,18 +114,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           return;
         }
 
-        const allLoadedClients = (cRes.data || []) as Cliente[];
-        const restrictBySeller =
-          currentUser?.perfil === 'vendedor' && !currentUser.ver_todos_clientes;
-        const loadedClients = restrictBySeller
-          ? allLoadedClients.filter(
-              (c) =>
-                c.vendedor_id === currentUser?.id ||
-                c.id === preselectedClient?.id ||
-                c.id === editingOrder?.cliente_id
-            )
-          : allLoadedClients;
-        const loadedProducts = (pRes.data || []) as Produto[];
+        const loadedClients = [...((cRes.data || []) as unknown as Cliente[])];
+        if (
+          preselectedClient &&
+          !loadedClients.some((c) => c.id === preselectedClient.id)
+        ) {
+          loadedClients.unshift(preselectedClient);
+        }
+        const loadedProducts = (pRes.data || []) as unknown as Produto[];
         setClients(loadedClients);
         setAllProducts(loadedProducts);
 
@@ -447,6 +462,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
 
+    if (editingOrder && isSeller && editingOrder.vendedor_id !== currentUser?.id) {
+      toast.error('Você só pode editar pedidos cadastrados por você.');
+      return;
+    }
+
     setSaving(true);
     setModalError(null);
     try {
@@ -622,6 +642,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           return;
         }
 
+        const resolvePersistedUnitCost = (line: CartLine): number => {
+          if (Number(line.precoCusto) > 0) return Number(line.precoCusto);
+          if (!line.produtoId) return 0;
+          const freshProd = latestProducts.find((p) => p.id === line.produtoId);
+          if (!freshProd) return 0;
+          const explicitCost = Number(freshProd.preco_custo) || 0;
+          if (explicitCost > 0) return explicitCost;
+          const spec = resolveRootProductSpec(freshProd, latestProducts);
+          if (spec && freshProd.tipo_produto === 'kit') {
+            return (Number(spec.rootProduct.preco_custo) || 0) * spec.multiplier;
+          }
+          return 0;
+        };
+
         const updatedItemsPayload = cart.map((line) => ({
           pedido_id: editingOrder.id,
           produto_id: line.produtoId,
@@ -629,8 +663,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           quantidade: line.quantidade,
           preco_unitario_venda:
             Number(String(line.precoUnitario).replace(',', '.')) || 0,
-          preco_unitario_custo: line.precoCusto,
+          preco_unitario_custo: resolvePersistedUnitCost(line),
         }));
+
+        const persistedLucro = updatedItemsPayload.reduce(
+          (sum, item) =>
+            sum +
+            (item.preco_unitario_venda - item.preco_unitario_custo) * item.quantidade,
+          0
+        );
 
         const { error: insItemsErr } = await supabase
           .from('pedido_itens')
@@ -652,7 +693,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             valor_produtos: totals.valorProdutos,
             taxa_entrega: totals.delivery,
             valor_total: totals.valorTotal,
-            lucro_estimado: totals.lucroEstimado,
+            lucro_estimado: persistedLucro,
             data_entrega: dataEntrega || todayISO(),
             observacoes: observacoes.trim() || null,
           })
@@ -726,6 +767,35 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
           if (addDebtErr) {
             setModalError(extractSupabaseError(addDebtErr));
+            return;
+          }
+        }
+
+        const auditChanges = diffOrderChanges(editingOrder, originalItems, {
+          cliente_nome: clienteNome,
+          forma_pagamento: formaPagamento,
+          status_pagamento: effectivePayStatus,
+          taxa_entrega: totals.delivery,
+          valor_total: totals.valorTotal,
+          data_entrega: dataEntrega || todayISO(),
+          observacoes: observacoes.trim() || null,
+          items: cart.map((line) => ({
+            produtoNome: line.produtoNome,
+            quantidade: line.quantidade,
+            precoUnitario: Number(String(line.precoUnitario).replace(',', '.')) || 0,
+          })),
+        });
+
+        if (auditChanges.length > 0) {
+          const auditRes = await recordAuditLog({
+            currentUser,
+            entidade: 'pedido',
+            registroId: editingOrder.id,
+            registroReferencia: clienteNome,
+            changes: auditChanges,
+          });
+          if (!auditRes.ok && auditRes.error) {
+            setModalError(auditRes.error);
             return;
           }
         }
@@ -1131,8 +1201,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           <div className="flex items-center justify-between text-xs text-muted">
             <span>
               Produtos: <strong className="font-mono-num text-ink">{formatBRL(totals.valorProdutos)}</strong>
-              {' · '}
-              Lucro est.: <strong className="font-mono-num text-primary">{formatBRL(totals.lucroEstimado)}</strong>
+              {isAdmin && (
+                <>
+                  {' · '}
+                  Lucro est.: <strong className="font-mono-num text-primary">{formatBRL(totals.lucroEstimado)}</strong>
+                </>
+              )}
             </span>
             <span className="font-mono-num text-lg font-bold text-ink">
               {formatBRL(totals.valorTotal)}
