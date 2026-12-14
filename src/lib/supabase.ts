@@ -2,7 +2,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export const LS_SUPABASE_URL_KEY = 'gema_supabase_url';
 export const LS_SUPABASE_ANON_KEY = 'gema_supabase_anon_key';
-const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v3';
+const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v4';
 
 export interface SupabaseConfigInfo {
   url: string;
@@ -61,7 +61,8 @@ type TableName =
   | 'pedidos'
   | 'pedido_itens'
   | 'movimentacoes_financeiras'
-  | 'revenda_pagamentos';
+  | 'revenda_pagamentos'
+  | 'usuarios_equipe';
 
 type MockDB = Record<TableName, any[]>;
 
@@ -92,7 +93,46 @@ function createInitialMockDB(): MockDB {
   const o2 = '33333333-3333-4333-8333-333333333332';
   const o3 = '33333333-3333-4333-8333-333333333333';
 
+  const uAdmin = '77777777-7777-4777-8777-777777777770';
+  const uSeller = '77777777-7777-4777-8777-777777777771';
+  const uDriver = '77777777-7777-4777-8777-777777777772';
+
   return {
+    usuarios_equipe: [
+      {
+        id: uAdmin,
+        created_at: now,
+        nome: 'Administrador',
+        perfil: 'admin',
+        codigo_acesso: '1234',
+        ver_financeiro: true,
+        ver_todos_clientes: true,
+        editar_pedidos: true,
+        mudar_status_entrega: true,
+      },
+      {
+        id: uSeller,
+        created_at: now,
+        nome: 'Carlos Vendedor',
+        perfil: 'vendedor',
+        codigo_acesso: '1010',
+        ver_financeiro: false,
+        ver_todos_clientes: false,
+        editar_pedidos: true,
+        mudar_status_entrega: false,
+      },
+      {
+        id: uDriver,
+        created_at: now,
+        nome: 'João Entregador',
+        perfil: 'entregador',
+        codigo_acesso: '2020',
+        ver_financeiro: false,
+        ver_todos_clientes: false,
+        editar_pedidos: false,
+        mudar_status_entrega: true,
+      },
+    ],
     clientes: [
       {
         id: c1,
@@ -107,6 +147,8 @@ function createInitialMockDB(): MockDB {
         preco_padrao_revenda: null,
         saldo_devedor: 0,
         data_ultima_entrega: null,
+        vendedor_id: uSeller,
+        vendedor_nome: 'Carlos Vendedor',
       },
       {
         id: c2,
@@ -121,6 +163,8 @@ function createInitialMockDB(): MockDB {
         preco_padrao_revenda: 24.0,
         saldo_devedor: 120.0,
         data_ultima_entrega: yesterday,
+        vendedor_id: uAdmin,
+        vendedor_nome: 'Administrador',
       },
       {
         id: c3,
@@ -135,6 +179,8 @@ function createInitialMockDB(): MockDB {
         preco_padrao_revenda: null,
         saldo_devedor: 0,
         data_ultima_entrega: null,
+        vendedor_id: uAdmin,
+        vendedor_nome: 'Administrador',
       },
     ],
     produtos: [
@@ -206,6 +252,8 @@ function createInitialMockDB(): MockDB {
         lucro_estimado: 46.0,
         data_entrega: today,
         observacoes: 'Ligar ao chegar',
+        vendedor_id: uSeller,
+        vendedor_nome: 'Carlos Vendedor',
       },
       {
         id: o2,
@@ -221,6 +269,8 @@ function createInitialMockDB(): MockDB {
         lucro_estimado: 27.5,
         data_entrega: today,
         observacoes: 'Troco para R$ 100',
+        vendedor_id: uAdmin,
+        vendedor_nome: 'Administrador',
       },
       {
         id: o3,
@@ -236,6 +286,8 @@ function createInitialMockDB(): MockDB {
         lucro_estimado: 30.0,
         data_entrega: yesterday,
         observacoes: 'Entrega semanal revenda',
+        vendedor_id: uAdmin,
+        vendedor_nome: 'Administrador',
       },
     ],
     pedido_itens: [

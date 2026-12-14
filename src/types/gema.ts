@@ -8,6 +8,19 @@ export type MovementType = 'entrada' | 'saida';
 export type PeriodFilter = 'hoje' | 'semana' | 'mes';
 export type HistoryPeriodFilter = 'hoje' | 'semana' | 'mes' | 'personalizado';
 export type HistoryStatusFilter = 'todos' | 'entregue' | 'cancelado' | 'fiado';
+export type TeamRole = 'admin' | 'vendedor' | 'entregador';
+
+export interface UsuarioEquipe {
+  id: string;
+  created_at: string;
+  nome: string;
+  perfil: TeamRole;
+  codigo_acesso: string;
+  ver_financeiro: boolean;
+  ver_todos_clientes: boolean;
+  editar_pedidos: boolean;
+  mudar_status_entrega: boolean;
+}
 
 export interface Cliente {
   id: string;
@@ -22,6 +35,8 @@ export interface Cliente {
   preco_padrao_revenda?: number | null;
   saldo_devedor?: number | null;
   data_ultima_entrega?: string | null;
+  vendedor_id?: string | null;
+  vendedor_nome?: string | null;
 }
 
 export interface Produto {
@@ -62,6 +77,8 @@ export interface Pedido {
   lucro_estimado: number;
   data_entrega: string;
   observacoes: string | null;
+  vendedor_id?: string | null;
+  vendedor_nome?: string | null;
   pedido_itens?: PedidoItem[];
   clientes?: Pick<
     Cliente,
@@ -89,4 +106,15 @@ export interface RevendaPagamento {
   descricao?: string | null;
   observacoes?: string | null;
   data_pagamento?: string | null;
+}
+
+export interface CreatedOrderSummary {
+  orderId: string;
+  clienteNome: string;
+  telefone: string | null;
+  itensLista: string;
+  enderecoCompleto: string;
+  valorTotal: number;
+  formaPagamentoLabel: string;
+  dataEntrega: string;
 }

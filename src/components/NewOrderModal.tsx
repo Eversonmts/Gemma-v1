@@ -3,13 +3,16 @@ import { Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, resolveRootProductSpec, todayISO } from '../lib/format';
+import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
 import {
   Cliente,
+  CreatedOrderSummary,
   PaymentMethod,
   PaymentStatus,
   Pedido,
   PedidoItem,
   Produto,
+  UsuarioEquipe,
 } from '../types/gema';
 import {
   extractSupabaseError,
@@ -21,8 +24,9 @@ interface NewOrderModalProps {
   isOpen: boolean;
   preselectedClient: Cliente | null;
   editingOrder?: Pedido | null;
+  currentUser?: UsuarioEquipe | null;
   onClose: () => void;
-  onOrderCreated: () => void;
+  onOrderCreated: (summary?: CreatedOrderSummary) => void;
 }
 
 interface CartLine {
@@ -39,6 +43,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   isOpen,
   preselectedClient,
   editingOrder = null,
+  currentUser = null,
   onClose,
   onOrderCreated,
 }) => {
@@ -90,7 +95,17 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           return;
         }
 
-        const loadedClients = (cRes.data || []) as Cliente[];
+        const allLoadedClients = (cRes.data || []) as Cliente[];
+        const restrictBySeller =
+          currentUser?.perfil === 'vendedor' && !currentUser.ver_todos_clientes;
+        const loadedClients = restrictBySeller
+          ? allLoadedClients.filter(
+              (c) =>
+                c.vendedor_id === currentUser?.id ||
+                c.id === preselectedClient?.id ||
+                c.id === editingOrder?.cliente_id
+            )
+          : allLoadedClients;
         const loadedProducts = (pRes.data || []) as Produto[];
         setClients(loadedClients);
         setAllProducts(loadedProducts);
@@ -722,113 +737,33 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       }
 
       // ------------------------------------------------------------------
-      // CREATE NEW ORDER
+      // CREATE NEW ORDER (using shared helper with WhatsApp summary)
       // ------------------------------------------------------------------
-      const { data: orderData, error: orderErr } = await supabase
-        .from('pedidos')
-        .insert([
-          {
-            cliente_id: clienteId,
-            cliente_nome: clienteNome,
-            status: 'pendente',
-            forma_pagamento: formaPagamento,
-            status_pagamento: effectivePayStatus,
-            valor_produtos: totals.valorProdutos,
-            taxa_entrega: totals.delivery,
-            valor_total: totals.valorTotal,
-            lucro_estimado: totals.lucroEstimado,
-            data_entrega: dataEntrega || todayISO(),
-            observacoes: observacoes.trim() || null,
-          },
-        ])
-        .select()
-        .single();
+      const createRes = await createOrderWithInventoryAndFiado({
+        client: clientMode === 'cadastrado' ? selectedClient : null,
+        avulsoNome: clientMode === 'avulso' ? clienteNome : undefined,
+        cartItems: cart.map((line) => ({
+          produtoId: line.produtoId,
+          produtoNome: line.produtoNome,
+          quantidade: line.quantidade,
+          precoUnitario: Number(String(line.precoUnitario).replace(',', '.')) || 0,
+          precoCusto: line.precoCusto,
+        })),
+        taxaEntrega: totals.delivery,
+        formaPagamento,
+        statusPagamento: effectivePayStatus,
+        dataEntrega: dataEntrega || todayISO(),
+        observacoes,
+        currentUser,
+      });
 
-      if (orderErr) {
-        setModalError(extractSupabaseError(orderErr));
+      if (!createRes.ok) {
+        if (createRes.error) setModalError(createRes.error);
         return;
-      }
-
-      if (!orderData?.id) {
-        setModalError({
-          message: 'Pedido criado sem identificador retornado pelo banco.',
-          details: null,
-        });
-        return;
-      }
-
-      const itemsPayload = cart.map((line) => ({
-        pedido_id: orderData.id,
-        produto_id: line.produtoId,
-        produto_nome: line.produtoNome,
-        quantidade: line.quantidade,
-        preco_unitario_venda:
-          Number(String(line.precoUnitario).replace(',', '.')) || 0,
-        preco_unitario_custo: line.precoCusto,
-      }));
-
-      const { error: itemsErr } = await supabase.from('pedido_itens').insert(itemsPayload);
-      if (itemsErr) {
-        setModalError(extractSupabaseError(itemsErr));
-        return;
-      }
-
-      for (const [rootId, { root, units }] of newRootUnits.entries()) {
-        const currentStock = Math.max(0, Number(root.estoque_atual) || 0);
-        const nextStock = Math.max(0, currentStock - units);
-        const { error: stockErr } = await supabase
-          .from('produtos')
-          .update({ estoque_atual: nextStock })
-          .eq('id', rootId);
-
-        if (stockErr) {
-          setModalError(extractSupabaseError(stockErr));
-          return;
-        }
-      }
-
-      // If Fiado for a reseller client, record ledger entry and sum to saldo_devedor
-      if (effectivePayStatus === 'fiado' && clienteId) {
-        const { data: cliFresh, error: cliFetchErr } = await supabase
-          .from('clientes')
-          .select('*')
-          .eq('id', clienteId)
-          .single();
-
-        if (cliFetchErr) {
-          setModalError(extractSupabaseError(cliFetchErr));
-          return;
-        }
-
-        const { error: ledErr } = await supabase.from('revenda_pagamentos').insert([
-          {
-            cliente_id: clienteId,
-            pedido_id: orderData.id,
-            tipo_lancamento: 'entrega_fiado',
-            valor: totals.valorTotal,
-          },
-        ]);
-
-        if (ledErr) {
-          setModalError(extractSupabaseError(ledErr));
-          return;
-        }
-
-        const currentDebt = Number(cliFresh?.saldo_devedor) || 0;
-        const nextDebt = Number((currentDebt + totals.valorTotal).toFixed(2));
-        const { error: cliUpdErr } = await supabase
-          .from('clientes')
-          .update({ saldo_devedor: nextDebt })
-          .eq('id', clienteId);
-
-        if (cliUpdErr) {
-          setModalError(extractSupabaseError(cliUpdErr));
-          return;
-        }
       }
 
       toast.success('Pedido criado e estoque raiz atualizado');
-      onOrderCreated();
+      onOrderCreated(createRes.summary);
       onClose();
     } catch (err: any) {
       setModalError(extractSupabaseError(err, 'Erro ao salvar pedido'));

@@ -9,6 +9,14 @@ export function formatBRL(value: number | null | undefined): string {
   });
 }
 
+export function formatMoneyNumber(value: number | null | undefined): string {
+  const num = Number(value) || 0;
+  return num.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 export function formatShortDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '—';
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
@@ -72,12 +80,55 @@ export function cleanPhoneDigits(phone: string | null | undefined): string {
   return phone.replace(/\D/g, '');
 }
 
+export function phonesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const da = cleanPhoneDigits(a);
+  const db = cleanPhoneDigits(b);
+  if (!da || !db) return false;
+  if (da === db) return true;
+  const strip55 = (s: string) => (s.startsWith('55') && s.length >= 12 ? s.slice(2) : s);
+  return strip55(da) === strip55(db);
+}
+
 export function buildWhatsAppUrl(phone: string | null | undefined, message?: string): string | null {
   const digits = cleanPhoneDigits(phone);
   if (!digits) return null;
   const full = digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
   const query = message ? `?text=${encodeURIComponent(message)}` : '';
   return `https://wa.me/${full}${query}`;
+}
+
+export function buildOrderConfirmedWhatsAppUrl(params: {
+  telefone: string | null | undefined;
+  clienteNome: string;
+  itensLista: string;
+  enderecoCompleto: string;
+  valorTotal: number;
+  formaPagamentoLabel: string;
+  dataEntrega: string;
+}): string | null {
+  const text = [
+    `Olá ${params.clienteNome}! Seu pedido foi confirmado ✅`,
+    `*Itens:* ${params.itensLista}`,
+    `*Endereço:* ${params.enderecoCompleto || 'A combinar'}`,
+    `*Total:* R$ ${formatMoneyNumber(params.valorTotal)} (${params.formaPagamentoLabel})`,
+    `*Previsão de entrega:* ${formatShortDate(params.dataEntrega)}`,
+  ].join('\n');
+  return buildWhatsAppUrl(params.telefone, text);
+}
+
+export function buildOrderInRouteWhatsAppUrl(params: {
+  telefone: string | null | undefined;
+  clienteNome: string;
+  enderecoCompleto: string;
+  valorTotal: number;
+  formaPagamentoLabel: string;
+}): string | null {
+  const text = [
+    `Olá ${params.clienteNome}! Seu pedido acabou de sair para entrega 🚚💨`,
+    `*Endereço:* ${params.enderecoCompleto || 'A combinar'}`,
+    `*Valor a pagar:* R$ ${formatMoneyNumber(params.valorTotal)} (${params.formaPagamentoLabel})`,
+  ].join('\n');
+  return buildWhatsAppUrl(params.telefone, text);
 }
 
 export function buildMapsUrl(endereco?: string | null, bairro?: string | null): string | null {

@@ -1,14 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Edit2, MapPin, Search, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Edit2,
+  MapPin,
+  MessageCircle,
+  Search,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { formatBRL, formatShortDate, getPeriodRange, todayISO } from '../lib/format';
+import {
+  buildOrderInRouteWhatsAppUrl,
+  formatBRL,
+  formatShortDate,
+  getPeriodRange,
+  todayISO,
+} from '../lib/format';
+import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
 import {
   HistoryPeriodFilter,
   HistoryStatusFilter,
   OrderStatus,
   Pedido,
+  UsuarioEquipe,
 } from '../types/gema';
 import {
   extractSupabaseError,
@@ -19,9 +36,18 @@ import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 
 interface HistoryViewProps {
   refreshTrigger: number;
+  currentUser?: UsuarioEquipe | null;
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
   onBackToOrders: () => void;
+}
+
+interface InRouteWhatsAppBanner {
+  clienteNome: string;
+  telefone: string | null;
+  enderecoCompleto: string;
+  valorTotal: number;
+  formaPagamentoLabel: string;
 }
 
 const PAYMENT_LABEL: Record<string, string> = {
@@ -40,6 +66,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   refreshTrigger,
+  currentUser = null,
   onEditOrder,
   onOrderUpdated,
   onBackToOrders,
@@ -55,6 +82,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
+  const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
+
+  const isSeller = currentUser?.perfil === 'vendedor';
+  const canEditOrders =
+    !currentUser ||
+    (currentUser.perfil !== 'entregador' &&
+      (currentUser.perfil === 'admin' || currentUser.editar_pedidos));
+  const canChangeStatus =
+    !currentUser ||
+    currentUser.perfil === 'admin' ||
+    currentUser.perfil === 'entregador' ||
+    currentUser.mudar_status_entrega;
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -99,6 +138,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
 
     toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
+
+    if (nextStatus === 'em_rota') {
+      const addr = [order.clientes?.endereco, order.clientes?.bairro]
+        .filter(Boolean)
+        .join(', ');
+      const payLabel =
+        order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
+          ? 'Fiado (Revenda)'
+          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
+      setInRouteBanner({
+        clienteNome: order.cliente_nome,
+        telefone: order.clientes?.telefone || null,
+        enderecoCompleto: addr,
+        valorTotal: Number(order.valor_total) || 0,
+        formaPagamentoLabel: payLabel,
+      });
+    }
+
     await loadOrders();
     onOrderUpdated();
   };
@@ -134,6 +191,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((o) => {
+      if (isSeller && currentUser && !currentUser.ver_todos_clientes) {
+        if (o.vendedor_id !== currentUser.id) return false;
+      }
+
       const d = (o.data_entrega || o.created_at || '').slice(0, 10);
       if (d < activeRange.start || d > activeRange.end) return false;
 
@@ -151,7 +212,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         itemsText.toLowerCase().includes(q)
       );
     });
-  }, [orders, activeRange, statusFilter, search]);
+  }, [orders, activeRange, statusFilter, search, isSeller, currentUser]);
 
   const totalFilteredValue = useMemo(
     () =>
@@ -161,9 +222,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     [filteredOrders]
   );
 
+  const inRouteWaUrl = inRouteBanner
+    ? buildOrderInRouteWhatsAppUrl({
+        telefone: inRouteBanner.telefone,
+        clienteNome: inRouteBanner.clienteNome,
+        enderecoCompleto: inRouteBanner.enderecoCompleto,
+        valorTotal: inRouteBanner.valorTotal,
+        formaPagamentoLabel: inRouteBanner.formaPagamentoLabel,
+      })
+    : null;
+
   return (
     <div className="space-y-5">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
@@ -189,10 +259,51 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* Period & Status Filters */}
+      {inRouteBanner && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Truck className="w-5 h-5 text-emerald-700 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-emerald-950 truncate">
+                {inRouteBanner.clienteNome} saiu para entrega!
+              </p>
+              <p className="text-[11px] text-emerald-800 truncate">
+                {inRouteBanner.enderecoCompleto || 'Endereço não cadastrado'} ·{' '}
+                {formatBRL(inRouteBanner.valorTotal)} ({inRouteBanner.formaPagamentoLabel})
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {inRouteWaUrl ? (
+              <a
+                href={inRouteWaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Avisar Cliente (Em Rota) via WhatsApp
+              </a>
+            ) : (
+              <span className="text-xs font-medium text-emerald-800">
+                Cliente sem telefone cadastrado
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setInRouteBanner(null)}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-2xl border border-border p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Period */}
           <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
             {(
               [
@@ -217,7 +328,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             ))}
           </div>
 
-          {/* Status Filter */}
           <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
             {(
               [
@@ -243,7 +353,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </div>
         </div>
 
-        {/* Custom Date Range */}
         {period === 'personalizado' && (
           <div className="grid grid-cols-2 gap-3 pt-2 border-t border-border">
             <div className="space-y-1">
@@ -271,7 +380,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </div>
         )}
 
-        {/* Search + Summary */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-1">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -294,7 +402,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
       </div>
 
-      {/* History List */}
       {loading ? (
         <div className="space-y-3">
           {[1, 2, 3].map((i) => (
@@ -379,7 +486,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   </div>
                 </div>
 
-                {/* Items breakdown */}
                 <div className="pt-2.5 border-t border-border space-y-1">
                   {order.pedido_itens && order.pedido_itens.length > 0 ? (
                     <ul className="space-y-1">
@@ -412,41 +518,48 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   )}
                 </div>
 
-                {/* Action Bar: Edit, Delete, Status */}
-                <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-border">
-                  <button
-                    type="button"
-                    onClick={() => onEditOrder(order)}
-                    className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Edit2 className="w-3.5 h-3.5 text-muted" />
-                    Editar Pedido
-                  </button>
+                {(canEditOrders || canChangeStatus) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-border">
+                    {canEditOrders && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onEditOrder(order)}
+                          className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Edit2 className="w-3.5 h-3.5 text-muted" />
+                          Editar Pedido
+                        </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setDeletingOrder(order)}
-                    className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Excluir
-                  </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingOrder(order)}
+                          className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Excluir
+                        </button>
+                      </>
+                    )}
 
-                  <select
-                    aria-label={`Alterar status do pedido de ${order.cliente_nome}`}
-                    disabled={updatingId === order.id}
-                    value={order.status}
-                    onChange={(e) =>
-                      handleStatusChange(order, e.target.value as OrderStatus)
-                    }
-                    className="min-h-[44px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50 ml-auto"
-                  >
-                    <option value="pendente">Pendente</option>
-                    <option value="em_rota">Em Rota</option>
-                    <option value="entregue">Entregue</option>
-                    <option value="cancelado">Cancelado</option>
-                  </select>
-                </div>
+                    {canChangeStatus && (
+                      <select
+                        aria-label={`Alterar status do pedido de ${order.cliente_nome}`}
+                        disabled={updatingId === order.id}
+                        value={order.status}
+                        onChange={(e) =>
+                          handleStatusChange(order, e.target.value as OrderStatus)
+                        }
+                        className="min-h-[44px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50 ml-auto"
+                      >
+                        <option value="pendente">Pendente</option>
+                        <option value="em_rota">Em Rota</option>
+                        <option value="entregue">Entregue</option>
+                        <option value="cancelado">Cancelado</option>
+                      </select>
+                    )}
+                  </div>
+                )}
               </article>
             );
           })}

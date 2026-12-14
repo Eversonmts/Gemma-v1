@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Edit2,
@@ -12,19 +11,22 @@ import {
   Search,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
   buildMapsUrl,
+  buildOrderInRouteWhatsAppUrl,
   buildWhatsAppUrl,
   formatBRL,
   formatShortDate,
   shiftISO,
   todayISO,
 } from '../lib/format';
+import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
-import { OrderStatus, Pedido } from '../types/gema';
+import { OrderStatus, Pedido, UsuarioEquipe } from '../types/gema';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
@@ -34,18 +36,21 @@ import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 
 interface OrdersViewProps {
   refreshTrigger: number;
+  currentUser?: UsuarioEquipe | null;
   onOpenNewOrder: () => void;
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
   onOpenHistory: () => void;
 }
 
-const PAYMENT_LABEL: Record<string, string> = {
-  pix: 'PIX',
-  dinheiro: 'Dinheiro',
-  cartao: 'Cartão',
-  fiado: 'Fiado / A Prazo',
-};
+interface InRouteWhatsAppBanner {
+  orderId: string;
+  clienteNome: string;
+  telefone: string | null;
+  enderecoCompleto: string;
+  valorTotal: number;
+  formaPagamentoLabel: string;
+}
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
@@ -56,6 +61,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 
 export const OrdersView: React.FC<OrdersViewProps> = ({
   refreshTrigger,
+  currentUser = null,
   onOpenNewOrder,
   onEditOrder,
   onOrderUpdated,
@@ -70,6 +76,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
+  const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
+
+  const isDriver = currentUser?.perfil === 'entregador';
+  const isSeller = currentUser?.perfil === 'vendedor';
+  const canEditOrders =
+    !currentUser || (currentUser.perfil !== 'entregador' && (currentUser.perfil === 'admin' || currentUser.editar_pedidos));
+  const canChangeStatus =
+    !currentUser ||
+    currentUser.perfil === 'admin' ||
+    currentUser.perfil === 'entregador' ||
+    currentUser.mudar_status_entrega;
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -113,6 +130,25 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
 
     toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
+
+    if (nextStatus === 'em_rota') {
+      const addr = [order.clientes?.endereco, order.clientes?.bairro]
+        .filter(Boolean)
+        .join(', ');
+      const payLabel =
+        order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
+          ? 'Fiado (Revenda)'
+          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
+      setInRouteBanner({
+        orderId: order.id,
+        clienteNome: order.cliente_nome,
+        telefone: order.clientes?.telefone || null,
+        enderecoCompleto: addr,
+        valorTotal: Number(order.valor_total) || 0,
+        formaPagamentoLabel: payLabel,
+      });
+    }
+
     await loadOrders();
     onOrderUpdated();
   };
@@ -136,9 +172,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     onOrderUpdated();
   };
 
+  const roleScopedOrders = useMemo(() => {
+    if (isSeller && currentUser && !currentUser.ver_todos_clientes) {
+      return orders.filter((o) => o.vendedor_id === currentUser.id);
+    }
+    return orders;
+  }, [orders, isSeller, currentUser]);
+
   const ordersForDate = useMemo(() => {
-    return orders.filter((o) => (o.data_entrega || '').slice(0, 10) === selectedDate);
-  }, [orders, selectedDate]);
+    return roleScopedOrders.filter(
+      (o) => (o.data_entrega || '').slice(0, 10) === selectedDate
+    );
+  }, [roleScopedOrders, selectedDate]);
 
   const counts = useMemo(() => {
     return ordersForDate.reduce(
@@ -166,38 +211,52 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const isToday = selectedDate === todayISO();
 
+  const inRouteWaUrl = inRouteBanner
+    ? buildOrderInRouteWhatsAppUrl({
+        telefone: inRouteBanner.telefone,
+        clienteNome: inRouteBanner.clienteNome,
+        enderecoCompleto: inRouteBanner.enderecoCompleto,
+        valorTotal: inRouteBanner.valorTotal,
+        formaPagamentoLabel: inRouteBanner.formaPagamentoLabel,
+      })
+    : null;
+
   return (
-    <div className="space-y-5">
-      {/* Header & Switch to History */}
+    <div className="space-y-4">
+      {/* Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            Pedidos e Entregas
+            {isDriver ? 'Rota de Entregas' : 'Pedidos e Entregas'}
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Rota do dia com edição, exclusão e estorno automático de estoque e fiado.
+            {isDriver
+              ? 'Lista diária com endereço, rota no mapa, WhatsApp e status de entrega.'
+              : 'Lista compacta por rota diária com ações rápidas na mesma linha.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={onOpenHistory}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <History className="w-4 h-4 text-primary" />
-            Histórico de Pedidos
-          </button>
+        {!isDriver && (
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <History className="w-4 h-4 text-primary" />
+              Histórico de Pedidos
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenNewOrder}
-            className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            Novo Pedido
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={onOpenNewOrder}
+              className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Novo Pedido
+            </button>
+          </div>
+        )}
       </div>
 
       <SupabaseErrorAlert
@@ -205,7 +264,51 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* Operational Date Filter (Default: Today) */}
+      {/* Automatic "Em Rota" WhatsApp Action Banner */}
+      {inRouteBanner && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Truck className="w-5 h-5 text-emerald-700 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-emerald-950 truncate">
+                {inRouteBanner.clienteNome} saiu para entrega!
+              </p>
+              <p className="text-[11px] text-emerald-800 truncate">
+                {inRouteBanner.enderecoCompleto || 'Endereço não cadastrado'} ·{' '}
+                {formatBRL(inRouteBanner.valorTotal)} ({inRouteBanner.formaPagamentoLabel})
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {inRouteWaUrl ? (
+              <a
+                href={inRouteWaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Avisar Cliente (Em Rota) via WhatsApp
+              </a>
+            ) : (
+              <span className="text-xs font-medium text-emerald-800">
+                Cliente sem telefone cadastrado
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setInRouteBanner(null)}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Operational Date Filter */}
       <div className="bg-white rounded-2xl border border-border p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Calendar className="w-4 h-4 text-primary shrink-0" />
@@ -259,7 +362,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             { id: 'pendente', label: 'Pendentes' },
             { id: 'em_rota', label: 'Em Rota' },
             { id: 'entregue', label: 'Entregues' },
-            { id: 'cancelado', label: 'Cancelados' },
+            ...(isDriver ? [] : [{ id: 'cancelado' as const, label: 'Cancelados' }]),
           ] as const
         ).map((tab) => {
           const active = statusTab === tab.id;
@@ -268,18 +371,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setStatusTab(tab.id)}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
                 active
                   ? 'bg-ink text-white border-ink'
                   : 'bg-white text-muted border-border hover:text-ink'
               }`}
             >
               <span>{tab.label}</span>
-              <span
-                className={`tabular-nums text-xs ${
-                  active ? 'text-white/80' : 'text-muted'
-                }`}
-              >
+              <span className={`tabular-nums ${active ? 'text-white/80' : 'text-muted'}`}>
                 {counts[tab.id]}
               </span>
             </button>
@@ -295,198 +394,176 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Buscar por cliente, bairro ou endereço nesta data..."
-          className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+          className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
         />
       </div>
 
-      {/* Orders Grid */}
+      {/* Compact High-Density 1-Line Orders List */}
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-44 rounded-2xl bg-white border border-border animate-pulse" />
+        <div className="bg-white rounded-2xl border border-border p-3 space-y-2">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-12 rounded-xl bg-slate-100 animate-pulse" />
           ))}
         </div>
       ) : filteredOrders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-border px-6 py-12 text-center">
+        <div className="bg-white rounded-2xl border border-border px-6 py-10 text-center">
           <p className="text-sm font-semibold text-ink">
             Nenhum pedido em "{STATUS_LABEL[statusTab]}" para {formatShortDate(selectedDate)}
           </p>
           <p className="text-xs text-muted mt-1">
-            Altere a data acima, troque o status ou toque em "+ Novo Pedido".
+            Altere a data acima ou troque o filtro de status.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredOrders.map((order) => {
-            const clientPhone = order.clientes?.telefone || null;
-            const clientAddr = order.clientes?.endereco || null;
-            const clientBairro = order.clientes?.bairro || null;
-            const isRevenda = order.clientes?.tipo_cliente === 'revenda';
-            const isFiado =
-              order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
+        <div className="bg-white rounded-2xl border border-border overflow-hidden">
+          <div className="overflow-x-auto">
+            <div className="min-w-[680px] divide-y divide-border">
+              {/* Compact Table Header */}
+              <div className="px-4 py-2 bg-slate-50 border-b border-border flex items-center gap-3 text-[11px] font-bold text-muted uppercase tracking-wide">
+                <span className="w-44 shrink-0">Cliente</span>
+                <span className="flex-1 min-w-[180px]">Endereço / Bairro</span>
+                <span className="w-[84px] shrink-0 text-center">Contato</span>
+                <span className="w-32 shrink-0">Status</span>
+                {canEditOrders && (
+                  <span className="w-[84px] shrink-0 text-right">Ações</span>
+                )}
+              </div>
 
-            const waUrl = buildWhatsAppUrl(
-              clientPhone,
-              `Olá ${order.cliente_nome}, sobre seu pedido no valor de ${formatBRL(order.valor_total)}.`
-            );
-            const mapsUrl = buildMapsUrl(clientAddr, clientBairro);
+              {filteredOrders.map((order) => {
+                const clientPhone = order.clientes?.telefone || null;
+                const clientAddr = order.clientes?.endereco || null;
+                const clientBairro = order.clientes?.bairro || null;
+                const addressText =
+                  [clientAddr, clientBairro].filter(Boolean).join(', ') ||
+                  'Sem endereço';
 
-            const itemsSummary =
-              order.pedido_itens && order.pedido_itens.length > 0
-                ? order.pedido_itens
-                    .map((it) => `${it.quantidade}x ${it.produto_nome}`)
-                    .join(' · ')
-                : 'Itens não detalhados';
+                const waUrl = buildWhatsAppUrl(
+                  clientPhone,
+                  `Olá ${order.cliente_nome}, sobre seu pedido no valor de ${formatBRL(order.valor_total)}.`
+                );
+                const mapsUrl = buildMapsUrl(clientAddr, clientBairro);
 
-            const addressText = [clientAddr, clientBairro].filter(Boolean).join(' — ');
-
-            return (
-              <article
-                key={order.id}
-                className="bg-white rounded-2xl border border-border p-5 flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-3">
-                  {/* Card Header: Client Name & Total */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="font-display text-base font-bold text-ink truncate">
+                return (
+                  <div
+                    key={order.id}
+                    className="px-4 py-2 flex items-center gap-3 hover:bg-slate-50/70 transition-colors"
+                  >
+                    {/* 1. Nome do Cliente */}
+                    <div className="w-44 shrink-0 min-w-0">
+                      <p className="text-sm font-semibold text-ink truncate">
                         {order.cliente_nome}
-                      </h3>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted mt-0.5">
-                        <span className="tabular-nums">
-                          {formatShortDate(order.data_entrega)}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className={isRevenda ? 'text-primary font-semibold' : ''}>
-                          {isRevenda ? 'Revenda' : 'Final'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className={isFiado ? 'text-amber-700 font-semibold' : ''}>
-                          {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-mono-num text-lg font-bold text-ink">
+                      </p>
+                      <p className="text-[11px] font-mono-num text-muted truncate">
                         {formatBRL(order.valor_total)}
                       </p>
-                      {Number(order.taxa_entrega) > 0 && (
-                        <p className="text-[11px] text-muted tabular-nums">
-                          incl. {formatBRL(order.taxa_entrega)} entrega
-                        </p>
+                    </div>
+
+                    {/* 2. Endereço / Bairro */}
+                    <div className="flex-1 min-w-[180px]">
+                      <p
+                        className="text-xs text-ink/85 truncate"
+                        title={addressText}
+                      >
+                        {addressText}
+                      </p>
+                    </div>
+
+                    {/* 3 & 4. Botão WhatsApp (verde) + Botão Google Maps (azul) */}
+                    <div className="w-[84px] shrink-0 flex items-center justify-center gap-1.5">
+                      {waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Abrir WhatsApp"
+                          aria-label={`WhatsApp de ${order.cliente_nome}`}
+                          className="h-9 w-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center hover:bg-emerald-700 transition-colors shrink-0"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                        </a>
+                      ) : (
+                        <span
+                          title="Sem telefone"
+                          className="h-9 w-9 rounded-lg bg-emerald-100 text-emerald-400 flex items-center justify-center opacity-50 shrink-0"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                        </span>
+                      )}
+
+                      {mapsUrl ? (
+                        <a
+                          href={mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Abrir no Google Maps"
+                          aria-label={`Google Maps de ${order.cliente_nome}`}
+                          className="h-9 w-9 rounded-lg bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 transition-colors shrink-0"
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </a>
+                      ) : (
+                        <span
+                          title="Sem endereço"
+                          className="h-9 w-9 rounded-lg bg-blue-100 text-blue-400 flex items-center justify-center opacity-50 shrink-0"
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </span>
                       )}
                     </div>
-                  </div>
 
-                  {/* Address */}
-                  {addressText && (
-                    <p className="text-xs text-ink/80 flex items-start gap-1.5">
-                      <MapPin className="w-4 h-4 text-muted shrink-0 mt-0.5" />
-                      <span>{addressText}</span>
-                    </p>
-                  )}
+                    {/* 5. Seletor rápido de Status */}
+                    <div className="w-32 shrink-0">
+                      {canChangeStatus ? (
+                        <select
+                          aria-label={`Status de ${order.cliente_nome}`}
+                          disabled={updatingId === order.id}
+                          value={order.status}
+                          onChange={(e) =>
+                            handleStatusChange(order, e.target.value as OrderStatus)
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50"
+                        >
+                          <option value="pendente">Pendente</option>
+                          <option value="em_rota">Em Rota</option>
+                          <option value="entregue">Entregue</option>
+                          {!isDriver && <option value="cancelado">Cancelado</option>}
+                        </select>
+                      ) : (
+                        <span className="inline-block text-xs font-semibold text-muted px-2">
+                          {STATUS_LABEL[order.status]}
+                        </span>
+                      )}
+                    </div>
 
-                  {/* Items Summary */}
-                  <div className="pt-2.5 border-t border-border">
-                    <p className="text-xs text-ink font-medium leading-relaxed">{itemsSummary}</p>
-                    {order.observacoes && (
-                      <p className="text-xs text-muted mt-1 italic">
-                        Obs: {order.observacoes}
-                      </p>
+                    {/* 6 & 7. Botão Editar (lápis) + Botão Excluir */}
+                    {canEditOrders && (
+                      <div className="w-[84px] shrink-0 flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onEditOrder(order)}
+                          title="Editar pedido"
+                          aria-label={`Editar pedido de ${order.cliente_nome}`}
+                          className="h-9 w-9 rounded-lg border border-border bg-white text-ink hover:bg-slate-100 flex items-center justify-center cursor-pointer transition-colors"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setDeletingOrder(order)}
+                          title="Excluir pedido"
+                          aria-label={`Excluir pedido de ${order.cliente_nome}`}
+                          className="h-9 w-9 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 flex items-center justify-center cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
-                </div>
-
-                {/* Action Bar: Edit, Delete, WhatsApp, Map, Status */}
-                <div className="space-y-2.5 pt-2.5 border-t border-border">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onEditOrder(order)}
-                      className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Edit2 className="w-3.5 h-3.5 text-muted" />
-                      Editar
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setDeletingOrder(order)}
-                      className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Excluir
-                    </button>
-
-                    {waUrl && (
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[44px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <MessageCircle className="w-4 h-4" />
-                        WhatsApp
-                      </a>
-                    )}
-
-                    {mapsUrl && (
-                      <a
-                        href={mapsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[44px] px-3 rounded-xl bg-slate-100 text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <MapPin className="w-4 h-4" />
-                        Mapa
-                      </a>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <select
-                      aria-label={`Alterar status do pedido de ${order.cliente_nome}`}
-                      disabled={updatingId === order.id}
-                      value={order.status}
-                      onChange={(e) =>
-                        handleStatusChange(order, e.target.value as OrderStatus)
-                      }
-                      className="min-h-[44px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50 flex-1"
-                    >
-                      <option value="pendente">Status: Pendente</option>
-                      <option value="em_rota">Status: Em Rota</option>
-                      <option value="entregue">Status: Entregue</option>
-                      <option value="cancelado">Status: Cancelado</option>
-                    </select>
-
-                    {order.status === 'pendente' && (
-                      <button
-                        type="button"
-                        disabled={updatingId === order.id}
-                        onClick={() => handleStatusChange(order, 'em_rota')}
-                        className="min-h-[44px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-primary-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        <Truck className="w-4 h-4" />
-                        Iniciar Rota
-                      </button>
-                    )}
-
-                    {order.status === 'em_rota' && (
-                      <button
-                        type="button"
-                        disabled={updatingId === order.id}
-                        onClick={() => handleStatusChange(order, 'entregue')}
-                        className="min-h-[44px] px-3.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        Entregue
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
