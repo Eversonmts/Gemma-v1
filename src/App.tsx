@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import { Toaster } from 'react-hot-toast';
 import {
   BarChart3,
@@ -11,7 +12,8 @@ import {
   Truck,
   Users,
 } from 'lucide-react';
-import { supabase } from './lib/supabase';
+import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
+import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
@@ -22,7 +24,15 @@ import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TeamLoginGate } from './components/TeamLoginGate';
+import {
+  PasswordResetMode,
+  PasswordResetView,
+} from './components/PasswordResetView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAHelpers';
+import {
+  extractSupabaseError,
+  SupabaseErrorState,
+} from './components/SupabaseErrorAlert';
 import {
   Cliente,
   ClientType,
@@ -33,14 +43,100 @@ import {
 
 type AppTab = 'painel' | 'financeiro' | 'pedidos' | 'historico' | 'produtos' | 'clientes';
 
-const LS_AUTH_USER_KEY = 'gema_auth_user_v2';
+const LEGACY_AUTH_USER_KEY = 'gema_auth_user_v2';
 
-function loadStoredUser(): UsuarioEquipe | null {
+interface InitialRecoveryUrlInfo {
+  hasRecoveryType: boolean;
+  hasCodeParam: boolean;
+  hasAuthCallbackParam: boolean;
+  isRecoveryPath: boolean;
+  hasUrlError: boolean;
+  urlErrorMessage: string | null;
+}
+
+function mapRecoveryUrlError(
+  errorCode: string,
+  errorDesc: string
+): string {
+  const codeLower = errorCode.toLowerCase();
+  const descLower = errorDesc.toLowerCase();
+
+  if (codeLower.includes('otp_expired') || descLower.includes('expired')) {
+    return 'Este link de recuperação expirou. Solicite um novo e-mail abaixo.';
+  }
+  return 'Este link de recuperação é inválido, expirou ou já foi utilizado. Solicite um novo e-mail abaixo.';
+}
+
+function readInitialRecoveryUrlInfo(): InitialRecoveryUrlInfo {
+  if (typeof window === 'undefined') {
+    return {
+      hasRecoveryType: false,
+      hasCodeParam: false,
+      hasAuthCallbackParam: false,
+      isRecoveryPath: false,
+      hasUrlError: false,
+      urlErrorMessage: null,
+    };
+  }
+
   try {
-    const raw = window.localStorage.getItem(LS_AUTH_USER_KEY);
-    return raw ? (JSON.parse(raw) as UsuarioEquipe) : null;
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const rawHash = (window.location.hash || '').replace(/^#/, '');
+    const hashParams = new URLSearchParams(rawHash);
+
+    const urlType = searchParams.get('type') || hashParams.get('type') || '';
+    const hasRecoveryType = urlType.toLowerCase() === 'recovery';
+    const hasCodeParam = searchParams.has('code');
+    const hasHashToken = hashParams.has('access_token');
+    const isRecoveryPath = window.location.pathname === '/redefinir-senha';
+
+    const urlError = searchParams.get('error') || hashParams.get('error') || '';
+    const urlErrorCode =
+      searchParams.get('error_code') || hashParams.get('error_code') || '';
+    const urlErrorDesc =
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      '';
+    const hasUrlError = Boolean(urlError || urlErrorCode);
+
+    return {
+      hasRecoveryType,
+      hasCodeParam,
+      hasAuthCallbackParam: Boolean(
+        hasRecoveryType || hasCodeParam || hasHashToken || hasUrlError
+      ),
+      isRecoveryPath,
+      hasUrlError,
+      urlErrorMessage: hasUrlError
+        ? mapRecoveryUrlError(urlErrorCode || urlError, urlErrorDesc)
+        : null,
+    };
   } catch {
-    return null;
+    return {
+      hasRecoveryType: false,
+      hasCodeParam: false,
+      hasAuthCallbackParam: false,
+      isRecoveryPath: false,
+      hasUrlError: false,
+      urlErrorMessage: null,
+    };
+  }
+}
+
+const INITIAL_RECOVERY_URL_INFO = readInitialRecoveryUrlInfo();
+
+function clearAuthParamsFromAddressBar() {
+  if (typeof window === 'undefined') return;
+  try {
+    if (
+      window.location.search ||
+      window.location.hash ||
+      window.location.pathname === '/redefinir-senha'
+    ) {
+      window.history.replaceState({}, document.title, '/');
+    }
+  } catch {
+    // ignore history API errors
   }
 }
 
@@ -73,8 +169,18 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<UsuarioEquipe | null>(() =>
-    loadStoredUser()
+  const [currentUser, setCurrentUser] = useState<UsuarioEquipe | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authErrorMsg, setAuthErrorMsg] = useState<string | null>(null);
+  const [authSuccessMsg, setAuthSuccessMsg] = useState<string | null>(null);
+  const [authSupabaseError, setAuthSupabaseError] = useState<SupabaseErrorState | null>(
+    null
+  );
+  const [recoveryMode, setRecoveryMode] = useState<'none' | PasswordResetMode>(() =>
+    INITIAL_RECOVERY_URL_INFO.hasUrlError ? 'link_error' : 'none'
+  );
+  const [recoveryLinkError, setRecoveryLinkError] = useState<string | null>(
+    () => INITIAL_RECOVERY_URL_INFO.urlErrorMessage
   );
 
   const [activeTab, setActiveTab] = useState<AppTab>('painel');
@@ -88,62 +194,287 @@ export default function App() {
     useState<CreatedOrderSummary | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
+  const mountedRef = useRef(true);
+  const isPasswordRecoveryRef = useRef(
+    INITIAL_RECOVERY_URL_INFO.hasRecoveryType || INITIAL_RECOVERY_URL_INFO.hasUrlError
+  );
+  const inFlightSyncRef = useRef<{
+    token: string;
+    promise: Promise<UsuarioEquipe | null>;
+  } | null>(null);
+
   const triggerRefresh = () => setRefreshTrigger((n) => n + 1);
 
-  const persistUser = (user: UsuarioEquipe | null) => {
-    if (user) {
-      const sanitized = { ...user };
-      delete sanitized.senha;
-      setCurrentUser(sanitized);
-      try {
-        window.localStorage.setItem(LS_AUTH_USER_KEY, JSON.stringify(sanitized));
-      } catch {
-        // ignore storage errors
-      }
-    } else {
-      setCurrentUser(null);
-      try {
-        window.localStorage.removeItem(LS_AUTH_USER_KEY);
-      } catch {
-        // ignore storage errors
-      }
-    }
-  };
+  const clearModalsAndSessionUser = useCallback(() => {
+    setCurrentUser(null);
+    setIsSettingsOpen(false);
+    setIsNewOrderOpen(false);
+    setEditingOrder(null);
+    setPreselectedClient(null);
+    setCreatedOrderSummary(null);
+  }, []);
 
-  // Re-verify active session & latest permissions from Supabase on mount / refresh
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    let active = true;
-    const syncUser = async () => {
+  const fetchAndValidateSessionProfile = useCallback(
+    async (session: Session | null): Promise<UsuarioEquipe | null> => {
+      const authUserId = session?.user?.id;
+      if (!authUserId) {
+        if (mountedRef.current) clearModalsAndSessionUser();
+        return null;
+      }
+
       try {
-        const { data, error } = await supabase
-          .from('usuarios_equipe')
-          .select('*')
-          .eq('id', currentUser.id)
-          .eq('ativo', true)
-          .maybeSingle();
-        if (!active || error) return;
-        if (!data) {
-          persistUser(null);
+        const result = await fetchAuthenticatedTeamProfile();
+        if (!mountedRef.current) return null;
+
+        if (!result.ok || !result.profile) {
+          await supabase.auth.signOut().catch(() => {});
+          if (!mountedRef.current) return null;
+          clearModalsAndSessionUser();
+          const msg =
+            result.message ||
+            'Não foi possível validar seu perfil interno na equipe. Acesso bloqueado.';
+          setAuthErrorMsg(msg);
+          setAuthSupabaseError(
+            result.error ? extractSupabaseError(result.error, msg) : null
+          );
+          return null;
+        }
+
+        setAuthErrorMsg(null);
+        setAuthSupabaseError(null);
+        setCurrentUser(result.profile);
+        return result.profile;
+      } catch (err: any) {
+        await supabase.auth.signOut().catch(() => {});
+        if (!mountedRef.current) return null;
+        clearModalsAndSessionUser();
+        setAuthErrorMsg('Erro ao validar perfil interno na equipe. Acesso bloqueado.');
+        setAuthSupabaseError(
+          extractSupabaseError(err, 'Erro ao consultar perfil interno')
+        );
+        return null;
+      }
+    },
+    [clearModalsAndSessionUser]
+  );
+
+  const syncSessionProfile = useCallback(
+    (session: Session | null): Promise<UsuarioEquipe | null> => {
+      const token = session?.access_token || '';
+      if (token && inFlightSyncRef.current?.token === token) {
+        return inFlightSyncRef.current.promise;
+      }
+      const promise = fetchAndValidateSessionProfile(session).finally(() => {
+        if (inFlightSyncRef.current?.promise === promise) {
+          inFlightSyncRef.current = null;
+        }
+      });
+      if (token) {
+        inFlightSyncRef.current = { token, promise };
+      }
+      return promise;
+    },
+    [fetchAndValidateSessionProfile]
+  );
+
+  // Restore native Supabase Auth session on mount and subscribe to auth state changes
+  useEffect(() => {
+    mountedRef.current = true;
+
+    try {
+      window.localStorage.removeItem(LEGACY_AUTH_USER_KEY);
+    } catch {
+      // ignore storage access issues
+    }
+
+    if (!isSupabaseConfigured) {
+      setAuthSupabaseError(
+        supabaseConfigError ? { message: supabaseConfigError } : null
+      );
+      setAuthLoading(false);
+      return () => {
+        mountedRef.current = false;
+      };
+    }
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mountedRef.current) return;
+      if (event === 'INITIAL_SESSION') return;
+
+      if (event === 'PASSWORD_RECOVERY') {
+        isPasswordRecoveryRef.current = true;
+        clearModalsAndSessionUser();
+        setAuthErrorMsg(null);
+        setAuthSuccessMsg(null);
+        setAuthSupabaseError(null);
+        setRecoveryLinkError(null);
+        setRecoveryMode('form');
+        setAuthLoading(false);
+        clearAuthParamsFromAddressBar();
+        return;
+      }
+
+      if (event === 'SIGNED_OUT') {
+        clearModalsAndSessionUser();
+        return;
+      }
+
+      if (isPasswordRecoveryRef.current) {
+        return;
+      }
+
+      if (
+        event === 'SIGNED_IN' ||
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED'
+      ) {
+        void syncSessionProfile(session);
+      }
+    });
+
+    const restoreSession = async () => {
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (!mountedRef.current) return;
+
+        if (INITIAL_RECOVERY_URL_INFO.hasUrlError) {
+          isPasswordRecoveryRef.current = true;
+          clearModalsAndSessionUser();
+          setRecoveryLinkError(INITIAL_RECOVERY_URL_INFO.urlErrorMessage);
+          setRecoveryMode('link_error');
           return;
         }
-        const sanitized = { ...(data as UsuarioEquipe) };
-        delete sanitized.senha;
-        setCurrentUser(sanitized);
-        try {
-          window.localStorage.setItem(LS_AUTH_USER_KEY, JSON.stringify(sanitized));
-        } catch {
-          // ignore
+
+        if (isPasswordRecoveryRef.current) {
+          if (data.session) {
+            clearModalsAndSessionUser();
+            setRecoveryLinkError(null);
+            setRecoveryMode('form');
+          } else {
+            clearModalsAndSessionUser();
+            setRecoveryLinkError(
+              'Este link de recuperação expirou, é inválido ou já foi utilizado. Solicite um novo e-mail abaixo.'
+            );
+            setRecoveryMode('link_error');
+          }
+          return;
         }
-      } catch {
-        // ignore sync failure offline
+
+        if (error) {
+          if (INITIAL_RECOVERY_URL_INFO.hasCodeParam || INITIAL_RECOVERY_URL_INFO.isRecoveryPath) {
+            isPasswordRecoveryRef.current = true;
+            clearModalsAndSessionUser();
+            setRecoveryLinkError(
+              'Este link de recuperação expirou, é inválido ou já foi utilizado. Solicite um novo e-mail abaixo.'
+            );
+            setRecoveryMode('link_error');
+          } else {
+            clearModalsAndSessionUser();
+            setAuthSupabaseError(
+              extractSupabaseError(error, 'Erro ao restaurar sessão')
+            );
+          }
+        } else if (data.session) {
+          await syncSessionProfile(data.session);
+        } else if (
+          INITIAL_RECOVERY_URL_INFO.hasCodeParam ||
+          INITIAL_RECOVERY_URL_INFO.isRecoveryPath
+        ) {
+          isPasswordRecoveryRef.current = true;
+          clearModalsAndSessionUser();
+          setRecoveryLinkError(
+            'Este link de recuperação expirou, é inválido ou já foi utilizado. Solicite um novo e-mail abaixo.'
+          );
+          setRecoveryMode('link_error');
+        } else {
+          clearModalsAndSessionUser();
+        }
+      } catch (err: any) {
+        if (!mountedRef.current) return;
+        clearModalsAndSessionUser();
+        if (
+          INITIAL_RECOVERY_URL_INFO.hasAuthCallbackParam ||
+          INITIAL_RECOVERY_URL_INFO.isRecoveryPath
+        ) {
+          isPasswordRecoveryRef.current = true;
+          setRecoveryLinkError(
+            'Não foi possível validar este link de recuperação. Solicite um novo e-mail abaixo.'
+          );
+          setRecoveryMode('link_error');
+        } else {
+          setAuthSupabaseError(
+            extractSupabaseError(err, 'Erro ao verificar sessão ativa')
+          );
+        }
+      } finally {
+        if (
+          INITIAL_RECOVERY_URL_INFO.hasAuthCallbackParam ||
+          INITIAL_RECOVERY_URL_INFO.isRecoveryPath
+        ) {
+          clearAuthParamsFromAddressBar();
+        }
+        if (mountedRef.current) {
+          setAuthLoading(false);
+        }
       }
     };
-    syncUser();
+
+    restoreSession();
+
+    return () => {
+      mountedRef.current = false;
+      subscription.unsubscribe();
+    };
+  }, [clearModalsAndSessionUser, syncSessionProfile]);
+
+  // Refresh latest internal profile & permissions when data changes
+  useEffect(() => {
+    if (!currentUser?.auth_user_id || refreshTrigger === 0) return;
+    let active = true;
+    const refreshInternalProfile = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (!active) return;
+        if (!data.session?.user?.id) {
+          clearModalsAndSessionUser();
+          return;
+        }
+        const result = await fetchAuthenticatedTeamProfile();
+        if (!active) return;
+        if (result.ok && result.profile) {
+          setCurrentUser(result.profile);
+        } else if (result.reason === 'not_linked' || result.reason === 'inactive') {
+          await supabase.auth.signOut().catch(() => {});
+          if (!active) return;
+          clearModalsAndSessionUser();
+          setAuthErrorMsg(result.message || 'Acesso bloqueado.');
+        }
+      } catch {
+        // ignore transient errors during background refresh
+      }
+    };
+    refreshInternalProfile();
     return () => {
       active = false;
     };
-  }, [currentUser?.id, refreshTrigger]);
+  }, [
+    refreshTrigger,
+    currentUser?.auth_user_id,
+    clearModalsAndSessionUser,
+  ]);
+
+  const handleLogout = async () => {
+    setAuthErrorMsg(null);
+    setAuthSupabaseError(null);
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // always clear local session state even if network signOut fails
+    }
+    clearModalsAndSessionUser();
+  };
 
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
@@ -158,6 +489,42 @@ export default function App() {
     }
   }, [currentUser, allowedTabs, activeTab]);
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center p-4">
+        <Toaster position="top-center" />
+        <OfflineIndicator />
+        <div className="bg-white border border-border rounded-2xl px-6 py-5 shadow-sm flex items-center gap-3">
+          <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin shrink-0" />
+          <span className="text-sm font-semibold text-ink">
+            Verificando sessão...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (recoveryMode !== 'none') {
+    return (
+      <>
+        <Toaster position="top-center" />
+        <OfflineIndicator />
+        <PasswordResetView
+          mode={recoveryMode}
+          linkErrorMessage={recoveryLinkError}
+          onBackToLogin={(successBanner) => {
+            isPasswordRecoveryRef.current = false;
+            setRecoveryMode('none');
+            setRecoveryLinkError(null);
+            setAuthErrorMsg(null);
+            setAuthSupabaseError(null);
+            setAuthSuccessMsg(successBanner || null);
+          }}
+        />
+      </>
+    );
+  }
+
   // Unified Login Gate when not authenticated
   if (!currentUser) {
     return (
@@ -165,10 +532,21 @@ export default function App() {
         <Toaster position="top-center" />
         <OfflineIndicator />
         <TeamLoginGate
-          onAuthenticated={(user) => {
-            persistUser(user);
-            const nextAllowed = getAllowedTabs(user);
-            setActiveTab(nextAllowed[0] || 'pedidos');
+          externalError={authErrorMsg}
+          externalSuccess={authSuccessMsg}
+          externalSupabaseError={authSupabaseError}
+          onClearExternalError={() => {
+            setAuthErrorMsg(null);
+            setAuthSupabaseError(null);
+          }}
+          onClearExternalSuccess={() => setAuthSuccessMsg(null)}
+          onSessionAuthenticated={async (session) => {
+            const profile = await syncSessionProfile(session);
+            if (profile) {
+              const nextAllowed = getAllowedTabs(profile);
+              setActiveTab(nextAllowed[0] || 'pedidos');
+            }
+            return profile;
           }}
         />
       </>
@@ -282,7 +660,7 @@ export default function App() {
             <PWAInstallButton />
             <button
               type="button"
-              onClick={() => persistUser(null)}
+              onClick={() => void handleLogout()}
               title="Sair / Trocar Conta"
               aria-label="Sair / Trocar Conta"
               className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-xs font-semibold text-muted hover:text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -482,14 +860,7 @@ export default function App() {
         currentUser={currentUser}
         onClose={() => setIsSettingsOpen(false)}
         onConfigChanged={triggerRefresh}
-        onLogout={() => persistUser(null)}
-        onSwitchUser={(user) => {
-          persistUser(user);
-          if (user) {
-            const nextAllowed = getAllowedTabs(user);
-            setActiveTab(nextAllowed[0] || 'pedidos');
-          }
-        }}
+        onLogout={() => void handleLogout()}
       />
     </div>
   );

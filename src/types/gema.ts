@@ -10,12 +10,29 @@ export type HistoryPeriodFilter = 'hoje' | 'semana' | 'mes' | 'personalizado';
 export type HistoryStatusFilter = 'todos' | 'entregue' | 'cancelado' | 'fiado';
 export type TeamRole = 'admin' | 'vendedor' | 'entregador';
 
+export type EquipePermission =
+  | 'ver_dashboard'
+  | 'ver_financeiro'
+  | 'lancar_despesas'
+  | 'ver_todos_clientes'
+  | 'cadastrar_clientes'
+  | 'editar_clientes'
+  | 'excluir_clientes'
+  | 'gerenciar_fiado_revenda'
+  | 'criar_pedidos'
+  | 'editar_pedidos'
+  | 'excluir_pedidos'
+  | 'mudar_status_entrega'
+  | 'ver_historico_geral'
+  | 'ver_produtos'
+  | 'editar_produtos_estoque';
+
 export interface UsuarioEquipe {
   id: string;
   created_at: string;
+  auth_user_id?: string | null;
   nome: string;
   email: string;
-  senha?: string;
   perfil: TeamRole;
   ativo: boolean;
   // Dashboard & Financeiro

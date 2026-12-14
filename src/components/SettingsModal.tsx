@@ -4,50 +4,41 @@ import {
   Clock,
   Edit2,
   History,
+  Info,
   LogOut,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
-  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { HistoricoAuditoria, TeamRole, UsuarioEquipe } from '../types/gema';
+import { EQUIPE_PROFILE_COLUMNS } from '../lib/authProfile';
+import {
+  EquipePermission,
+  HistoricoAuditoria,
+  TeamRole,
+  UsuarioEquipe,
+} from '../types/gema';
 import { PWAInstallButton } from './PWAHelpers';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from './SupabaseErrorAlert';
+import { TempRpcDiagnosticPanel } from './TempRpcDiagnosticPanel';
 
 interface SettingsModalProps {
   isOpen: boolean;
   currentUser?: UsuarioEquipe | null;
   onClose: () => void;
   onConfigChanged: () => void;
-  onSwitchUser?: (user: UsuarioEquipe | null) => void;
   onLogout?: () => void;
 }
 
-type PermissionKey =
-  | 'ver_dashboard'
-  | 'ver_financeiro'
-  | 'lancar_despesas'
-  | 'ver_todos_clientes'
-  | 'cadastrar_clientes'
-  | 'editar_clientes'
-  | 'excluir_clientes'
-  | 'gerenciar_fiado_revenda'
-  | 'criar_pedidos'
-  | 'editar_pedidos'
-  | 'excluir_pedidos'
-  | 'mudar_status_entrega'
-  | 'ver_historico_geral'
-  | 'ver_produtos'
-  | 'editar_produtos_estoque';
+type PermissionKey = EquipePermission;
 
 type PermissionsMap = Record<PermissionKey, boolean>;
 
@@ -185,7 +176,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   currentUser = null,
   onClose,
   onConfigChanged,
-  onSwitchUser,
   onLogout,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
@@ -202,11 +192,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [loadingAudit, setLoadingAudit] = useState(false);
   const [auditError, setAuditError] = useState<SupabaseErrorState | null>(null);
 
-  // Create/Edit Member state
+  // Create/Edit Member state (no password or auth_user_id editing in common UI)
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [memberNome, setMemberNome] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
-  const [memberSenha, setMemberSenha] = useState('');
   const [memberPerfil, setMemberPerfil] = useState<TeamRole>('vendedor');
   const [memberAtivo, setMemberAtivo] = useState(true);
   const [perms, setPerms] = useState<PermissionsMap>(() =>
@@ -219,13 +208,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const { data, error } = await supabase
         .from('usuarios_equipe')
-        .select('*')
+        .select(EQUIPE_PROFILE_COLUMNS)
         .order('nome', { ascending: true });
       if (error) {
         setTeamError(extractSupabaseError(error));
         return;
       }
-      setTeamUsers((data || []) as UsuarioEquipe[]);
+      setTeamUsers((data || []) as unknown as UsuarioEquipe[]);
     } catch (err: any) {
       setTeamError(extractSupabaseError(err, 'Erro ao carregar equipe'));
     } finally {
@@ -270,7 +259,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setEditingMemberId(null);
     setMemberNome('');
     setMemberEmail('');
-    setMemberSenha('');
     setMemberPerfil(nextRole);
     setMemberAtivo(true);
     setPerms(getDefaultPermissionsForRole(nextRole));
@@ -288,7 +276,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setEditingMemberId(u.id);
     setMemberNome(u.nome);
     setMemberEmail(u.email || '');
-    setMemberSenha('');
     setMemberPerfil(u.perfil);
     setMemberAtivo(u.ativo !== false);
     setPerms({
@@ -318,7 +305,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     const cleanNome = memberNome.trim();
     const cleanEmail = memberEmail.trim().toLowerCase();
-    const cleanSenha = memberSenha.trim();
 
     if (!cleanNome) {
       toast.error('Informe o nome do membro');
@@ -328,8 +314,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       toast.error('Informe um e-mail válido');
       return;
     }
-    if (!editingMemberId && !cleanSenha) {
-      toast.error('Informe uma senha inicial para o novo membro');
+    if (editingMemberId === currentUser?.id && !memberAtivo) {
+      toast.error('Você não pode bloquear a própria conta em uso');
       return;
     }
 
@@ -346,6 +332,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSavingMember(true);
     setTeamError(null);
     try {
+      // Never write senha or auth_user_id from the UI
       const payload: Record<string, any> = {
         nome: cleanNome,
         email: cleanEmail,
@@ -368,43 +355,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         editar_produtos_estoque: perms.editar_produtos_estoque,
       };
 
-      if (cleanSenha) {
-        payload.senha = cleanSenha;
-      }
-
       if (editingMemberId) {
-        const { data: updatedRows, error } = await supabase
+        const { error } = await supabase
           .from('usuarios_equipe')
           .update(payload)
-          .eq('id', editingMemberId)
-          .select();
+          .eq('id', editingMemberId);
         if (error) {
           setTeamError(extractSupabaseError(error));
           return;
         }
-        if (
-          currentUser &&
-          editingMemberId === currentUser.id &&
-          updatedRows &&
-          updatedRows[0] &&
-          onSwitchUser
-        ) {
-          const sanitized = { ...(updatedRows[0] as UsuarioEquipe) };
-          delete sanitized.senha;
-          onSwitchUser(sanitized);
-        }
-        toast.success(
-          cleanSenha
-            ? 'Membro atualizado e nova senha definida'
-            : 'Membro atualizado com sucesso'
-        );
+        toast.success('Membro atualizado com sucesso');
       } else {
         const { error } = await supabase.from('usuarios_equipe').insert([payload]);
         if (error) {
           setTeamError(extractSupabaseError(error));
           return;
         }
-        toast.success('Membro cadastrado na equipe');
+        toast.success(
+          'Cadastro interno criado. Vincule o usuário correspondente no Supabase Auth para liberar o login.'
+        );
       }
 
       resetMemberForm('vendedor');
@@ -587,6 +556,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           ) : (
             <div className="space-y-6">
+              <TempRpcDiagnosticPanel currentUser={currentUser} />
+
               <SupabaseErrorAlert
                 error={teamError}
                 onDismiss={() => setTeamError(null)}
@@ -608,6 +579,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="border border-border rounded-xl divide-y divide-border overflow-hidden">
                     {teamUsers.map((u) => {
                       const isActiveAccount = u.ativo !== false;
+                      const isAuthLinked = Boolean(u.auth_user_id);
                       return (
                         <div
                           key={u.id}
@@ -630,6 +602,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               >
                                 {isActiveAccount ? 'Ativo' : 'Bloqueado'}
                               </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  isAuthLinked
+                                    ? 'bg-teal-50 text-primary'
+                                    : 'bg-slate-100 text-muted'
+                                }`}
+                              >
+                                {isAuthLinked ? 'Auth vinculado' : 'Sem vínculo Auth'}
+                              </span>
                             </div>
                             <p className="text-[11px] text-muted truncate">{u.email}</p>
                           </div>
@@ -643,26 +624,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <History className="w-3.5 h-3.5" />
                               Auditoria / Edições
                             </button>
-
-                            {onSwitchUser && isActiveAccount && u.id !== currentUser?.id && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const sanitized = { ...u };
-                                  delete sanitized.senha;
-                                  onSwitchUser(sanitized);
-                                  toast.success(
-                                    `Conta ativa: ${u.nome} (${ROLE_LABEL[u.perfil]})`
-                                  );
-                                  onClose();
-                                }}
-                                title="Entrar como este usuário"
-                                className="h-8 px-2.5 rounded-lg bg-slate-100 text-ink text-[11px] font-semibold hover:bg-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <UserCheck className="w-3.5 h-3.5" />
-                                Usar
-                              </button>
-                            )}
 
                             <button
                               type="button"
@@ -711,13 +672,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
+                <div className="p-3 rounded-xl bg-white border border-border flex items-start gap-2 text-xs text-muted leading-relaxed">
+                  <Info className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                  <span>
+                    As credenciais de login e senha são gerenciadas exclusivamente pelo{' '}
+                    <strong className="text-ink">Supabase Auth</strong>. Este formulário define apenas os dados internos, perfil, status e permissões do membro.
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-muted">Nome *</label>
                     <input
                       type="text"
                       required
-                      placeholder="Ex: Yasmin Oliveira"
+                      placeholder="Ex: Yasmin"
                       value={memberNome}
                       onChange={(e) => setMemberNome(e.target.value)}
                       className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
@@ -731,7 +700,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <input
                       type="email"
                       required
-                      placeholder="yasmin@empresa.com"
+                      placeholder="usuario@empresa.com"
                       value={memberEmail}
                       onChange={(e) => setMemberEmail(e.target.value)}
                       className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
@@ -740,51 +709,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-muted">
-                      {editingMemberId ? 'Redefinir Senha (opcional)' : 'Senha *'}
+                      Perfil
                     </label>
-                    <input
-                      type="text"
-                      required={!editingMemberId}
-                      placeholder={
-                        editingMemberId
-                          ? 'Digite nova senha para redefinir...'
-                          : 'Mínimo 4 caracteres'
-                      }
-                      value={memberSenha}
-                      onChange={(e) => setMemberSenha(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-                    />
+                    <select
+                      value={memberPerfil}
+                      onChange={(e) => applyRoleDefaults(e.target.value as TeamRole)}
+                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
+                    >
+                      <option value="vendedor">Vendedor</option>
+                      <option value="entregador">Entregador</option>
+                      <option value="admin">Admin</option>
+                    </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <label className="block text-xs font-semibold text-muted">
-                        Perfil
-                      </label>
-                      <select
-                        value={memberPerfil}
-                        onChange={(e) => applyRoleDefaults(e.target.value as TeamRole)}
-                        className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
-                      >
-                        <option value="vendedor">Vendedor</option>
-                        <option value="entregador">Entregador</option>
-                        <option value="admin">Admin</option>
-                      </select>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-xs font-semibold text-muted">
-                        Status
-                      </label>
-                      <select
-                        value={memberAtivo ? 'ativo' : 'bloqueado'}
-                        onChange={(e) => setMemberAtivo(e.target.value === 'ativo')}
-                        className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
-                      >
-                        <option value="ativo">Ativo</option>
-                        <option value="bloqueado">Bloqueado</option>
-                      </select>
-                    </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-muted">
+                      Status
+                    </label>
+                    <select
+                      value={memberAtivo ? 'ativo' : 'bloqueado'}
+                      onChange={(e) => setMemberAtivo(e.target.value === 'ativo')}
+                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
+                    >
+                      <option value="ativo">Ativo</option>
+                      <option value="bloqueado">Bloqueado</option>
+                    </select>
                   </div>
                 </div>
 

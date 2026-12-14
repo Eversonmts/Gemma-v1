@@ -1,0 +1,120 @@
+import { supabase } from './supabase';
+import { EquipePermission, TeamRole, UsuarioEquipe } from '../types/gema';
+
+export const EQUIPE_PROFILE_COLUMNS = [
+  'id',
+  'created_at',
+  'auth_user_id',
+  'nome',
+  'email',
+  'perfil',
+  'ativo',
+  'ver_dashboard',
+  'ver_financeiro',
+  'lancar_despesas',
+  'ver_todos_clientes',
+  'cadastrar_clientes',
+  'editar_clientes',
+  'excluir_clientes',
+  'gerenciar_fiado_revenda',
+  'criar_pedidos',
+  'editar_pedidos',
+  'excluir_pedidos',
+  'mudar_status_entrega',
+  'ver_historico_geral',
+  'ver_produtos',
+  'editar_produtos_estoque',
+].join(', ');
+
+export interface ProfileLookupResult {
+  ok: boolean;
+  profile?: UsuarioEquipe;
+  reason?: 'unauthenticated' | 'not_linked' | 'inactive' | 'query_error';
+  message?: string;
+  error?: unknown;
+}
+
+/**
+ * Carrega o perfil interno exclusivamente a partir do usuário autenticado na
+ * sessão ativa do Supabase Auth (sem aceitar UUID arbitrário externo).
+ */
+export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResult> {
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  const authUserId = sessionData?.session?.user?.id;
+
+  if (sessionErr || !authUserId) {
+    return {
+      ok: false,
+      reason: 'unauthenticated',
+      message: 'Sessão não autenticada.',
+      error: sessionErr || undefined,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('usuarios_equipe')
+    .select(EQUIPE_PROFILE_COLUMNS)
+    .eq('auth_user_id', authUserId)
+    .maybeSingle();
+
+  if (error) {
+    return {
+      ok: false,
+      reason: 'query_error',
+      message: 'Erro ao consultar perfil interno na equipe. Acesso bloqueado.',
+      error,
+    };
+  }
+
+  if (!data) {
+    return {
+      ok: false,
+      reason: 'not_linked',
+      message:
+        'Sua conta não possui perfil vinculado na equipe. Solicite acesso ao administrador.',
+    };
+  }
+
+  const profile = data as unknown as UsuarioEquipe;
+  if (profile.ativo !== true) {
+    return {
+      ok: false,
+      reason: 'inactive',
+      message: 'Sua conta está inativa ou bloqueada pela administração.',
+    };
+  }
+
+  return { ok: true, profile };
+}
+
+/**
+ * Wrappers tipados para as funções auxiliares de autorização da Fase 1 no PostgreSQL.
+ * A identidade é sempre resolvida no servidor a partir de auth.uid().
+ */
+export async function fetchCurrentEquipeId(): Promise<{
+  data: string | null;
+  error: unknown;
+}> {
+  const { data, error } = await supabase.rpc('current_equipe_id');
+  return { data: (data as string | null) ?? null, error: error ?? null };
+}
+
+export async function fetchCurrentEquipePerfil(): Promise<{
+  data: TeamRole | null;
+  error: unknown;
+}> {
+  const { data, error } = await supabase.rpc('current_equipe_perfil');
+  return { data: (data as TeamRole | null) ?? null, error: error ?? null };
+}
+
+export async function checkIsAdmin(): Promise<{ data: boolean; error: unknown }> {
+  const { data, error } = await supabase.rpc('is_admin');
+  return { data: Boolean(data), error: error ?? null };
+}
+
+export async function checkHasPermission(
+  perm: EquipePermission
+): Promise<{ data: boolean; error: unknown }> {
+  const { data, error } = await supabase.rpc('has_permission', { perm });
+  return { data: Boolean(data), error: error ?? null };
+}
