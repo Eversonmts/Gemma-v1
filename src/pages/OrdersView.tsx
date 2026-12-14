@@ -1,28 +1,50 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Edit2,
+  History,
   MapPin,
   MessageCircle,
   Plus,
   Search,
+  Trash2,
   Truck,
-  XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { buildMapsUrl, buildWhatsAppUrl, formatBRL, formatShortDate } from '../lib/format';
+import {
+  buildMapsUrl,
+  buildWhatsAppUrl,
+  formatBRL,
+  formatShortDate,
+  shiftISO,
+  todayISO,
+} from '../lib/format';
+import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
 import { OrderStatus, Pedido } from '../types/gema';
+import {
+  extractSupabaseError,
+  SupabaseErrorAlert,
+  SupabaseErrorState,
+} from '../components/SupabaseErrorAlert';
+import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 
 interface OrdersViewProps {
   refreshTrigger: number;
   onOpenNewOrder: () => void;
+  onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
+  onOpenHistory: () => void;
 }
 
 const PAYMENT_LABEL: Record<string, string> = {
   pix: 'PIX',
   dinheiro: 'Dinheiro',
   cartao: 'Cartão',
+  fiado: 'Fiado / A Prazo',
 };
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
@@ -35,26 +57,39 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 export const OrdersView: React.FC<OrdersViewProps> = ({
   refreshTrigger,
   onOpenNewOrder,
+  onEditOrder,
   onOrderUpdated,
+  onOpenHistory,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState<string>(todayISO());
   const [statusTab, setStatusTab] = useState<OrderStatus>('pendente');
   const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
       const { data, error } = await supabase
         .from('pedidos')
-        .select('*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro)')
+        .select(
+          '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
+        )
         .order('created_at', { ascending: false });
 
-      if (error) throw error;
+      if (error) {
+        setSupabaseError(extractSupabaseError(error));
+        return;
+      }
+
+      setSupabaseError(null);
       setOrders((data || []) as Pedido[]);
     } catch (err: any) {
-      toast.error(err?.message || 'Erro ao carregar pedidos');
+      setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
       setLoading(false);
     }
@@ -64,40 +99,60 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     loadOrders();
   }, [loadOrders, refreshTrigger]);
 
-  const handleStatusChange = async (orderId: string, nextStatus: OrderStatus) => {
-    setUpdatingId(orderId);
-    try {
-      const { error } = await supabase
-        .from('pedidos')
-        .update({ status: nextStatus })
-        .eq('id', orderId);
-      if (error) throw error;
+  const handleStatusChange = async (order: Pedido, nextStatus: OrderStatus) => {
+    if (order.status === nextStatus) return;
+    setUpdatingId(order.id);
+    setSupabaseError(null);
 
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
-      );
-      toast.success(`Pedido marcado como ${STATUS_LABEL[nextStatus]}`);
-      onOrderUpdated();
-    } catch (err: any) {
-      toast.error(err?.message || 'Erro ao atualizar status');
-    } finally {
-      setUpdatingId(null);
+    const res = await transitionOrderStatus(order, nextStatus);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setSupabaseError(res.error);
+      return;
     }
+
+    toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
+    await loadOrders();
+    onOrderUpdated();
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deletingOrder) return;
+    setDeleting(true);
+    setSupabaseError(null);
+
+    const res = await deleteOrderWithReversal(deletingOrder);
+    setDeleting(false);
+    setDeletingOrder(null);
+
+    if (!res.ok) {
+      if (res.error) setSupabaseError(res.error);
+      return;
+    }
+
+    toast.success('Pedido excluído e valores estornados');
+    await loadOrders();
+    onOrderUpdated();
+  };
+
+  const ordersForDate = useMemo(() => {
+    return orders.filter((o) => (o.data_entrega || '').slice(0, 10) === selectedDate);
+  }, [orders, selectedDate]);
+
   const counts = useMemo(() => {
-    return orders.reduce(
+    return ordersForDate.reduce(
       (acc, o) => {
         if (o.status in acc) acc[o.status] += 1;
         return acc;
       },
       { pendente: 0, em_rota: 0, entregue: 0, cancelado: 0 } as Record<OrderStatus, number>
     );
-  }, [orders]);
+  }, [ordersForDate]);
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return orders.filter((o) => {
+    return ordersForDate.filter((o) => {
       if (o.status !== statusTab) return false;
       if (!q) return true;
       return (
@@ -107,28 +162,94 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         o.observacoes?.toLowerCase().includes(q)
       );
     });
-  }, [orders, statusTab, search]);
+  }, [ordersForDate, statusTab, search]);
+
+  const isToday = selectedDate === todayISO();
 
   return (
     <div className="space-y-5">
+      {/* Header & Switch to History */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
             Pedidos e Entregas
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Controle de separação, rota de entrega e cobrança.
+            Rota do dia com edição, exclusão e estorno automático de estoque e fiado.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenNewOrder}
-          className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Novo Pedido
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <History className="w-4 h-4 text-primary" />
+            Histórico de Pedidos
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenNewOrder}
+            className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Novo Pedido
+          </button>
+        </div>
+      </div>
+
+      <SupabaseErrorAlert
+        error={supabaseError}
+        onDismiss={() => setSupabaseError(null)}
+      />
+
+      {/* Operational Date Filter (Default: Today) */}
+      <div className="bg-white rounded-2xl border border-border p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Calendar className="w-4 h-4 text-primary shrink-0" />
+          <span className="text-xs font-semibold text-muted">Data da Rota:</span>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setSelectedDate((d) => shiftISO(d, -1))}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+            aria-label="Dia anterior"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => {
+              if (e.target.value) setSelectedDate(e.target.value);
+            }}
+            className="min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary tabular-nums"
+          />
+
+          <button
+            type="button"
+            onClick={() => setSelectedDate((d) => shiftISO(d, 1))}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+            aria-label="Próximo dia"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          {!isToday && (
+            <button
+              type="button"
+              onClick={() => setSelectedDate(todayISO())}
+              className="min-h-[44px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover cursor-pointer whitespace-nowrap"
+            >
+              Ir para Hoje
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Status Filter Tabs */}
@@ -173,7 +294,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar por cliente, bairro ou endereço..."
+          placeholder="Buscar por cliente, bairro ou endereço nesta data..."
           className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
         />
       </div>
@@ -188,10 +309,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       ) : filteredOrders.length === 0 ? (
         <div className="bg-white rounded-2xl border border-border px-6 py-12 text-center">
           <p className="text-sm font-semibold text-ink">
-            Nenhum pedido em "{STATUS_LABEL[statusTab]}"
+            Nenhum pedido em "{STATUS_LABEL[statusTab]}" para {formatShortDate(selectedDate)}
           </p>
           <p className="text-xs text-muted mt-1">
-            Toque em "+ Novo Pedido" para registrar uma nova venda.
+            Altere a data acima, troque o status ou toque em "+ Novo Pedido".
           </p>
         </div>
       ) : (
@@ -200,6 +321,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             const clientPhone = order.clientes?.telefone || null;
             const clientAddr = order.clientes?.endereco || null;
             const clientBairro = order.clientes?.bairro || null;
+            const isRevenda = order.clientes?.tipo_cliente === 'revenda';
+            const isFiado =
+              order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
 
             const waUrl = buildWhatsAppUrl(
               clientPhone,
@@ -233,9 +357,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           {formatShortDate(order.data_entrega)}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento}</span>
+                        <span className={isRevenda ? 'text-primary font-semibold' : ''}>
+                          {isRevenda ? 'Revenda' : 'Final'}
+                        </span>
                         <span aria-hidden="true">·</span>
-                        <span>{STATUS_LABEL[order.status]}</span>
+                        <span className={isFiado ? 'text-amber-700 font-semibold' : ''}>
+                          {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento}
+                        </span>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
@@ -269,94 +397,89 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </div>
                 </div>
 
-                {/* 1-Tap Action Bar */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border">
-                  {waUrl ? (
-                    <a
-                      href={waUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+                {/* Action Bar: Edit, Delete, WhatsApp, Map, Status */}
+                <div className="space-y-2.5 pt-2.5 border-t border-border">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onEditOrder(order)}
+                      className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <MessageCircle className="w-4 h-4" />
-                      WhatsApp
-                    </a>
-                  ) : (
-                    <span className="min-h-[44px] px-3 rounded-xl bg-slate-100 text-muted text-xs font-medium inline-flex items-center gap-1.5 opacity-60">
-                      <MessageCircle className="w-4 h-4" />
-                      Sem fone
-                    </span>
-                  )}
+                      <Edit2 className="w-3.5 h-3.5 text-muted" />
+                      Editar
+                    </button>
 
-                  {mapsUrl ? (
-                    <a
-                      href={mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+                    <button
+                      type="button"
+                      onClick={() => setDeletingOrder(order)}
+                      className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <MapPin className="w-4 h-4" />
-                      Mapa
-                    </a>
-                  ) : null}
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Excluir
+                    </button>
 
-                  <div className="flex items-center gap-2 ml-auto">
+                    {waUrl && (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[44px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        WhatsApp
+                      </a>
+                    )}
+
+                    {mapsUrl && (
+                      <a
+                        href={mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[44px] px-3 rounded-xl bg-slate-100 text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <MapPin className="w-4 h-4" />
+                        Mapa
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <select
+                      aria-label={`Alterar status do pedido de ${order.cliente_nome}`}
+                      disabled={updatingId === order.id}
+                      value={order.status}
+                      onChange={(e) =>
+                        handleStatusChange(order, e.target.value as OrderStatus)
+                      }
+                      className="min-h-[44px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50 flex-1"
+                    >
+                      <option value="pendente">Status: Pendente</option>
+                      <option value="em_rota">Status: Em Rota</option>
+                      <option value="entregue">Status: Entregue</option>
+                      <option value="cancelado">Status: Cancelado</option>
+                    </select>
+
                     {order.status === 'pendente' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() => handleStatusChange(order.id, 'cancelado')}
-                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                          title="Cancelar pedido"
-                          aria-label="Cancelar pedido"
-                        >
-                          <XCircle className="w-5 h-5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() => handleStatusChange(order.id, 'em_rota')}
-                          className="min-h-[44px] px-4 rounded-xl bg-primary text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-primary-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                        >
-                          <Truck className="w-4 h-4" />
-                          Iniciar Rota
-                        </button>
-                      </>
-                    )}
-
-                    {order.status === 'em_rota' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() => handleStatusChange(order.id, 'cancelado')}
-                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                          title="Cancelar pedido"
-                          aria-label="Cancelar pedido"
-                        >
-                          <XCircle className="w-5 h-5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() => handleStatusChange(order.id, 'entregue')}
-                          className="min-h-[44px] px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          Marcar Entregue
-                        </button>
-                      </>
-                    )}
-
-                    {(order.status === 'entregue' || order.status === 'cancelado') && (
                       <button
                         type="button"
                         disabled={updatingId === order.id}
-                        onClick={() => handleStatusChange(order.id, 'pendente')}
-                        className="min-h-[44px] px-3.5 rounded-xl border border-border text-xs font-semibold text-ink hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        onClick={() => handleStatusChange(order, 'em_rota')}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-primary-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                       >
-                        Reabrir
+                        <Truck className="w-4 h-4" />
+                        Iniciar Rota
+                      </button>
+                    )}
+
+                    {order.status === 'em_rota' && (
+                      <button
+                        type="button"
+                        disabled={updatingId === order.id}
+                        onClick={() => handleStatusChange(order, 'entregue')}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Entregue
                       </button>
                     )}
                   </div>
@@ -366,6 +489,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           })}
         </div>
       )}
+
+      <DeleteOrderConfirmModal
+        order={deletingOrder}
+        deleting={deleting}
+        onCancel={() => setDeletingOrder(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

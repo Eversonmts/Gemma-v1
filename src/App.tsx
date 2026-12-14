@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Toaster } from 'react-hot-toast';
 import {
   BarChart3,
+  History,
   Package,
   Plus,
   Settings,
@@ -10,31 +11,57 @@ import {
 } from 'lucide-react';
 import { DashboardView } from './pages/DashboardView';
 import { OrdersView } from './pages/OrdersView';
+import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { SettingsModal } from './components/SettingsModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAHelpers';
-import { Cliente } from './types/gema';
+import { Cliente, ClientType, Pedido } from './types/gema';
 
-type AppTab = 'painel' | 'pedidos' | 'produtos' | 'clientes';
+type AppTab = 'painel' | 'pedidos' | 'historico' | 'produtos' | 'clientes';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('painel');
+  const [clientsSubTab, setClientsSubTab] = useState<ClientType>('final');
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
   const [preselectedClient, setPreselectedClient] = useState<Cliente | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Pedido | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const triggerRefresh = () => setRefreshTrigger((n) => n + 1);
 
   const openNewOrder = (client: Cliente | null = null) => {
+    setEditingOrder(null);
     setPreselectedClient(client);
     setIsNewOrderOpen(true);
   };
 
-  const navItems: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const openEditOrder = (order: Pedido) => {
+    setPreselectedClient(null);
+    setEditingOrder(order);
+    setIsNewOrderOpen(true);
+  };
+
+  const desktopNavItems: Array<{
+    id: AppTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'painel', label: 'Painel', icon: BarChart3 },
+    { id: 'pedidos', label: 'Pedidos', icon: Truck },
+    { id: 'historico', label: 'Histórico', icon: History },
+    { id: 'produtos', label: 'Produtos', icon: Package },
+    { id: 'clientes', label: 'Clientes', icon: Users },
+  ];
+
+  const mobileNavItems: Array<{
+    id: AppTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: 'painel', label: 'Painel', icon: BarChart3 },
     { id: 'pedidos', label: 'Pedidos', icon: Truck },
     { id: 'produtos', label: 'Produtos', icon: Package },
@@ -46,10 +73,9 @@ export default function App() {
       <Toaster position="top-center" />
       <OfflineIndicator />
 
-      {/* Top Bar (3-zone contract: Wordmark — Nav Links — Primary Action + Settings) */}
+      {/* Top Bar (3-zone contract: Wordmark — 5 Nav Links — Settings) */}
       <header className="bg-white border-b border-border">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line brand wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('painel')}
@@ -58,9 +84,8 @@ export default function App() {
             Gema
           </button>
 
-          {/* Zone 2: Desktop single-line nav links */}
           <nav className="hidden md:flex items-center gap-6" aria-label="Navegação principal">
-            {navItems.map((item) => {
+            {desktopNavItems.map((item) => {
               const active = activeTab === item.id;
               return (
                 <button
@@ -79,7 +104,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Actions */}
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
             <button
@@ -97,17 +121,32 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
-        {activeTab === 'painel' && (
+        <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
           <DashboardView
             refreshTrigger={refreshTrigger}
             onOpenNewOrder={() => openNewOrder(null)}
+            onDataChanged={triggerRefresh}
+            onOpenResellers={() => {
+              setClientsSubTab('revenda');
+              setActiveTab('clientes');
+            }}
           />
-        )}
+        </div>
         {activeTab === 'pedidos' && (
           <OrdersView
             refreshTrigger={refreshTrigger}
             onOpenNewOrder={() => openNewOrder(null)}
+            onEditOrder={openEditOrder}
             onOrderUpdated={triggerRefresh}
+            onOpenHistory={() => setActiveTab('historico')}
+          />
+        )}
+        {activeTab === 'historico' && (
+          <HistoryView
+            refreshTrigger={refreshTrigger}
+            onEditOrder={openEditOrder}
+            onOrderUpdated={triggerRefresh}
+            onBackToOrders={() => setActiveTab('pedidos')}
           />
         )}
         {activeTab === 'produtos' && (
@@ -119,6 +158,8 @@ export default function App() {
         {activeTab === 'clientes' && (
           <ClientsView
             refreshTrigger={refreshTrigger}
+            subTab={clientsSubTab}
+            onSubTabChange={setClientsSubTab}
             onStartOrderForClient={(client) => openNewOrder(client)}
             onClientsChanged={triggerRefresh}
           />
@@ -131,9 +172,11 @@ export default function App() {
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-border pb-safe"
       >
         <div className="grid grid-cols-5 items-center h-16 px-1">
-          {navItems.slice(0, 2).map((item) => {
+          {mobileNavItems.slice(0, 2).map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active =
+              activeTab === item.id ||
+              (item.id === 'pedidos' && activeTab === 'historico');
             return (
               <button
                 key={item.id}
@@ -149,7 +192,6 @@ export default function App() {
             );
           })}
 
-          {/* Center Quick Action: + Novo Pedido */}
           <div className="flex items-center justify-center">
             <button
               type="button"
@@ -164,7 +206,7 @@ export default function App() {
             </button>
           </div>
 
-          {navItems.slice(2, 4).map((item) => {
+          {mobileNavItems.slice(2, 4).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -188,10 +230,16 @@ export default function App() {
       <NewOrderModal
         isOpen={isNewOrderOpen}
         preselectedClient={preselectedClient}
-        onClose={() => setIsNewOrderOpen(false)}
+        editingOrder={editingOrder}
+        onClose={() => {
+          setIsNewOrderOpen(false);
+          setEditingOrder(null);
+        }}
         onOrderCreated={() => {
           triggerRefresh();
-          setActiveTab('pedidos');
+          if (!editingOrder) {
+            setActiveTab('pedidos');
+          }
         }}
       />
 

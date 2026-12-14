@@ -2,7 +2,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export const LS_SUPABASE_URL_KEY = 'gema_supabase_url';
 export const LS_SUPABASE_ANON_KEY = 'gema_supabase_anon_key';
-const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v2';
+const MOCK_DB_STORAGE_KEY = 'gema_local_tables_v3';
 
 export interface SupabaseConfigInfo {
   url: string;
@@ -52,7 +52,7 @@ export function clearSupabaseConfig(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Local Fallback Database (mirrors the 5 exact Supabase tables)
+// Local Fallback Database (mirrors the Supabase tables)
 // ---------------------------------------------------------------------------
 
 type TableName =
@@ -60,7 +60,8 @@ type TableName =
   | 'produtos'
   | 'pedidos'
   | 'pedido_itens'
-  | 'movimentacoes_financeiras';
+  | 'movimentacoes_financeiras'
+  | 'revenda_pagamentos';
 
 type MockDB = Record<TableName, any[]>;
 
@@ -82,10 +83,10 @@ function createInitialMockDB(): MockDB {
   const c2 = '11111111-1111-4111-8111-111111111112';
   const c3 = '11111111-1111-4111-8111-111111111113';
 
-  const p1 = '22222222-2222-4222-8222-222222222221';
-  const p2 = '22222222-2222-4222-8222-222222222222';
-  const p3 = '22222222-2222-4222-8222-222222222223';
-  const p4 = '22222222-2222-4222-8222-222222222224';
+  const pRoot1 = '22222222-2222-4222-8222-222222222221';
+  const pKit1 = '22222222-2222-4222-8222-222222222222';
+  const pKit2 = '22222222-2222-4222-8222-222222222223';
+  const pRoot2 = '22222222-2222-4222-8222-222222222224';
 
   const o1 = '33333333-3333-4333-8333-333333333331';
   const o2 = '33333333-3333-4333-8333-333333333332';
@@ -102,6 +103,10 @@ function createInitialMockDB(): MockDB {
         bairro: 'Centro',
         taxa_entrega_padrao: 5,
         observacoes: 'Portão azul, interfone 12',
+        tipo_cliente: 'final',
+        preco_padrao_revenda: null,
+        saldo_devedor: 0,
+        data_ultima_entrega: null,
       },
       {
         id: c2,
@@ -112,6 +117,10 @@ function createInitialMockDB(): MockDB {
         bairro: 'Batel',
         taxa_entrega_padrao: 0,
         observacoes: 'Entregar nos fundos antes das 16h',
+        tipo_cliente: 'revenda',
+        preco_padrao_revenda: 24.0,
+        saldo_devedor: 120.0,
+        data_ultima_entrega: yesterday,
       },
       {
         id: c3,
@@ -122,11 +131,54 @@ function createInitialMockDB(): MockDB {
         bairro: 'São Lourenço',
         taxa_entrega_padrao: 8,
         observacoes: 'Troco para R$ 100 quando pagar em dinheiro',
+        tipo_cliente: 'final',
+        preco_padrao_revenda: null,
+        saldo_devedor: 0,
+        data_ultima_entrega: null,
       },
     ],
     produtos: [
       {
-        id: p1,
+        id: pRoot1,
+        created_at: now,
+        nome: 'Galinha Caipira',
+        variacao: 'Unidade inteira',
+        preco_custo: 18.0,
+        preco_venda: 32.0,
+        estoque_atual: 40,
+        ativo: true,
+        tipo_produto: 'raiz',
+        produto_raiz_id: null,
+        quantidade_por_kit: 1,
+      },
+      {
+        id: pKit1,
+        created_at: now,
+        nome: 'Kit 4 Galinhas',
+        variacao: 'Pacote econômico 4 un',
+        preco_custo: 72.0,
+        preco_venda: 118.0,
+        estoque_atual: 0,
+        ativo: true,
+        tipo_produto: 'kit',
+        produto_raiz_id: pRoot1,
+        quantidade_por_kit: 4,
+      },
+      {
+        id: pKit2,
+        created_at: now,
+        nome: 'Avulsa 1 Galinha',
+        variacao: 'Embalagem unitária',
+        preco_custo: 18.0,
+        preco_venda: 34.0,
+        estoque_atual: 0,
+        ativo: true,
+        tipo_produto: 'kit',
+        produto_raiz_id: pRoot1,
+        quantidade_por_kit: 1,
+      },
+      {
+        id: pRoot2,
         created_at: now,
         nome: 'Ovos Caipiras',
         variacao: 'Bandeja 30 un',
@@ -134,36 +186,9 @@ function createInitialMockDB(): MockDB {
         preco_venda: 28.0,
         estoque_atual: 24,
         ativo: true,
-      },
-      {
-        id: p2,
-        created_at: now,
-        nome: 'Ovos Brancos Grandes',
-        variacao: 'Dúzia 12 un',
-        preco_custo: 6.2,
-        preco_venda: 12.0,
-        estoque_atual: 40,
-        ativo: true,
-      },
-      {
-        id: p3,
-        created_at: now,
-        nome: 'Queijo Colonial',
-        variacao: 'Peça 500g',
-        preco_custo: 18.0,
-        preco_venda: 32.0,
-        estoque_atual: 4,
-        ativo: true,
-      },
-      {
-        id: p4,
-        created_at: now,
-        nome: 'Mel Silvestre Puro',
-        variacao: 'Pote 450g',
-        preco_custo: 14.0,
-        preco_venda: 29.0,
-        estoque_atual: 11,
-        ativo: true,
+        tipo_produto: 'raiz',
+        produto_raiz_id: null,
+        quantidade_por_kit: 1,
       },
     ],
     pedidos: [
@@ -174,10 +199,11 @@ function createInitialMockDB(): MockDB {
         cliente_nome: 'Mariana Costa',
         status: 'pendente',
         forma_pagamento: 'pix',
-        valor_produtos: 60.0,
+        status_pagamento: 'pago',
+        valor_produtos: 118.0,
         taxa_entrega: 5.0,
-        valor_total: 65.0,
-        lucro_estimado: 25.5,
+        valor_total: 123.0,
+        lucro_estimado: 46.0,
         data_entrega: today,
         observacoes: 'Ligar ao chegar',
       },
@@ -188,10 +214,11 @@ function createInitialMockDB(): MockDB {
         cliente_nome: 'Rafael Mendes',
         status: 'em_rota',
         forma_pagamento: 'dinheiro',
-        valor_produtos: 57.0,
+        status_pagamento: 'pago',
+        valor_produtos: 62.0,
         taxa_entrega: 8.0,
-        valor_total: 65.0,
-        lucro_estimado: 26.5,
+        valor_total: 70.0,
+        lucro_estimado: 27.5,
         data_entrega: today,
         observacoes: 'Troco para R$ 100',
       },
@@ -201,60 +228,52 @@ function createInitialMockDB(): MockDB {
         cliente_id: c2,
         cliente_nome: 'Padaria Pão Quente',
         status: 'entregue',
-        forma_pagamento: 'cartao',
-        valor_produtos: 140.0,
+        forma_pagamento: 'fiado',
+        status_pagamento: 'fiado',
+        valor_produtos: 120.0,
         taxa_entrega: 0,
-        valor_total: 140.0,
-        lucro_estimado: 57.5,
+        valor_total: 120.0,
+        lucro_estimado: 30.0,
         data_entrega: yesterday,
-        observacoes: '',
+        observacoes: 'Entrega semanal revenda',
       },
     ],
     pedido_itens: [
       {
         id: '44444444-4444-4444-8444-444444444441',
         pedido_id: o1,
-        produto_id: p1,
-        produto_nome: 'Ovos Caipiras (Bandeja 30 un)',
+        produto_id: pKit1,
+        produto_nome: 'Kit 4 Galinhas (Pacote econômico 4 un)',
         quantidade: 1,
-        preco_unitario_venda: 28.0,
-        preco_unitario_custo: 16.5,
+        preco_unitario_venda: 118.0,
+        preco_unitario_custo: 72.0,
       },
       {
         id: '44444444-4444-4444-8444-444444444442',
-        pedido_id: o1,
-        produto_id: p3,
-        produto_nome: 'Queijo Colonial (Peça 500g)',
+        pedido_id: o2,
+        produto_id: pKit2,
+        produto_nome: 'Avulsa 1 Galinha (Embalagem unitária)',
         quantidade: 1,
-        preco_unitario_venda: 32.0,
+        preco_unitario_venda: 34.0,
         preco_unitario_custo: 18.0,
       },
       {
         id: '44444444-4444-4444-8444-444444444443',
         pedido_id: o2,
-        produto_id: p1,
+        produto_id: pRoot2,
         produto_nome: 'Ovos Caipiras (Bandeja 30 un)',
         quantidade: 1,
         preco_unitario_venda: 28.0,
         preco_unitario_custo: 16.5,
-      },
-      {
-        id: '44444444-4444-4444-8444-444444444444',
-        pedido_id: o2,
-        produto_id: p4,
-        produto_nome: 'Mel Silvestre Puro (Pote 450g)',
-        quantidade: 1,
-        preco_unitario_venda: 29.0,
-        preco_unitario_custo: 14.0,
       },
       {
         id: '44444444-4444-4444-8444-444444444445',
         pedido_id: o3,
-        produto_id: p1,
-        produto_nome: 'Ovos Caipiras (Bandeja 30 un)',
+        produto_id: pRoot1,
+        produto_nome: 'Galinha Caipira (Unidade inteira)',
         quantidade: 5,
-        preco_unitario_venda: 28.0,
-        preco_unitario_custo: 16.5,
+        preco_unitario_venda: 24.0,
+        preco_unitario_custo: 18.0,
       },
     ],
     movimentacoes_financeiras: [
@@ -275,6 +294,16 @@ function createInitialMockDB(): MockDB {
         descricao: 'Sacolas kraft e etiquetas',
         valor: 18.5,
         data_movimentacao: yesterday,
+      },
+    ],
+    revenda_pagamentos: [
+      {
+        id: '66666666-6666-4666-8666-666666666661',
+        created_at: now,
+        cliente_id: c2,
+        pedido_id: o3,
+        tipo_lancamento: 'entrega_fiado',
+        valor: 120.0,
       },
     ],
   };
@@ -331,6 +360,8 @@ function createMockSupabaseClient(): SupabaseClient {
               telefone: cli.telefone,
               endereco: cli.endereco,
               bairro: cli.bairro,
+              tipo_cliente: cli.tipo_cliente || 'final',
+              preco_padrao_revenda: cli.preco_padrao_revenda ?? null,
             }
           : null;
       }
@@ -500,19 +531,34 @@ export function getSupabaseClient(): SupabaseClient {
   return activeClient;
 }
 
-export async function testSupabaseConnection(url: string, anonKey: string): Promise<{ ok: boolean; error?: string }> {
+export async function testSupabaseConnection(
+  url: string,
+  anonKey: string
+): Promise<{ ok: boolean; error?: { message: string; details?: string | null } }> {
   try {
     if (!/^https?:\/\//i.test(url.trim())) {
-      return { ok: false, error: 'URL inválida. Deve começar com https://' };
+      return {
+        ok: false,
+        error: { message: 'URL inválida. Deve começar com https://', details: null },
+      };
     }
     const client = createClient(url.trim(), anonKey.trim());
     const { error } = await client.from('produtos').select('id').limit(1);
     if (error) {
-      return { ok: false, error: error.message };
+      return {
+        ok: false,
+        error: {
+          message: error.message,
+          details: error.details || error.hint || null,
+        },
+      };
     }
     return { ok: true };
   } catch (err: any) {
-    return { ok: false, error: err?.message || 'Falha ao conectar' };
+    return {
+      ok: false,
+      error: { message: err?.message || 'Falha ao conectar', details: err?.details || null },
+    };
   }
 }
 

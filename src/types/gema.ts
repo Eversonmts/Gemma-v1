@@ -1,7 +1,13 @@
 export type OrderStatus = 'pendente' | 'em_rota' | 'entregue' | 'cancelado';
-export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao';
+export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado';
+export type PaymentStatus = 'pago' | 'fiado';
+export type ClientType = 'final' | 'revenda';
+export type ProductType = 'raiz' | 'kit';
+export type ResellerLedgerType = 'entrega_fiado' | 'pagamento';
 export type MovementType = 'entrada' | 'saida';
 export type PeriodFilter = 'hoje' | 'semana' | 'mes';
+export type HistoryPeriodFilter = 'hoje' | 'semana' | 'mes' | 'personalizado';
+export type HistoryStatusFilter = 'todos' | 'entregue' | 'cancelado' | 'fiado';
 
 export interface Cliente {
   id: string;
@@ -12,6 +18,10 @@ export interface Cliente {
   bairro: string | null;
   taxa_entrega_padrao: number;
   observacoes: string | null;
+  tipo_cliente?: ClientType | null;
+  preco_padrao_revenda?: number | null;
+  saldo_devedor?: number | null;
+  data_ultima_entrega?: string | null;
 }
 
 export interface Produto {
@@ -23,6 +33,9 @@ export interface Produto {
   preco_venda: number;
   estoque_atual: number;
   ativo: boolean;
+  tipo_produto?: ProductType | null;
+  produto_raiz_id?: string | null;
+  quantidade_por_kit?: number | null;
 }
 
 export interface PedidoItem {
@@ -42,6 +55,7 @@ export interface Pedido {
   cliente_nome: string;
   status: OrderStatus;
   forma_pagamento: PaymentMethod;
+  status_pagamento?: PaymentStatus | null;
   valor_produtos: number;
   taxa_entrega: number;
   valor_total: number;
@@ -49,7 +63,10 @@ export interface Pedido {
   data_entrega: string;
   observacoes: string | null;
   pedido_itens?: PedidoItem[];
-  clientes?: Pick<Cliente, 'id' | 'nome' | 'telefone' | 'endereco' | 'bairro'> | null;
+  clientes?: Pick<
+    Cliente,
+    'id' | 'nome' | 'telefone' | 'endereco' | 'bairro' | 'tipo_cliente' | 'preco_padrao_revenda'
+  > | null;
 }
 
 export interface MovimentacaoFinanceira {
@@ -60,4 +77,16 @@ export interface MovimentacaoFinanceira {
   descricao: string;
   valor: number;
   data_movimentacao: string;
+}
+
+export interface RevendaPagamento {
+  id: string;
+  created_at: string;
+  cliente_id: string;
+  pedido_id?: string | null;
+  tipo_lancamento: ResellerLedgerType;
+  valor: number;
+  descricao?: string | null;
+  observacoes?: string | null;
+  data_pagamento?: string | null;
 }

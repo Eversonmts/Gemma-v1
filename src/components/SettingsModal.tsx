@@ -8,6 +8,7 @@ import {
   testSupabaseConnection,
 } from '../lib/supabase';
 import { PWAInstallButton } from './PWAHelpers';
+import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -24,7 +25,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [anonKey, setAnonKey] = useState('');
   const [source, setSource] = useState<'env' | 'localStorage' | 'mock'>('mock');
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testOkMsg, setTestOkMsg] = useState<string | null>(null);
+  const [testError, setTestError] = useState<SupabaseErrorState | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -32,7 +34,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setUrl(cfg.url);
     setAnonKey(cfg.anonKey);
     setSource(cfg.source);
-    setTestResult(null);
+    setTestOkMsg(null);
+    setTestError(null);
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -43,13 +46,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     setTesting(true);
-    setTestResult(null);
+    setTestOkMsg(null);
+    setTestError(null);
     const res = await testSupabaseConnection(url, anonKey);
     setTesting(false);
     if (res.ok) {
-      setTestResult({ ok: true, msg: 'Conexão validada com sucesso!' });
+      setTestOkMsg('Conexão validada com sucesso!');
     } else {
-      setTestResult({ ok: false, msg: res.error || 'Erro ao conectar' });
+      setTestError(res.error || { message: 'Erro ao conectar', details: null });
     }
   };
 
@@ -145,18 +149,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </div>
 
-          {testResult && (
-            <div
-              className={`p-3 rounded-xl text-xs font-medium flex items-center gap-2 border ${
-                testResult.ok
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-red-50 border-red-200 text-red-700'
-              }`}
-            >
-              {testResult.ok && <CheckCircle2 className="w-4 h-4 shrink-0" />}
-              <span>{testResult.msg}</span>
+          {testOkMsg && (
+            <div className="p-3 rounded-xl text-xs font-medium flex items-center gap-2 border bg-emerald-50 border-emerald-200 text-emerald-800">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{testOkMsg}</span>
             </div>
           )}
+
+          <SupabaseErrorAlert
+            error={testError}
+            onDismiss={() => setTestError(null)}
+          />
 
           {source !== 'env' && (
             <div className="flex flex-wrap items-center gap-2">

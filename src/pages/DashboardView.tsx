@@ -12,15 +12,23 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, formatShortDate, getPeriodRange, todayISO } from '../lib/format';
 import {
+  Cliente,
   MovementType,
   MovimentacaoFinanceira,
   Pedido,
   PeriodFilter,
 } from '../types/gema';
+import {
+  extractSupabaseError,
+  SupabaseErrorAlert,
+  SupabaseErrorState,
+} from '../components/SupabaseErrorAlert';
 
 interface DashboardViewProps {
   refreshTrigger: number;
   onOpenNewOrder: () => void;
+  onDataChanged: () => void;
+  onOpenResellers: () => void;
 }
 
 const EXPENSE_CATEGORIES = ['Combustível', 'Embalagem', 'Manutenção', 'Insumos', 'Taxa / Imposto', 'Outros'];
@@ -29,12 +37,16 @@ const INCOME_CATEGORIES = ['Venda Avulsa', 'Reembolso', 'Ajuste de Caixa', 'Outr
 export const DashboardView: React.FC<DashboardViewProps> = ({
   refreshTrigger,
   onOpenNewOrder,
+  onDataChanged,
+  onOpenResellers,
 }) => {
   const [period, setPeriod] = useState<PeriodFilter>('hoje');
   const [orders, setOrders] = useState<Pedido[]>([]);
   const [movements, setMovements] = useState<MovimentacaoFinanceira[]>([]);
+  const [resellers, setResellers] = useState<Pick<Cliente, 'id' | 'tipo_cliente' | 'saldo_devedor'>[]>([]);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
+  const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
 
   // Modal state for new financial movement
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -48,9 +60,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    setErrorMsg(null);
     try {
-      const [ordersRes, movRes] = await Promise.all([
+      const [ordersRes, movRes, resellersRes] = await Promise.all([
         supabase
           .from('pedidos')
           .select('*, pedido_itens(*)')
@@ -61,16 +72,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           .select('*')
           .order('data_movimentacao', { ascending: false })
           .order('created_at', { ascending: false }),
+        supabase
+          .from('clientes')
+          .select('id, tipo_cliente, saldo_devedor')
+          .eq('tipo_cliente', 'revenda'),
       ]);
 
-      if (ordersRes.error) throw ordersRes.error;
-      if (movRes.error) throw movRes.error;
+      if (ordersRes.error) {
+        setSupabaseError(extractSupabaseError(ordersRes.error));
+        return;
+      }
+      if (movRes.error) {
+        setSupabaseError(extractSupabaseError(movRes.error));
+        return;
+      }
+      if (resellersRes.error) {
+        setSupabaseError(extractSupabaseError(resellersRes.error));
+        return;
+      }
 
+      setSupabaseError(null);
       setOrders((ordersRes.data || []) as Pedido[]);
       setMovements((movRes.data || []) as MovimentacaoFinanceira[]);
+      setResellers(
+        (resellersRes.data || []) as Pick<Cliente, 'id' | 'tipo_cliente' | 'saldo_devedor'>[]
+      );
     } catch (err: any) {
-      console.error('Dashboard load error:', err);
-      setErrorMsg(err?.message || 'Erro ao carregar dados financeiros.');
+      setSupabaseError(extractSupabaseError(err, 'Erro ao carregar dados financeiros.'));
     } finally {
       setLoading(false);
     }
@@ -90,9 +118,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
 
     const deliveredInPeriod = orders.filter((o) => inRange(o.data_entrega, o.created_at));
+    const paidDeliveredInPeriod = deliveredInPeriod.filter(
+      (o) => o.status_pagamento !== 'fiado' && o.forma_pagamento !== 'fiado'
+    );
+    const fiadoDeliveredTotal = deliveredInPeriod
+      .filter((o) => o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado')
+      .reduce((sum, o) => sum + (Number(o.valor_total) || 0), 0);
     const movsInPeriod = movements.filter((m) => inRange(m.data_movimentacao, m.created_at));
 
-    const pedidosFaturamento = deliveredInPeriod.reduce(
+    const pedidosFaturamento = paidDeliveredInPeriod.reduce(
       (sum, o) => sum + (Number(o.valor_total) || 0),
       0
     );
@@ -121,14 +155,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     const lucroLiquidoReal = faturamentoBruto - custoProdutos - despesasOperacionais;
 
+    const totalReceberFiado = resellers.reduce(
+      (sum, c) => sum + (Number(c.saldo_devedor) || 0),
+      0
+    );
+    const resellersWithDebt = resellers.filter(
+      (c) => (Number(c.saldo_devedor) || 0) > 0
+    ).length;
+
     return {
       faturamentoBruto,
       custoProdutos,
       despesasOperacionais,
       lucroLiquidoReal,
       deliveredCount: deliveredInPeriod.length,
+      fiadoDeliveredTotal,
+      totalReceberFiado,
+      resellersWithDebt,
     };
-  }, [orders, movements, range]);
+  }, [orders, movements, resellers, range]);
 
   const openMovementModal = (tipo: MovementType) => {
     setMovTipo(tipo);
@@ -136,6 +181,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setMovDescricao('');
     setMovValor('');
     setMovData(todayISO());
+    setModalError(null);
     setIsModalOpen(true);
   };
 
@@ -152,6 +198,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     setSaving(true);
+    setModalError(null);
     try {
       const { error } = await supabase.from('movimentacoes_financeiras').insert([
         {
@@ -162,12 +209,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           data_movimentacao: movData || todayISO(),
         },
       ]);
-      if (error) throw error;
+
+      if (error) {
+        const parsed = extractSupabaseError(error);
+        setModalError(parsed);
+        setSupabaseError(parsed);
+        return;
+      }
+
       toast.success(movTipo === 'saida' ? 'Despesa registrada' : 'Entrada registrada');
       setIsModalOpen(false);
       await loadData();
+      onDataChanged();
     } catch (err: any) {
-      toast.error(err?.message || 'Erro ao salvar movimentação');
+      const parsed = extractSupabaseError(err, 'Erro ao salvar movimentação');
+      setModalError(parsed);
+      setSupabaseError(parsed);
     } finally {
       setSaving(false);
     }
@@ -176,12 +233,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const handleDeleteMovement = async (id: string) => {
     try {
       const { error } = await supabase.from('movimentacoes_financeiras').delete().eq('id', id);
-      if (error) throw error;
-      setMovements((prev) => prev.filter((m) => m.id !== id));
+      if (error) {
+        setSupabaseError(extractSupabaseError(error));
+        return;
+      }
       setConfirmDeleteId(null);
       toast.success('Movimentação excluída');
+      await loadData();
+      onDataChanged();
     } catch (err: any) {
-      toast.error(err?.message || 'Erro ao excluir movimentação');
+      setSupabaseError(extractSupabaseError(err, 'Erro ao excluir movimentação'));
     }
   };
 
@@ -229,22 +290,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {errorMsg && (
-        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-center justify-between gap-3">
-          <span>{errorMsg}</span>
-          <button
-            type="button"
-            onClick={loadData}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-red-200 font-semibold text-xs hover:bg-red-100 cursor-pointer"
-          >
-            Tentar novamente
-          </button>
-        </div>
-      )}
+      <SupabaseErrorAlert
+        error={supabaseError}
+        onDismiss={() => setSupabaseError(null)}
+      />
 
       {/* Primary Focal KPI + 3 Breakdown Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Lucro Líquido Real (Focal Anchor) */}
+        {/* Lucro Líquido Real */}
         <div className="bg-white p-5 rounded-2xl border border-border sm:col-span-2 lg:col-span-1">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted">Lucro Líquido Real</span>
@@ -279,7 +332,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="font-mono-num text-2xl font-bold text-ink mt-2">
             {loading ? '—' : formatBRL(metrics.faturamentoBruto)}
           </p>
-          <p className="text-xs text-muted mt-1.5">Entregas + entradas avulsas</p>
+          <p className="text-xs text-muted mt-1.5">
+            {metrics.fiadoDeliveredTotal > 0
+              ? `Pagos + entradas (${formatBRL(metrics.fiadoDeliveredTotal)} em fiado)`
+              : 'Entregas pagas + entradas'}
+          </p>
         </div>
 
         {/* Custo dos Produtos */}
@@ -306,6 +363,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="text-xs text-muted mt-1.5">Saídas lançadas no caixa</p>
         </div>
       </div>
+
+      {/* Exclusive Highlight Card: Vendas a Receber (Fiado) */}
+      <button
+        type="button"
+        onClick={onOpenResellers}
+        className="w-full text-left bg-amber-50/80 hover:bg-amber-50 border border-amber-200 rounded-2xl p-5 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer"
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-amber-800 shrink-0" />
+            <span className="text-xs font-bold text-amber-900">
+              Vendas a Receber (Fiado)
+            </span>
+          </div>
+          <p className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-950">
+            {loading ? '—' : formatBRL(metrics.totalReceberFiado)}
+          </p>
+          <p className="text-xs text-amber-800 tabular-nums">
+            {metrics.resellersWithDebt}{' '}
+            {metrics.resellersWithDebt === 1
+              ? 'revendedor com saldo em aberto'
+              : 'revendedores com saldo em aberto'}
+          </p>
+        </div>
+
+        <span className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap shrink-0">
+          Ver Clientes Revenda
+          <ArrowUpRight className="w-4 h-4" />
+        </span>
+      </button>
 
       {/* Quick Actions */}
       <div className="flex flex-wrap items-center gap-3">
@@ -449,6 +536,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveMovement} className="p-6 space-y-4">
+              <SupabaseErrorAlert
+                error={modalError}
+                onDismiss={() => setModalError(null)}
+              />
+
               <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
                 <button
                   type="button"

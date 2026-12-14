@@ -1,3 +1,5 @@
+import { Produto } from '../types/gema';
+
 export function formatBRL(value: number | null | undefined): string {
   const num = Number(value) || 0;
   return num.toLocaleString('pt-BR', {
@@ -9,7 +11,6 @@ export function formatBRL(value: number | null | undefined): string {
 
 export function formatShortDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '—';
-  // Handle YYYY-MM-DD safely in local timezone
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
   if (match) {
     return `${match[3]}/${match[2]}/${match[1]}`;
@@ -24,6 +25,18 @@ export function todayISO(): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function shiftISO(dateISO: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateISO);
+  const base = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date();
+  base.setDate(base.getDate() + deltaDays);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, '0');
+  const day = String(base.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
@@ -44,13 +57,12 @@ export function getPeriodRange(period: 'hoje' | 'semana' | 'mes'): { start: stri
 
   if (period === 'semana') {
     const d = new Date(now);
-    const dayOfWeek = d.getDay(); // 0 = Sun, 1 = Mon...
+    const dayOfWeek = d.getDay();
     const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
     d.setDate(d.getDate() - diffToMonday);
     return { start: toISO(d), end };
   }
 
-  // 'mes'
   const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
   return { start: toISO(firstOfMonth), end };
 }
@@ -72,4 +84,43 @@ export function buildMapsUrl(endereco?: string | null, bairro?: string | null): 
   const parts = [endereco, bairro].filter(Boolean).join(', ').trim();
   if (!parts) return null;
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(parts)}`;
+}
+
+/**
+ * Returns the virtual stock for a Kit (Math.floor(rootStock / qtyPerKit))
+ * or physical estoque_atual for a Root product.
+ */
+export function getProductAvailableStock(product: Produto, allProducts: Produto[]): number {
+  const isKit = product.tipo_produto === 'kit' && Boolean(product.produto_raiz_id);
+  if (!isKit) {
+    return Math.max(0, Number(product.estoque_atual) || 0);
+  }
+  const root = allProducts.find((p) => p.id === product.produto_raiz_id);
+  if (!root) return 0;
+  const qtyPerKit = Math.max(1, Number(product.quantidade_por_kit) || 1);
+  return Math.floor(Math.max(0, Number(root.estoque_atual) || 0) / qtyPerKit);
+}
+
+/**
+ * Resolves the root product ID and units per sold item for any product (root or kit).
+ */
+export function resolveRootProductSpec(
+  product: Produto | undefined,
+  allProducts: Produto[]
+): { rootId: string; rootProduct: Produto; multiplier: number } | null {
+  if (!product) return null;
+  if (product.tipo_produto === 'kit' && product.produto_raiz_id) {
+    const root = allProducts.find((p) => p.id === product.produto_raiz_id);
+    if (!root) return null;
+    return {
+      rootId: root.id,
+      rootProduct: root,
+      multiplier: Math.max(1, Number(product.quantidade_por_kit) || 1),
+    };
+  }
+  return {
+    rootId: product.id,
+    rootProduct: product,
+    multiplier: 1,
+  };
 }
