@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { History, ShoppingBag, Wallet } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { formatBRL, formatShortDate } from '../lib/format';
+import { formatBRL, formatScheduleLabel } from '../lib/format';
 import { Cliente, OrderStatus, Pedido, UsuarioEquipe } from '../types/gema';
 import { ModalShell } from './ui/Modal';
 import { Button } from './ui/Button';
@@ -181,7 +181,7 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-bold text-ink tabular-nums">
-                      {formatShortDate(o.data_entrega)}
+                      {formatScheduleLabel(o.data_entrega)}
                     </span>
                     <Badge tone={STATUS_TONE[o.status]}>{STATUS_LABEL[o.status]}</Badge>
                   </div>

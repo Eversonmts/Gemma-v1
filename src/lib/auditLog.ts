@@ -119,8 +119,11 @@ export function diffOrderChanges(
     status_pagamento: PaymentStatus;
     taxa_entrega: number;
     valor_total: number;
-    data_entrega: string;
+    data_entrega: string | null;
     observacoes: string | null;
+    entregador_id?: string | null;
+    entregador_nome_old?: string | null;
+    entregador_nome_new?: string | null;
     items: Array<{ produtoNome: string; quantidade: number; precoUnitario: number }>;
   }
 ): string[] {
@@ -180,7 +183,18 @@ export function diffOrderChanges(
   const oldDate = (oldOrder.data_entrega || '').slice(0, 10);
   const newDate = (nextValues.data_entrega || '').slice(0, 10);
   if (oldDate !== newDate) {
-    changes.push(`Data Entrega: ${formatShortDate(oldDate)} -> ${formatShortDate(newDate)}`);
+    const oldLabel = oldDate ? formatShortDate(oldDate) : 'Fila imediata';
+    const newLabel = newDate ? formatShortDate(newDate) : 'Fila imediata';
+    changes.push(`Agendamento: ${oldLabel} -> ${newLabel}`);
+  }
+
+  if (
+    nextValues.entregador_id !== undefined &&
+    (oldOrder.entregador_id || null) !== (nextValues.entregador_id || null)
+  ) {
+    const oldDriver = nextValues.entregador_nome_old?.trim() || 'Todos / Não atribuído';
+    const newDriver = nextValues.entregador_nome_new?.trim() || 'Todos / Não atribuído';
+    changes.push(`Entregador: ${oldDriver} -> ${newDriver}`);
   }
 
   if (cleanText(oldOrder.observacoes) !== cleanText(nextValues.observacoes)) {

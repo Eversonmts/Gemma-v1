@@ -61,6 +61,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 }) => {
   const [clients, setClients] = useState<Cliente[]>([]);
   const [allProducts, setAllProducts] = useState<Produto[]>([]);
+  const [drivers, setDrivers] = useState<Array<{ id: string; nome: string }>>([]);
   const [originalItems, setOriginalItems] = useState<PedidoItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
@@ -93,7 +94,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
   const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('pix');
   const [statusPagamento, setStatusPagamento] = useState<PaymentStatus>('pago');
-  const [dataEntrega, setDataEntrega] = useState(todayISO());
+  const [dataEntrega, setDataEntrega] = useState('');
+  const [entregadorId, setEntregadorId] = useState('');
   const [observacoes, setObservacoes] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -133,7 +135,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           ? '*'
           : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
 
-        const [cRes, pRes, iRes, finInfoRes] = await Promise.all([
+        const [cRes, pRes, iRes, finInfoRes, driversRes] = await Promise.all([
           clientQuery,
           supabase.from('produtos').select(productCols).order('nome', { ascending: true }),
           editingOrder
@@ -142,6 +144,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           editingOrder && canManageOrderFinance
             ? fetchPedidoFinanceiroInfo(editingOrder.id)
             : Promise.resolve(null),
+          isAdmin
+            ? supabase
+                .from('usuarios_equipe')
+                .select('id, nome')
+                .eq('perfil', 'entregador')
+                .eq('ativo', true)
+                .order('nome', { ascending: true })
+            : Promise.resolve({ data: [], error: null }),
         ]);
 
         if (cRes.error) {
@@ -167,6 +177,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         const loadedProducts = (pRes.data || []) as unknown as Produto[];
         setClients(loadedClients);
         setAllProducts(loadedProducts);
+        setDrivers(
+          !driversRes.error && driversRes.data
+            ? (driversRes.data as Array<{ id: string; nome: string }>)
+            : []
+        );
 
         if (editingOrder) {
           const loadedItems = (iRes?.data || editingOrder.pedido_itens || []) as PedidoItem[];
@@ -204,7 +219,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               ? 'fiado'
               : 'pago';
           setStatusPagamento(resolvedPayStatus);
-          setDataEntrega((editingOrder.data_entrega || todayISO()).slice(0, 10));
+          setDataEntrega((editingOrder.data_entrega || '').slice(0, 10));
+          setEntregadorId(editingOrder.entregador_id || '');
           setObservacoes(editingOrder.observacoes || '');
 
           const mappedLines: CartLine[] = loadedItems.map((it, idx) => {
@@ -242,7 +258,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             setStatusPagamento('pago');
           }
           setAvulsoNome('');
-          setDataEntrega(todayISO());
+          setDataEntrega('');
+          setEntregadorId('');
           setObservacoes('');
           setCart([]);
         }
@@ -983,6 +1000,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         }
 
         // Step 4: Update pedido record with new totals and exact columns
+        const cleanScheduleDate = dataEntrega.trim() ? dataEntrega.trim().slice(0, 10) : null;
         const { error: updOrderErr } = await supabase
           .from('pedidos')
           .update({
@@ -995,7 +1013,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             valor_total: totals.valorTotal,
             custo_total_produtos: persistedCustoTotal,
             lucro_estimado: persistedLucro,
-            data_entrega: dataEntrega || todayISO(),
+            data_entrega: cleanScheduleDate,
+            ...(isAdmin ? { entregador_id: entregadorId || null } : {}),
             observacoes: observacoes.trim() || null,
           })
           .eq('id', editingOrder.id);
@@ -1118,14 +1137,28 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           }
         }
 
+        const oldDriverName = editingOrder.entregador_id
+          ? drivers.find((d) => d.id === editingOrder.entregador_id)?.nome || null
+          : null;
+        const newDriverName = entregadorId
+          ? drivers.find((d) => d.id === entregadorId)?.nome || null
+          : null;
+
         const auditChanges = diffOrderChanges(editingOrder, originalItems, {
           cliente_nome: clienteNome,
           forma_pagamento: formaPagamento,
           status_pagamento: effectivePayStatus,
           taxa_entrega: totals.delivery,
           valor_total: totals.valorTotal,
-          data_entrega: dataEntrega || todayISO(),
+          data_entrega: cleanScheduleDate,
           observacoes: observacoes.trim() || null,
+          ...(isAdmin
+            ? {
+                entregador_id: entregadorId || null,
+                entregador_nome_old: oldDriverName,
+                entregador_nome_new: newDriverName,
+              }
+            : {}),
           items: cart.map((line) => ({
             produtoNome: line.produtoNome,
             quantidade: line.quantidade,
@@ -1156,6 +1189,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       // ------------------------------------------------------------------
       // CREATE NEW ORDER (using shared helper with WhatsApp summary)
       // ------------------------------------------------------------------
+      const cleanNewScheduleDate = dataEntrega.trim() ? dataEntrega.trim().slice(0, 10) : null;
+      const selectedDriverName =
+        isAdmin && entregadorId
+          ? drivers.find((d) => d.id === entregadorId)?.nome || null
+          : null;
+
       const createRes = await createOrderWithInventoryAndFiado({
         client: clientMode === 'cadastrado' ? selectedClient : null,
         avulsoNome: clientMode === 'avulso' ? clienteNome : undefined,
@@ -1171,7 +1210,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         custoEntregaCategoria,
         formaPagamento,
         statusPagamento: effectivePayStatus,
-        dataEntrega: dataEntrega || todayISO(),
+        dataEntrega: cleanNewScheduleDate,
+        entregadorId: isAdmin ? entregadorId || null : null,
+        entregadorNome: selectedDriverName,
         observacoes,
         currentUser,
       });
@@ -1650,7 +1691,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           )}
         </div>
 
-        {/* Delivery fee & date */}
+        {/* Delivery fee & optional scheduling */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5 min-w-0">
             <label className="block text-xs font-semibold text-muted">
@@ -1668,7 +1709,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           </div>
 
           <div className="space-y-1.5 min-w-0">
-            <label className="block text-xs font-semibold text-muted">Data da Entrega</label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-muted leading-snug">
+                Data de agendamento (opcional — deixe em branco para entrar na fila imediata do dia)
+              </label>
+              {dataEntrega && (
+                <button
+                  type="button"
+                  onClick={() => setDataEntrega('')}
+                  className="text-[11px] font-semibold text-primary hover:underline shrink-0 cursor-pointer"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
             <input
               type="date"
               value={dataEntrega}
@@ -1677,6 +1731,27 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             />
           </div>
         </div>
+
+        {/* Driver Assignment (Admin only) */}
+        {isAdmin && (
+          <div className="space-y-1.5 min-w-0">
+            <label className="block text-xs font-semibold text-muted">
+              Entregador Responsável
+            </label>
+            <select
+              value={entregadorId}
+              onChange={(e) => setEntregadorId(e.target.value)}
+              className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-medium text-ink outline-none focus:border-primary cursor-pointer"
+            >
+              <option value="">Todos / Eu mesmo</option>
+              {drivers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.nome}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Custo real da entrega — EXCLUSIVO para Administrador / Financeiro autorizado */}
         {canManageOrderFinance && (

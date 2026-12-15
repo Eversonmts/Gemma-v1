@@ -302,7 +302,10 @@ export async function transitionOrderStatus(
 
     const { error: statusErr } = await supabase
       .from('pedidos')
-      .update({ status: nextStatus })
+      .update({
+        status: nextStatus,
+        ...(wasDelivered ? { entregue_em: null } : {}),
+      })
       .eq('id', order.id);
 
     if (statusErr) {

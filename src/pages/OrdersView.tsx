@@ -1,29 +1,30 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   Calendar,
+  Car,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Edit2,
+  Clock,
   History,
-  MapPin,
+  Layers,
   MessageCircle,
   Plus,
   Search,
-  Trash2,
   Truck,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
-  buildMapsUrl,
   buildOrderInRouteWhatsAppUrl,
-  buildWhatsAppUrl,
   formatBRL,
   formatShortDate,
   shiftISO,
   todayISO,
 } from '../lib/format';
+import { recordAuditLog } from '../lib/auditLog';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
 import { fetchFinanceiroResultadoEntregas } from '../lib/financeApi';
@@ -43,6 +44,8 @@ import {
   OrderCompletionModal,
   OrderCompletionSubmission,
 } from '../components/OrderCompletionModal';
+import { DriverOption, OrderAdjustSheet } from '../components/OrderAdjustSheet';
+import { OrderQueueCard } from '../components/OrderQueueCard';
 import { GemaCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -52,7 +55,7 @@ import { SkeletonBlock } from '../components/ui/Skeleton';
 interface OrdersViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
-  orderFocus?: { date: string; key: number } | null;
+  orderFocus?: { date: string | null; key: number } | null;
   onOpenNewOrder: () => void;
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
@@ -68,12 +71,29 @@ interface InRouteWhatsAppBanner {
   formaPagamentoLabel: string;
 }
 
+type QueueViewFilter = 'todos_ativos' | OrderStatus;
+
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
-  entregue: 'Entregue',
+  entregue: 'Finalizado',
   cancelado: 'Cancelado',
 };
+
+function sortOrdersByQueue(list: Pedido[]): Pedido[] {
+  return [...list].sort((a, b) => {
+    const oa =
+      a.ordem_entrega !== null && a.ordem_entrega !== undefined
+        ? Number(a.ordem_entrega)
+        : Number.MAX_SAFE_INTEGER;
+    const ob =
+      b.ordem_entrega !== null && b.ordem_entrega !== undefined
+        ? Number(b.ordem_entrega)
+        : Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
+    return (a.created_at || '').localeCompare(b.created_at || '');
+  });
+}
 
 export const OrdersView: React.FC<OrdersViewProps> = ({
   refreshTrigger,
@@ -84,18 +104,42 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onOrderUpdated,
   onOpenHistory,
 }) => {
+  const isAdmin = currentUser?.perfil === 'admin';
+  const isDriver = currentUser?.perfil === 'entregador';
+  const isSeller = currentUser?.perfil === 'vendedor';
+  const restrictBySeller =
+    isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes && !isDriver);
+
+  const canCreateOrder =
+    !isDriver && (!currentUser || isSeller || Boolean(currentUser.criar_pedidos));
+  const canEditOrders =
+    !isDriver && (!currentUser || isSeller || Boolean(currentUser.editar_pedidos));
+  const canDeleteOrders =
+    !isDriver && (!currentUser || Boolean(currentUser.excluir_pedidos));
+  const canChangeStatus =
+    isDriver || !currentUser || isSeller || Boolean(currentUser.mudar_status_entrega);
+  const canViewHistory =
+    !isDriver && (!currentUser || isSeller || Boolean(currentUser.ver_historico_geral));
+
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [deliveryResultsMap, setDeliveryResultsMap] = useState<
     Record<string, FinanceiroResultadoEntrega>
   >({});
   const [loading, setLoading] = useState(true);
-  const [selectedDate, setSelectedDate] = useState<string>(
-    () => orderFocus?.date || todayISO()
+
+  const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
+  const [showAllActive, setShowAllActive] = useState(false);
+  const [queueFilter, setQueueFilter] = useState<QueueViewFilter>(() =>
+    isDriver ? 'todos_ativos' : 'pendente'
   );
-  const [showAllDates, setShowAllDates] = useState(false);
-  const [statusTab, setStatusTab] = useState<OrderStatus>('pendente');
+  const [calendarDateFilter, setCalendarDateFilter] = useState<string | null>(null);
+  const [calendarPopoverOpen, setCalendarPopoverOpen] = useState(false);
   const [search, setSearch] = useState('');
+
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [adjustingOrder, setAdjustingOrder] = useState<Pedido | null>(null);
+  const [adjustSaving, setAdjustSaving] = useState(false);
   const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
@@ -104,38 +148,73 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
 
-  const isAdmin = currentUser?.perfil === 'admin';
-  const isDriver = currentUser?.perfil === 'entregador';
-  const isSeller = currentUser?.perfil === 'vendedor';
-  const restrictBySeller =
-    isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes && !isDriver);
-  const canCreateOrder = !currentUser || isSeller || Boolean(currentUser.criar_pedidos);
-  const canEditOrders = !currentUser || isSeller || Boolean(currentUser.editar_pedidos);
-  const canDeleteOrders = !currentUser || Boolean(currentUser.excluir_pedidos);
-  const canChangeStatus = !currentUser || isSeller || Boolean(currentUser.mudar_status_entrega);
-  const canViewHistory = !currentUser || isSeller || Boolean(currentUser.ver_historico_geral);
+  // Drag-and-drop state & refs
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const calendarPopoverRef = useRef<HTMLDivElement | null>(null);
+  const ordersSnapshotRef = useRef<Pedido[]>([]);
+  const ordersRef = useRef<Pedido[]>([]);
+  ordersRef.current = orders;
+
+  const registerCardRef = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) cardRefs.current.set(id, el);
+    else cardRefs.current.delete(id);
+  }, []);
+
+  useEffect(() => {
+    if (isDriver) {
+      setDriverMode(true);
+      setQueueFilter((prev) => (prev === 'cancelado' ? 'todos_ativos' : prev));
+    }
+  }, [isDriver]);
+
+  // Close calendar popover on outside click
+  useEffect(() => {
+    if (!calendarPopoverOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        calendarPopoverRef.current &&
+        !calendarPopoverRef.current.contains(e.target as Node)
+      ) {
+        setCalendarPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [calendarPopoverOpen]);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
       const orderSelect = isAdmin
         ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
+        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, entregue_em, ordem_entrega, entregador_id, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
 
       let query = supabase
         .from('pedidos')
         .select(orderSelect)
-        .order('created_at', { ascending: false });
+        .order('ordem_entrega', { ascending: true, nullsFirst: false })
+        .order('created_at', { ascending: true });
 
-      if (restrictBySeller && currentUser?.id) {
+      if (isDriver && currentUser?.id) {
+        query = query.eq('entregador_id', currentUser.id);
+      } else if (restrictBySeller && currentUser?.id) {
         query = query.eq('vendedor_id', currentUser.id);
       }
 
-      const [ordersRes, deliveryRes] = await Promise.all([
+      const [ordersRes, deliveryRes, driversRes] = await Promise.all([
         query,
         isAdmin
           ? fetchFinanceiroResultadoEntregas()
           : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
+        isAdmin
+          ? supabase
+              .from('usuarios_equipe')
+              .select('id, nome')
+              .eq('perfil', 'entregador')
+              .eq('ativo', true)
+              .order('nome', { ascending: true })
+          : Promise.resolve({ data: [], error: null }),
       ]);
 
       if (ordersRes.error) {
@@ -144,7 +223,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       }
 
       setSupabaseError(null);
-      setOrders((ordersRes.data || []) as unknown as Pedido[]);
+      setOrders(sortOrdersByQueue((ordersRes.data || []) as unknown as Pedido[]));
+
       if (deliveryRes.ok && deliveryRes.data) {
         const nextMap: Record<string, FinanceiroResultadoEntrega> = {};
         for (const item of deliveryRes.data) {
@@ -154,24 +234,312 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       } else {
         setDeliveryResultsMap({});
       }
+
+      if (!driversRes.error && driversRes.data) {
+        setDrivers(driversRes.data as DriverOption[]);
+      } else if (!isAdmin) {
+        setDrivers([]);
+      }
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, restrictBySeller, currentUser?.id]);
+  }, [isAdmin, isDriver, restrictBySeller, currentUser?.id]);
 
   useEffect(() => {
     loadOrders();
   }, [loadOrders, refreshTrigger]);
 
   useEffect(() => {
-    if (orderFocus?.date) {
-      setSelectedDate(orderFocus.date);
-      setShowAllDates(false);
-      setStatusTab('pendente');
+    if (!orderFocus) return;
+    const today = todayISO();
+    const focusDate = orderFocus.date ? orderFocus.date.slice(0, 10) : null;
+    setCalendarDateFilter(null);
+    if (focusDate && focusDate > today) {
+      setShowAllActive(true);
+      setQueueFilter('todos_ativos');
+    } else {
+      setShowAllActive(false);
+      setQueueFilter('pendente');
     }
   }, [orderFocus?.key, orderFocus?.date]);
+
+  const driverNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of drivers) {
+      map.set(d.id, d.nome);
+    }
+    return map;
+  }, [drivers]);
+
+  // Role isolation guard on client side as well
+  const roleScopedOrders = useMemo(() => {
+    if (isDriver && currentUser) {
+      return orders.filter((o) => o.entregador_id === currentUser.id);
+    }
+    if (restrictBySeller && currentUser) {
+      return orders.filter((o) => o.vendedor_id === currentUser.id);
+    }
+    return orders;
+  }, [orders, isDriver, restrictBySeller, currentUser]);
+
+  const today = todayISO();
+  const referenceCompletedDate = calendarDateFilter || today;
+
+  // Orders matching the active queue rule:
+  // - If calendarDateFilter is picked: exact data_entrega === calendarDateFilter
+  // - Else if showAllActive is ON or queueFilter === 'todos_ativos': ALL active orders regardless of date
+  // - Else (Default Fila do Dia): data_entrega === null OR data_entrega <= today (never vanish!)
+  const matchesActiveDateScope = useCallback(
+    (order: Pedido, includeFutureScheduled: boolean): boolean => {
+      const dateStr = (order.data_entrega || '').slice(0, 10);
+      if (calendarDateFilter) {
+        return dateStr === calendarDateFilter;
+      }
+      if (includeFutureScheduled) return true;
+      return !dateStr || dateStr <= today;
+    },
+    [calendarDateFilter, today]
+  );
+
+  const isCompletedOnRefDate = useCallback(
+    (order: Pedido): boolean => {
+      if (order.status !== 'entregue') return false;
+      const doneDate = (
+        order.entregue_em ||
+        order.data_entrega ||
+        order.created_at ||
+        ''
+      ).slice(0, 10);
+      return doneDate === referenceCompletedDate;
+    },
+    [referenceCompletedDate]
+  );
+
+  const isCanceledOnRefDate = useCallback(
+    (order: Pedido): boolean => {
+      if (order.status !== 'cancelado') return false;
+      const refDate = (order.data_entrega || order.created_at || '').slice(0, 10);
+      return refDate === referenceCompletedDate;
+    },
+    [referenceCompletedDate]
+  );
+
+  // Live KPI counts
+  const counts = useMemo(() => {
+    const includeFuture = showAllActive;
+    let pendente = 0;
+    let emRota = 0;
+    let finalizadosHoje = 0;
+    let canceladosHoje = 0;
+
+    for (const o of roleScopedOrders) {
+      if (o.status === 'pendente' && matchesActiveDateScope(o, includeFuture)) {
+        pendente += 1;
+      } else if (o.status === 'em_rota' && matchesActiveDateScope(o, includeFuture)) {
+        emRota += 1;
+      } else if (isCompletedOnRefDate(o)) {
+        finalizadosHoje += 1;
+      } else if (isCanceledOnRefDate(o)) {
+        canceladosHoje += 1;
+      }
+    }
+
+    return {
+      pendente,
+      em_rota: emRota,
+      entregue: finalizadosHoje,
+      cancelado: canceladosHoje,
+    };
+  }, [
+    roleScopedOrders,
+    showAllActive,
+    matchesActiveDateScope,
+    isCompletedOnRefDate,
+    isCanceledOnRefDate,
+  ]);
+
+  const searchQuery = driverMode ? '' : search.trim().toLowerCase();
+
+  const matchesSearch = useCallback(
+    (o: Pedido) => {
+      if (!searchQuery) return true;
+      const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
+      return (
+        o.cliente_nome?.toLowerCase().includes(searchQuery) ||
+        o.clientes?.bairro?.toLowerCase().includes(searchQuery) ||
+        o.clientes?.endereco?.toLowerCase().includes(searchQuery) ||
+        o.observacoes?.toLowerCase().includes(searchQuery) ||
+        itemsText.toLowerCase().includes(searchQuery)
+      );
+    },
+    [searchQuery]
+  );
+
+  // Main visible list
+  const primaryOrders = useMemo(() => {
+    if (driverMode) {
+      // Modo Entrega shows Em Rota + Pendente (respecting KPI pill if user filtered to pendente or em_rota)
+      return roleScopedOrders.filter((o) => {
+        if (queueFilter === 'pendente') {
+          return o.status === 'pendente' && matchesActiveDateScope(o, showAllActive);
+        }
+        if (queueFilter === 'em_rota') {
+          return o.status === 'em_rota' && matchesActiveDateScope(o, showAllActive);
+        }
+        if (queueFilter === 'entregue') {
+          return isCompletedOnRefDate(o);
+        }
+        return (
+          (o.status === 'em_rota' || o.status === 'pendente') &&
+          matchesActiveDateScope(o, true)
+        );
+      });
+    }
+
+    return roleScopedOrders.filter((o) => {
+      if (!matchesSearch(o)) return false;
+
+      if (showAllActive || queueFilter === 'todos_ativos') {
+        return (
+          (o.status === 'pendente' || o.status === 'em_rota') &&
+          matchesActiveDateScope(o, true)
+        );
+      }
+
+      if (queueFilter === 'pendente' || queueFilter === 'em_rota') {
+        return o.status === queueFilter && matchesActiveDateScope(o, false);
+      }
+      if (queueFilter === 'entregue') {
+        return isCompletedOnRefDate(o);
+      }
+      if (queueFilter === 'cancelado') {
+        return isCanceledOnRefDate(o);
+      }
+      return false;
+    });
+  }, [
+    driverMode,
+    roleScopedOrders,
+    queueFilter,
+    showAllActive,
+    matchesActiveDateScope,
+    isCompletedOnRefDate,
+    isCanceledOnRefDate,
+    matchesSearch,
+  ]);
+
+  // Softer bottom section "Finalizados hoje" shown when "Exibir Todos" is ON
+  const completedTodayOrders = useMemo(() => {
+    if (!showAllActive || driverMode) return [];
+    return roleScopedOrders
+      .filter((o) => isCompletedOnRefDate(o) && matchesSearch(o))
+      .sort((a, b) =>
+        (b.entregue_em || b.created_at || '').localeCompare(
+          a.entregue_em || a.created_at || ''
+        )
+      );
+  }, [showAllActive, driverMode, roleScopedOrders, isCompletedOnRefDate, matchesSearch]);
+
+  // Drag-and-drop pointer handling
+  const persistQueueOrder = useCallback(async (orderedAllOrders: Pedido[]) => {
+    const activeIds = orderedAllOrders
+      .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
+      .map((o) => o.id);
+
+    if (activeIds.length <= 1) return;
+
+    const { error } = await supabase.rpc('reordenar_pedidos_entrega', {
+      p_ids: activeIds,
+    });
+
+    if (error) {
+      setOrders(ordersSnapshotRef.current);
+      setSupabaseError(extractSupabaseError(error));
+      return;
+    }
+
+    toast.success('Ordem da fila salva', { id: 'queue-reorder-ok' });
+  }, []);
+
+  const handleStartDrag = useCallback((orderId: string, _clientY: number) => {
+    ordersSnapshotRef.current = ordersRef.current;
+    setDraggingId(orderId);
+  }, []);
+
+  useEffect(() => {
+    if (!draggingId) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      e.preventDefault();
+      const visibleActiveIds = primaryOrders
+        .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
+        .map((o) => o.id);
+
+      if (visibleActiveIds.length <= 1) return;
+
+      let targetId: string | null = null;
+      for (const candidateId of visibleActiveIds) {
+        if (candidateId === draggingId) continue;
+        const el = cardRefs.current.get(candidateId);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        if (e.clientY < midY) {
+          targetId = candidateId;
+          break;
+        }
+      }
+
+      setOrders((prev) => {
+        const dragIdx = prev.findIndex((o) => o.id === draggingId);
+        if (dragIdx === -1) return prev;
+
+        let nextList: Pedido[];
+        if (targetId) {
+          const targetIdx = prev.findIndex((o) => o.id === targetId);
+          if (targetIdx === -1 || targetIdx === dragIdx) return prev;
+          nextList = [...prev];
+          const [moved] = nextList.splice(dragIdx, 1);
+          const adjustedIdx = nextList.findIndex((o) => o.id === targetId);
+          nextList.splice(adjustedIdx, 0, moved);
+        } else {
+          // Dropped below all visible active cards -> move after last visible active card
+          const lastVisibleId = visibleActiveIds[visibleActiveIds.length - 1];
+          if (!lastVisibleId || lastVisibleId === draggingId) return prev;
+          nextList = [...prev];
+          const [moved] = nextList.splice(dragIdx, 1);
+          const lastIdx = nextList.findIndex((o) => o.id === lastVisibleId);
+          nextList.splice(lastIdx + 1, 0, moved);
+        }
+
+        // Keep ordem_entrega indices aligned in local state
+        let seq = 1;
+        return nextList.map((item) =>
+          item.status === 'pendente' || item.status === 'em_rota'
+            ? { ...item, ordem_entrega: seq++ }
+            : item
+        );
+      });
+    };
+
+    const handlePointerEnd = () => {
+      const finalOrders = ordersRef.current;
+      setDraggingId(null);
+      void persistQueueOrder(finalOrders);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: false });
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+    };
+  }, [draggingId, primaryOrders, persistQueueOrder]);
 
   const handleStatusChange = async (order: Pedido, nextStatus: OrderStatus) => {
     if (order.status === nextStatus) return;
@@ -241,12 +609,59 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
     setCompletingOrder(null);
     toast.success(
-      res.alreadyReconciled
+      isDriver
+        ? 'Entrega concluída!'
+        : res.alreadyReconciled
         ? 'Pedido já estava concluído e conciliado no financeiro'
         : 'Pedido concluído e integrado ao financeiro'
     );
     await loadOrders();
     onOrderUpdated();
+  };
+
+  const handleAssignDriver = async (order: Pedido, nextDriverId: string | null) => {
+    setAdjustSaving(true);
+    setSupabaseError(null);
+
+    try {
+      const { error } = await supabase
+        .from('pedidos')
+        .update({ entregador_id: nextDriverId })
+        .eq('id', order.id);
+
+      if (error) {
+        setSupabaseError(extractSupabaseError(error));
+        return;
+      }
+
+      const oldName = order.entregador_id
+        ? driverNameMap.get(order.entregador_id) || 'Entregador'
+        : 'Todos / Não atribuído';
+      const newName = nextDriverId
+        ? driverNameMap.get(nextDriverId) || 'Entregador'
+        : 'Todos / Eu mesmo';
+
+      await recordAuditLog({
+        currentUser,
+        entidade: 'pedido',
+        registroId: order.id,
+        registroReferencia: order.cliente_nome,
+        changes: [`Entregador: ${oldName} -> ${newName}`],
+      });
+
+      toast.success(
+        nextDriverId
+          ? `Pedido atribuído para ${newName}`
+          : 'Pedido liberado para Todos / Eu mesmo'
+      );
+      setAdjustingOrder(null);
+      await loadOrders();
+      onOrderUpdated();
+    } catch (err: any) {
+      setSupabaseError(extractSupabaseError(err, 'Erro ao atribuir entregador'));
+    } finally {
+      setAdjustSaving(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -268,45 +683,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     onOrderUpdated();
   };
 
-  const roleScopedOrders = useMemo(() => {
-    if (restrictBySeller && currentUser) {
-      return orders.filter((o) => o.vendedor_id === currentUser.id);
-    }
-    return orders;
-  }, [orders, restrictBySeller, currentUser]);
-
-  const ordersForDate = useMemo(() => {
-    if (showAllDates) return roleScopedOrders;
-    return roleScopedOrders.filter(
-      (o) => (o.data_entrega || '').slice(0, 10) === selectedDate
-    );
-  }, [roleScopedOrders, selectedDate, showAllDates]);
-
-  const counts = useMemo(() => {
-    return ordersForDate.reduce(
-      (acc, o) => {
-        if (o.status in acc) acc[o.status] += 1;
-        return acc;
-      },
-      { pendente: 0, em_rota: 0, entregue: 0, cancelado: 0 } as Record<OrderStatus, number>
-    );
-  }, [ordersForDate]);
-
-  const filteredOrders = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return ordersForDate.filter((o) => {
-      if (o.status !== statusTab) return false;
-      if (!q) return true;
-      return (
-        o.cliente_nome?.toLowerCase().includes(q) ||
-        o.clientes?.bairro?.toLowerCase().includes(q) ||
-        o.clientes?.endereco?.toLowerCase().includes(q) ||
-        o.observacoes?.toLowerCase().includes(q)
-      );
+  const handleToggleShowAll = () => {
+    setShowAllActive((prev) => {
+      const next = !prev;
+      setQueueFilter(next ? 'todos_ativos' : 'pendente');
+      if (next) setCalendarDateFilter(null);
+      return next;
     });
-  }, [ordersForDate, statusTab, search]);
+  };
 
-  const isToday = selectedDate === todayISO();
+  const handleSelectKpi = (status: OrderStatus) => {
+    setShowAllActive(false);
+    setQueueFilter(status);
+  };
 
   const inRouteWaUrl = inRouteBanner
     ? buildOrderInRouteWhatsAppUrl({
@@ -318,29 +707,63 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       })
     : null;
 
-  return (
-    <div className="w-full max-w-full space-y-5">
-      {/* Header & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-              {isDriver ? 'Rota de Entregas' : 'Pedidos e Entregas'}
-            </h1>
-            <Badge tone="purple">
-              {showAllDates ? 'Todas as datas' : isToday ? 'Hoje' : formatShortDate(selectedDate)}
-            </Badge>
-          </div>
-          <p className="text-sm text-muted mt-0.5">
-            {isDriver
-              ? 'Lista diária com endereço, rota no mapa, WhatsApp e status de entrega.'
-              : 'Lista compacta por rota diária com ações rápidas na mesma linha.'}
-          </p>
-        </div>
+  const canReorderNow =
+    (canChangeStatus || isDriver) &&
+    queueFilter !== 'entregue' &&
+    queueFilter !== 'cancelado';
 
-        {(canViewHistory || canCreateOrder) && (
-          <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-            {canViewHistory && (
+  return (
+    <div className="w-full max-w-full space-y-4 overflow-x-hidden">
+      {/* Header & Top Action Controls */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+                {driverMode ? '🚗 Modo Entrega' : isDriver ? 'Minhas Entregas' : 'Pedidos e Entregas'}
+              </h1>
+              <Badge tone="purple">
+                {calendarDateFilter
+                  ? formatShortDate(calendarDateFilter)
+                  : showAllActive
+                  ? 'Fila Completa'
+                  : 'Fila Ativa'}
+              </Badge>
+            </div>
+            <p className="text-xs sm:text-sm text-muted mt-0.5">
+              {driverMode
+                ? 'Cartões ampliados para rota rápida. Segure e arraste para reordenar sua fila.'
+                : 'Fila contínua sem rolagem lateral. Segure e arraste para ordenar as entregas.'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Prominent Driver Mode Toggle */}
+            <button
+              type="button"
+              aria-pressed={driverMode}
+              onClick={() => {
+                setDriverMode((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setQueueFilter('todos_ativos');
+                  } else if (isDriver) {
+                    setQueueFilter('todos_ativos');
+                  }
+                  return next;
+                });
+              }}
+              className={`min-h-[42px] px-3.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+                driverMode
+                  ? 'gema-gradient text-white border-transparent shadow-md shadow-[#4B0BDB]/25'
+                  : 'bg-surface text-ink border-border hover:border-primary/40 gema-card-shadow'
+              }`}
+            >
+              <Car className="w-4 h-4 shrink-0" />
+              <span>🚗 Modo Entrega</span>
+            </button>
+
+            {!driverMode && canViewHistory && (
               <Button
                 variant="outline"
                 size="md"
@@ -351,7 +774,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </Button>
             )}
 
-            {canCreateOrder && (
+            {!driverMode && canCreateOrder && (
               <Button
                 variant="gradient"
                 size="md"
@@ -362,7 +785,96 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </Button>
             )}
           </div>
-        )}
+        </div>
+
+        {/* 4 Clickable Real-Time KPI Indicators */}
+        <div
+          className={`grid gap-2.5 ${
+            isDriver ? 'grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => handleSelectKpi('pendente')}
+            className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              queueFilter === 'pendente' && !showAllActive
+                ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600 shadow-xs'
+                : 'bg-surface border-border hover:border-amber-300/60 gema-card-shadow'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold text-muted uppercase tracking-wide truncate">
+                Pendentes
+              </span>
+              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            </div>
+            <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-ink mt-1">
+              {counts.pendente}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectKpi('em_rota')}
+            className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              queueFilter === 'em_rota' && !showAllActive
+                ? 'bg-primary-soft border-primary shadow-xs'
+                : 'bg-surface border-border hover:border-primary/40 gema-card-shadow'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold text-muted uppercase tracking-wide truncate">
+                Em Rota
+              </span>
+              <Truck className="w-4 h-4 text-primary shrink-0" />
+            </div>
+            <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-ink mt-1">
+              {counts.em_rota}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectKpi('entregue')}
+            className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              queueFilter === 'entregue' && !showAllActive
+                ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600 shadow-xs'
+                : 'bg-surface border-border hover:border-emerald-400/50 gema-card-shadow'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold text-muted uppercase tracking-wide truncate">
+                {calendarDateFilter ? 'Finalizados' : 'Finalizados (Hoje)'}
+              </span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            </div>
+            <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-ink mt-1">
+              {counts.entregue}
+            </p>
+          </button>
+
+          {!isDriver && (
+            <button
+              type="button"
+              onClick={() => handleSelectKpi('cancelado')}
+              className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                queueFilter === 'cancelado' && !showAllActive
+                  ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-400 dark:border-rose-600 shadow-xs'
+                  : 'bg-surface border-border hover:border-rose-300/60 gema-card-shadow'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-bold text-muted uppercase tracking-wide truncate">
+                  {calendarDateFilter ? 'Cancelados' : 'Cancelados (Hoje)'}
+                </span>
+                <Ban className="w-4 h-4 text-rose-600 shrink-0" />
+              </div>
+              <p className="font-mono-num text-xl sm:text-2xl font-extrabold text-ink mt-1">
+                {counts.cancelado}
+              </p>
+            </button>
+          )}
+        </div>
       </div>
 
       <SupabaseErrorAlert
@@ -372,7 +884,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
       {/* Automatic "Em Rota" WhatsApp Action Banner */}
       {inRouteBanner && (
-        <div className="p-4 rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 gema-card-shadow">
+        <div className="p-3.5 rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 gema-card-shadow">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
               <Truck className="w-5 h-5" />
@@ -416,335 +928,309 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         </div>
       )}
 
-      {/* Operational Date Filter */}
-      <GemaCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-            <Calendar className="w-4 h-4" />
-          </div>
-          <span className="text-xs font-semibold text-muted">
-            {showAllDates ? 'Exibindo todas as datas' : 'Data da Rota:'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => {
-              setShowAllDates(false);
-              setSelectedDate((d) => shiftISO(d, -1));
-            }}
-            className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:bg-primary-soft hover:text-primary transition-colors cursor-pointer"
-            aria-label="Dia anterior"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(e) => {
-              if (e.target.value) {
-                setShowAllDates(false);
-                setSelectedDate(e.target.value);
-              }
-            }}
-            className={`min-h-[42px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary tabular-nums ${
-              showAllDates ? 'opacity-50' : ''
-            }`}
-          />
-
-          <button
-            type="button"
-            onClick={() => {
-              setShowAllDates(false);
-              setSelectedDate((d) => shiftISO(d, 1));
-            }}
-            className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:bg-primary-soft hover:text-primary transition-colors cursor-pointer"
-            aria-label="Próximo dia"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-
-          {(!isToday || showAllDates) && (
+      {/* Search + Prominent "Exibir Todos" + Collapsed Calendar Icon Popover */}
+      {driverMode ? (
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={() => {
-                setShowAllDates(false);
-                setSelectedDate(todayISO());
-              }}
-              className="min-h-[42px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Ir para Hoje
-            </button>
-          )}
-
-          <button
-            type="button"
-            aria-pressed={showAllDates}
-            onClick={() => setShowAllDates((prev) => !prev)}
-            className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-              showAllDates
-                ? 'gema-gradient text-white border-transparent shadow-sm'
-                : 'bg-surface-2 text-ink border-border hover:border-primary/40'
-            }`}
-          >
-            Exibir Todos
-          </button>
-        </div>
-      </GemaCard>
-
-      {/* Status Filter Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {(
-          [
-            { id: 'pendente', label: 'Pendentes' },
-            { id: 'em_rota', label: 'Em Rota' },
-            { id: 'entregue', label: 'Entregues' },
-            ...(isDriver ? [] : [{ id: 'cancelado' as const, label: 'Cancelados' }]),
-          ] as const
-        ).map((tab) => {
-          const active = statusTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusTab(tab.id)}
-              className={`min-h-[40px] px-4 py-1.5 rounded-2xl text-xs font-semibold border transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
-                active
-                  ? 'gema-gradient text-white border-transparent shadow-sm shadow-[#4B0BDB]/20'
-                  : 'bg-surface text-muted border-border hover:text-ink hover:border-primary/30'
+              onClick={() => setQueueFilter('todos_ativos')}
+              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
+                queueFilter === 'todos_ativos'
+                  ? 'gema-gradient text-white border-transparent shadow-sm'
+                  : 'bg-surface text-ink border-border'
               }`}
             >
-              <span>{tab.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink'
-                }`}
-              >
-                {counts[tab.id]}
-              </span>
+              Todos Ativos ({counts.pendente + counts.em_rota})
             </button>
-          );
-        })}
-      </div>
+            <button
+              type="button"
+              onClick={() => setQueueFilter('em_rota')}
+              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
+                queueFilter === 'em_rota'
+                  ? 'gema-gradient text-white border-transparent shadow-sm'
+                  : 'bg-surface text-ink border-border'
+              }`}
+            >
+              Em Rota ({counts.em_rota})
+            </button>
+            <button
+              type="button"
+              onClick={() => setQueueFilter('pendente')}
+              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
+                queueFilter === 'pendente'
+                  ? 'gema-gradient text-white border-transparent shadow-sm'
+                  : 'bg-surface text-ink border-border'
+              }`}
+            >
+              Pendentes ({counts.pendente})
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="relative flex items-center gap-2 w-full max-w-full min-w-0">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar cliente, bairro ou item..."
+              className="w-full min-w-0 min-h-[44px] pl-10 pr-3 py-2 bg-surface border border-border rounded-2xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary gema-card-shadow"
+            />
+          </div>
 
-      {/* Search */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={
-            showAllDates
-              ? 'Buscar por cliente, bairro ou endereço em todas as datas...'
-              : 'Buscar por cliente, bairro ou endereço nesta data...'
-          }
-          className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-surface border border-border rounded-2xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary gema-card-shadow"
-        />
-      </div>
+          <button
+            type="button"
+            aria-pressed={showAllActive}
+            onClick={handleToggleShowAll}
+            className={`min-h-[44px] px-3.5 rounded-2xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              showAllActive
+                ? 'gema-gradient text-white border-transparent shadow-sm shadow-[#4B0BDB]/25'
+                : 'bg-surface text-ink border-border hover:border-primary/40 gema-card-shadow'
+            }`}
+          >
+            <Layers className="w-4 h-4 shrink-0" />
+            <span>Exibir Todos</span>
+          </button>
 
-      {/* Compact High-Density 1-Line Orders List */}
+          {/* Compact Calendar Icon Popover */}
+          <div ref={calendarPopoverRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="Filtrar por data no calendário"
+              aria-expanded={calendarPopoverOpen}
+              onClick={() => setCalendarPopoverOpen((prev) => !prev)}
+              className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                calendarDateFilter
+                  ? 'bg-primary text-white border-primary shadow-sm'
+                  : 'bg-surface text-ink border-border hover:border-primary/40 gema-card-shadow'
+              }`}
+            >
+              <Calendar className="w-4 h-4 shrink-0" />
+              {calendarDateFilter && (
+                <span className="hidden sm:inline text-xs font-bold tabular-nums">
+                  {formatShortDate(calendarDateFilter).slice(0, 5)}
+                </span>
+              )}
+            </button>
+
+            {calendarPopoverOpen && (
+              <div className="absolute right-0 top-[52px] z-30 w-72 max-w-[calc(100vw-2rem)] p-3.5 rounded-2xl bg-surface border border-border shadow-xl space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink">Filtrar Data Específica</span>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarPopoverOpen(false)}
+                    className="p-1 rounded-lg text-muted hover:text-ink cursor-pointer"
+                    aria-label="Fechar calendário"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAllActive(false);
+                      setCalendarDateFilter((prev) => shiftISO(prev || today, -1));
+                    }}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:border-primary/40 cursor-pointer"
+                    aria-label="Dia anterior"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+
+                  <input
+                    type="date"
+                    value={calendarDateFilter || ''}
+                    onChange={(e) => {
+                      setShowAllActive(false);
+                      setCalendarDateFilter(e.target.value || null);
+                    }}
+                    className="flex-1 min-w-0 min-h-[40px] px-2.5 py-1.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAllActive(false);
+                      setCalendarDateFilter((prev) => shiftISO(prev || today, 1));
+                    }}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:border-primary/40 cursor-pointer"
+                    aria-label="Próximo dia"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAllActive(false);
+                      setCalendarDateFilter(today);
+                      setCalendarPopoverOpen(false);
+                    }}
+                    className="flex-1 min-h-[38px] px-2.5 rounded-xl bg-surface-2 border border-border text-xs font-semibold text-ink hover:border-primary/40 cursor-pointer"
+                  >
+                    Somente Hoje
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCalendarDateFilter(null);
+                      setCalendarPopoverOpen(false);
+                    }}
+                    className="flex-1 min-h-[38px] px-2.5 rounded-xl bg-primary-soft text-primary text-xs font-bold hover:brightness-95 cursor-pointer"
+                  >
+                    Fila Contínua
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {calendarDateFilter && !driverMode && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-primary-soft border border-primary/20 text-xs">
+          <span className="font-semibold text-primary">
+            Filtro de data ativo: {formatShortDate(calendarDateFilter)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCalendarDateFilter(null)}
+            className="font-bold text-primary hover:underline cursor-pointer"
+          >
+            Voltar para Fila Contínua
+          </button>
+        </div>
+      )}
+
+      {/* Primary Cards List (100% Mobile-Framed Vertical Cards) */}
       {loading ? (
-        <GemaCard padding="sm" className="space-y-2.5">
-          {[1, 2, 3, 4].map((i) => (
-            <SkeletonBlock key={i} className="h-12 w-full rounded-2xl" />
+        <div className="space-y-3">
+          {[1, 2, 3].map((i) => (
+            <GemaCard key={i} padding="md">
+              <SkeletonBlock className="h-28 w-full rounded-2xl" />
+            </GemaCard>
           ))}
-        </GemaCard>
-      ) : filteredOrders.length === 0 ? (
+        </div>
+      ) : primaryOrders.length === 0 ? (
         <EmptyState
           icon={<Truck className="w-6 h-6" />}
           title={
-            showAllDates
-              ? `Nenhum pedido em "${STATUS_LABEL[statusTab]}" encontrado`
-              : `Nenhum pedido em "${STATUS_LABEL[statusTab]}" para ${formatShortDate(selectedDate)}`
+            showAllActive
+              ? 'Nenhum pedido ativo na fila'
+              : `Nenhum pedido em "${
+                  queueFilter === 'todos_ativos' ? 'Fila Ativa' : STATUS_LABEL[queueFilter]
+                }"`
           }
           description={
-            showAllDates
-              ? 'Troque o filtro de status acima para consultar outros pedidos.'
-              : 'Altere a data acima, clique em "Exibir Todos" ou troque o filtro de status.'
+            isDriver
+              ? 'Você não possui entregas atribuídas neste filtro no momento.'
+              : showAllActive
+              ? 'Crie um novo pedido ou confira os pedidos finalizados hoje abaixo.'
+              : 'Use os cards no topo ou toque em "Exibir Todos" para ver pedidos agendados e em andamento.'
           }
         />
       ) : (
-        <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
-          <div className="w-full max-w-full overflow-x-auto">
-            <div className="min-w-[680px] divide-y divide-border">
-              {/* Compact Table Header */}
-              <div className="px-4 py-2.5 bg-surface-2/80 border-b border-border flex items-center gap-3 text-[11px] font-bold text-muted uppercase tracking-wider">
-                <span className="w-48 shrink-0">Cliente</span>
-                <span className="flex-1 min-w-[180px]">Endereço / Bairro</span>
-                <span className="w-[84px] shrink-0 text-center">Contato</span>
-                <span className="w-32 shrink-0">Status</span>
-                {(canEditOrders || canDeleteOrders) && (
-                  <span className="w-[84px] shrink-0 text-right">Ações</span>
-                )}
-              </div>
-
-              {filteredOrders.map((order) => {
-                const clientPhone = order.clientes?.telefone || null;
-                const clientAddr = order.clientes?.endereco || null;
-                const clientBairro = order.clientes?.bairro || null;
-                const addressText =
-                  [clientAddr, clientBairro].filter(Boolean).join(', ') ||
-                  'Sem endereço';
-
-                const waUrl = buildWhatsAppUrl(
-                  clientPhone,
-                  `Olá ${order.cliente_nome}, sobre seu pedido no valor de ${formatBRL(order.valor_total)}.`
-                );
-                const mapsUrl = buildMapsUrl(clientAddr, clientBairro);
-
-                return (
-                  <div
-                    key={order.id}
-                    className="px-4 py-2.5 flex items-center gap-3 hover:bg-surface-2/50 transition-colors"
-                  >
-                    {/* 1. Nome do Cliente */}
-                    <div className="w-48 shrink-0 min-w-0 space-y-0.5">
-                      <p className="text-sm font-semibold text-ink truncate">
-                        {order.cliente_nome}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {showAllDates && (
-                          <Badge tone="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
-                            <Calendar className="w-3 h-3" />
-                            {formatShortDate(order.data_entrega)}
-                          </Badge>
-                        )}
-                        <p className="text-[11px] font-mono-num text-muted truncate">
-                          {formatBRL(order.valor_total)}
-                          {isAdmin &&
-                            deliveryResultsMap[order.id] &&
-                            deliveryResultsMap[order.id].custo_real_entrega > 0 && (
-                              <span
-                                className={
-                                  deliveryResultsMap[order.id].resultado_entrega >= 0
-                                    ? 'text-success'
-                                    : 'text-danger'
-                                }
-                              >
-                                {' '}
-                                · Ent.:{' '}
-                                {formatBRL(deliveryResultsMap[order.id].resultado_entrega)}
-                              </span>
-                            )}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* 2. Endereço / Bairro */}
-                    <div className="flex-1 min-w-[180px]">
-                      <p
-                        className="text-xs text-ink/85 truncate"
-                        title={addressText}
-                      >
-                        {addressText}
-                      </p>
-                    </div>
-
-                    {/* 3 & 4. Botão WhatsApp (verde) + Botão Google Maps (azul) */}
-                    <div className="w-[84px] shrink-0 flex items-center justify-center gap-1.5">
-                      {waUrl ? (
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Abrir WhatsApp"
-                          aria-label={`WhatsApp de ${order.cliente_nome}`}
-                          className="h-9 w-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center hover:bg-emerald-700 transition-colors shrink-0 shadow-xs"
-                        >
-                          <MessageCircle className="w-4 h-4" />
-                        </a>
-                      ) : (
-                        <span
-                          title="Sem telefone"
-                          className="h-9 w-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-500 flex items-center justify-center opacity-50 shrink-0"
-                        >
-                          <MessageCircle className="w-4 h-4" />
-                        </span>
-                      )}
-
-                      {mapsUrl ? (
-                        <a
-                          href={mapsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Abrir no Google Maps"
-                          aria-label={`Google Maps de ${order.cliente_nome}`}
-                          className="h-9 w-9 rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 transition-colors shrink-0 shadow-xs"
-                        >
-                          <MapPin className="w-4 h-4" />
-                        </a>
-                      ) : (
-                        <span
-                          title="Sem endereço"
-                          className="h-9 w-9 rounded-xl bg-blue-100 dark:bg-blue-950/50 text-blue-500 flex items-center justify-center opacity-50 shrink-0"
-                        >
-                          <MapPin className="w-4 h-4" />
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 5. Seletor rápido de Status */}
-                    <div className="w-32 shrink-0">
-                      {canChangeStatus ? (
-                        <select
-                          aria-label={`Status de ${order.cliente_nome}`}
-                          disabled={updatingId === order.id}
-                          value={order.status}
-                          onChange={(e) =>
-                            handleStatusChange(order, e.target.value as OrderStatus)
-                          }
-                          className="w-full h-9 px-2 rounded-xl border border-border bg-surface-2 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50"
-                        >
-                          <option value="pendente">Pendente</option>
-                          <option value="em_rota">Em Rota</option>
-                          <option value="entregue">Entregue</option>
-                          {!isDriver && <option value="cancelado">Cancelado</option>}
-                        </select>
-                      ) : (
-                        <span className="inline-block text-xs font-semibold text-muted px-2">
-                          {STATUS_LABEL[order.status]}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 6 & 7. Botão Editar (lápis) + Botão Excluir */}
-                    {(canEditOrders || canDeleteOrders) && (
-                      <div className="w-[84px] shrink-0 flex items-center justify-end gap-1.5">
-                        {canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
-                          <button
-                            type="button"
-                            onClick={() => onEditOrder(order)}
-                            title="Editar pedido"
-                            aria-label={`Editar pedido de ${order.cliente_nome}`}
-                            className="h-9 w-9 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 flex items-center justify-center cursor-pointer transition-colors"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-
-                        {canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
-                          <button
-                            type="button"
-                            onClick={() => setDeletingOrder(order)}
-                            title="Excluir pedido"
-                            aria-label={`Excluir pedido de ${order.cliente_nome}`}
-                            className="h-9 w-9 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 flex items-center justify-center cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </GemaCard>
+        <div className="space-y-3">
+          {primaryOrders.map((order) => (
+            <OrderQueueCard
+              key={order.id}
+              order={order}
+              driverMode={driverMode}
+              isAdmin={isAdmin}
+              isDriver={isDriver}
+              isSeller={isSeller}
+              canChangeStatus={canChangeStatus}
+              canAdjust={!isDriver && (isAdmin || canEditOrders || canDeleteOrders)}
+              canReorder={
+                canReorderNow &&
+                (order.status === 'pendente' || order.status === 'em_rota')
+              }
+              isDragging={draggingId === order.id}
+              updating={updatingId === order.id}
+              driverName={
+                order.entregador_id ? driverNameMap.get(order.entregador_id) || 'Entregador' : null
+              }
+              deliveryResult={deliveryResultsMap[order.id]}
+              registerCardRef={registerCardRef}
+              onStartDrag={handleStartDrag}
+              onAdvanceStatus={handleStatusChange}
+              onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+            />
+          ))}
+        </div>
       )}
+
+      {/* Bottom Section: Finalizados Hoje (Shown softly when "Exibir Todos" is ON) */}
+      {showAllActive && !driverMode && completedTodayOrders.length > 0 && (
+        <div className="pt-4 border-t border-border space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <h2 className="font-display text-sm sm:text-base font-bold text-ink">
+                Finalizados hoje
+              </h2>
+            </div>
+            <Badge tone="success">{completedTodayOrders.length}</Badge>
+          </div>
+
+          <div className="space-y-2.5">
+            {completedTodayOrders.map((order) => (
+              <OrderQueueCard
+                key={order.id}
+                order={order}
+                driverMode={false}
+                isAdmin={isAdmin}
+                isDriver={isDriver}
+                isSeller={isSeller}
+                canChangeStatus={canChangeStatus}
+                canAdjust={!isDriver && (isAdmin || canEditOrders || canDeleteOrders)}
+                canReorder={false}
+                isDragging={false}
+                updating={updatingId === order.id}
+                softCompleted
+                driverName={
+                  order.entregador_id
+                    ? driverNameMap.get(order.entregador_id) || 'Entregador'
+                    : null
+                }
+                deliveryResult={deliveryResultsMap[order.id]}
+                registerCardRef={registerCardRef}
+                onStartDrag={handleStartDrag}
+                onAdvanceStatus={handleStatusChange}
+                onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <OrderAdjustSheet
+        order={adjustingOrder}
+        drivers={drivers}
+        isAdmin={isAdmin}
+        canEdit={
+          canEditOrders &&
+          (!isSeller || adjustingOrder?.vendedor_id === currentUser?.id)
+        }
+        canDelete={
+          canDeleteOrders &&
+          (!isSeller || adjustingOrder?.vendedor_id === currentUser?.id)
+        }
+        canChangeStatus={canChangeStatus}
+        saving={adjustSaving || updatingId === adjustingOrder?.id}
+        onClose={() => setAdjustingOrder(null)}
+        onAssignDriver={handleAssignDriver}
+        onEditOrder={onEditOrder}
+        onChangeStatus={handleStatusChange}
+        onRequestDelete={(ord) => setDeletingOrder(ord)}
+      />
 
       <DeleteOrderConfirmModal
         order={deletingOrder}

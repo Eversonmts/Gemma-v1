@@ -116,6 +116,8 @@ export interface Pedido {
   vendedor_id?: string | null;
   vendedor_nome?: string | null;
   entregador_id?: string | null;
+  ordem_entrega?: number | null;
+  entregue_em?: string | null;
   status: OrderStatus;
   forma_pagamento: PaymentMethod;
   status_pagamento?: PaymentStatus | null;
@@ -124,7 +126,7 @@ export interface Pedido {
   valor_total: number;
   custo_total_produtos?: number;
   lucro_estimado: number;
-  data_entrega: string;
+  data_entrega: string | null;
   observacoes: string | null;
   pedido_itens?: PedidoItem[];
   clientes?: Pick<
@@ -189,7 +191,7 @@ export interface FinanceiroSaldoFiado {
 export interface FinanceiroResultadoEntrega {
   pedido_id: string;
   created_at: string;
-  data_entrega: string;
+  data_entrega: string | null;
   cliente_id: string | null;
   cliente_nome: string;
   status: OrderStatus;
@@ -221,7 +223,7 @@ export interface CreatedOrderSummary {
   enderecoCompleto: string;
   valorTotal: number;
   formaPagamentoLabel: string;
-  dataEntrega: string;
+  dataEntrega: string | null;
 }
 
 export type AuditEntity = 'pedido' | 'cliente';

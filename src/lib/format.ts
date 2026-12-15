@@ -19,13 +19,32 @@ export function formatMoneyNumber(value: number | null | undefined): string {
 
 export function formatShortDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '—';
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (match) {
+  const clean = dateStr.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+  if (match && dateStr.length === 10) {
     return `${match[3]}/${match[2]}/${match[1]}`;
   }
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return dateStr;
   return d.toLocaleDateString('pt-BR');
+}
+
+export function formatScheduleLabel(dateStr: string | null | undefined): string {
+  if (!dateStr) return 'Fila imediata (hoje)';
+  return formatShortDate(dateStr);
+}
+
+export function isFutureScheduledDate(dateStr: string | null | undefined): boolean {
+  if (!dateStr) return false;
+  return dateStr.slice(0, 10) > todayISO();
+}
+
+export function formatScheduledShortBadge(dateStr: string | null | undefined): string | null {
+  if (!dateStr) return null;
+  const clean = dateStr.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+  if (!match) return `Agendado: ${formatShortDate(dateStr)}`;
+  return `Agendado: ${match[3]}/${match[2]}`;
 }
 
 export function todayISO(): string {
@@ -104,14 +123,17 @@ export function buildOrderConfirmedWhatsAppUrl(params: {
   enderecoCompleto: string;
   valorTotal: number;
   formaPagamentoLabel: string;
-  dataEntrega: string;
+  dataEntrega: string | null | undefined;
 }): string | null {
+  const scheduleText = params.dataEntrega
+    ? formatShortDate(params.dataEntrega)
+    : 'Fila imediata (hoje)';
   const text = [
     `Olá ${params.clienteNome}! Seu pedido foi confirmado ✅`,
     `*Itens:* ${params.itensLista}`,
     `*Endereço:* ${params.enderecoCompleto || 'A combinar'}`,
     `*Total:* R$ ${formatMoneyNumber(params.valorTotal)} (${params.formaPagamentoLabel})`,
-    `*Previsão de entrega:* ${formatShortDate(params.dataEntrega)}`,
+    `*Previsão de entrega:* ${scheduleText}`,
   ].join('\n');
   return buildWhatsAppUrl(params.telefone, text);
 }

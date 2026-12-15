@@ -146,21 +146,24 @@ function clearAuthParamsFromAddressBar() {
 }
 
 function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
+  if (user.perfil === 'entregador') {
+    return ['pedidos'];
+  }
+
   if (user.perfil === 'vendedor') {
     return ['painel', 'pedidos', 'historico', 'produtos', 'clientes'];
   }
 
   const tabs: AppTab[] = [];
   if (user.ver_dashboard) tabs.push('painel');
-  if (user.ver_financeiro && user.perfil !== 'entregador') {
+  if (user.ver_financeiro) {
     tabs.push('financeiro');
   }
   if (
     user.criar_pedidos ||
     user.editar_pedidos ||
     user.excluir_pedidos ||
-    user.mudar_status_entrega ||
-    user.perfil === 'entregador'
+    user.mudar_status_entrega
   ) {
     tabs.push('pedidos');
   }
@@ -223,7 +226,7 @@ export default function App() {
   const [editingOrder, setEditingOrder] = useState<Pedido | null>(null);
   const [createdOrderSummary, setCreatedOrderSummary] =
     useState<CreatedOrderSummary | null>(null);
-  const [orderFocus, setOrderFocus] = useState<{ date: string; key: number } | null>(null);
+  const [orderFocus, setOrderFocus] = useState<{ date: string | null; key: number } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const mountedRef = useRef(true);
@@ -599,7 +602,8 @@ export default function App() {
 
   const isAdmin = currentUser.perfil === 'admin';
   const isSeller = currentUser.perfil === 'vendedor';
-  const canCreateOrders = Boolean(currentUser.criar_pedidos) || isSeller;
+  const isDriver = currentUser.perfil === 'entregador';
+  const canCreateOrders = !isDriver && (Boolean(currentUser.criar_pedidos) || isSeller);
   const canSeeDashboard = allowedTabs.includes('painel');
   const canSeeFinance = allowedTabs.includes('financeiro');
   const canSeeOrders = allowedTabs.includes('pedidos');
@@ -615,7 +619,7 @@ export default function App() {
   };
 
   const openEditOrder = (order: Pedido) => {
-    if (!currentUser.editar_pedidos && !isSeller) return;
+    if (isDriver || (!currentUser.editar_pedidos && !isSeller)) return;
     if (isSeller && order.vendedor_id !== currentUser.id) return;
     setPreselectedClient(null);
     setEditingOrder(order);
@@ -626,9 +630,10 @@ export default function App() {
     triggerRefresh();
     if (summary) {
       setCreatedOrderSummary(summary);
-      if (summary.dataEntrega) {
-        setOrderFocus({ date: summary.dataEntrega.slice(0, 10), key: Date.now() });
-      }
+      setOrderFocus({
+        date: summary.dataEntrega ? summary.dataEntrega.slice(0, 10) : null,
+        key: Date.now(),
+      });
     }
     if (!editingOrder && canSeeOrders) {
       setActiveTab('pedidos');
@@ -965,7 +970,11 @@ export default function App() {
         </header>
 
         {/* Main Content */}
-        <main className="flex-1 w-full max-w-7xl min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-10">
+        <main
+          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6 ${
+            mobileNavItems.length > 1 || canCreateOrders ? 'pb-24 md:pb-10' : 'pb-8 md:pb-10'
+          }`}
+        >
           {canSeeDashboard && (
             <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
               <DashboardView

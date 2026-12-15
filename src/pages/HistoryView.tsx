@@ -16,7 +16,7 @@ import { supabase } from '../lib/supabase';
 import {
   buildOrderInRouteWhatsAppUrl,
   formatBRL,
-  formatShortDate,
+  formatScheduleLabel,
   getPeriodRange,
   todayISO,
 } from '../lib/format';
@@ -640,7 +640,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span className="tabular-nums font-semibold text-ink">
-                        Entrega: {formatShortDate(order.data_entrega)}
+                        Entrega: {formatScheduleLabel(order.data_entrega)}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className={isRevenda ? 'text-primary font-semibold' : ''}>

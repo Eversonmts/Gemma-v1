@@ -3,7 +3,7 @@ import { CheckCircle2, MessageCircle } from 'lucide-react';
 import {
   buildOrderConfirmedWhatsAppUrl,
   formatBRL,
-  formatShortDate,
+  formatScheduleLabel,
 } from '../lib/format';
 import { CreatedOrderSummary } from '../types/gema';
 import { ModalShell } from './ui/Modal';
@@ -67,7 +67,7 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
           )}
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
             <span className="text-muted">
-              Previsão: {formatShortDate(summary.dataEntrega)} ({summary.formaPagamentoLabel})
+              Previsão: {formatScheduleLabel(summary.dataEntrega)} ({summary.formaPagamentoLabel})
             </span>
             <strong className="font-mono-num text-base text-primary font-extrabold">
               {formatBRL(summary.valorTotal)}

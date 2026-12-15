@@ -408,18 +408,18 @@ export async function fetchFinanceiroExtrato(options?: {
 
     const pedidoMap = new Map<
       string,
-      { cliente_nome: string; data_entrega: string }
+      { cliente_nome: string; data_entrega: string | null }
     >();
     if (!pedidosRes.error && pedidosRes.data) {
       for (const p of pedidosRes.data as Array<{
         id: string;
         cliente_nome: string;
-        data_entrega: string;
+        data_entrega: string | null;
       }>) {
         if (p.id) {
           pedidoMap.set(p.id, {
             cliente_nome: p.cliente_nome,
-            data_entrega: p.data_entrega,
+            data_entrega: p.data_entrega ?? null,
           });
         }
       }
@@ -1203,6 +1203,7 @@ export async function concluirPedidoNoFinanceiro(
         status: 'entregue',
         forma_pagamento: effectiveMethod,
         status_pagamento: effectivePayStatus,
+        entregue_em: new Date().toISOString(),
       })
       .eq('id', order.id);
 
@@ -1213,7 +1214,7 @@ export async function concluirPedidoNoFinanceiro(
     if (order.cliente_id) {
       await supabase
         .from('clientes')
-        .update({ data_ultima_entrega: order.data_entrega || movDate })
+        .update({ data_ultima_entrega: movDate })
         .eq('id', order.cliente_id);
     }
 

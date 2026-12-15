@@ -1,6 +1,6 @@
 import React from 'react';
 import { Trash2 } from 'lucide-react';
-import { formatBRL, formatShortDate } from '../lib/format';
+import { formatBRL, formatScheduleLabel } from '../lib/format';
 import { Pedido } from '../types/gema';
 import { ModalShell } from './ui/Modal';
 import { Button } from './ui/Button';
@@ -62,7 +62,7 @@ export const DeleteOrderConfirmModal: React.FC<DeleteOrderConfirmModalProps> = (
         <div className="p-4 rounded-2xl bg-surface-2 border border-border text-xs space-y-1">
           <p className="font-bold text-ink text-sm">{order.cliente_nome}</p>
           <p className="text-muted tabular-nums">
-            {formatShortDate(order.data_entrega)} ·{' '}
+            {formatScheduleLabel(order.data_entrega)} ·{' '}
             <strong className="font-mono-num text-ink">
               {formatBRL(order.valor_total)}
             </strong>

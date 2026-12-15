@@ -16,7 +16,13 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { formatBRL, formatShortDate, getPeriodRange, todayISO } from '../lib/format';
+import {
+  formatBRL,
+  formatScheduleLabel,
+  formatShortDate,
+  getPeriodRange,
+  todayISO,
+} from '../lib/format';
 import {
   checkFinanceiroPodeOperar,
   classificarLancamentoExtrato,
@@ -1351,7 +1357,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         </Badge>
                       </div>
                       <p className="text-xs text-muted tabular-nums">
-                        {formatShortDate(row.data_entrega)} · Produtos:{' '}
+                        {formatScheduleLabel(row.data_entrega)} · Produtos:{' '}
                         {formatBRL(row.valor_produtos)} · Total pedido:{' '}
                         {formatBRL(row.valor_produtos + row.taxa_entrega_cobrada)}
                       </p>
@@ -1603,7 +1609,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 {linkableOrders.map((p) => (
                   <option key={p.id} value={p.id}>
                     #{p.id.slice(0, 8)} · {p.cliente_nome} (
-                    {formatShortDate(p.data_entrega)})
+                    {formatScheduleLabel(p.data_entrega)})
                   </option>
                 ))}
               </select>

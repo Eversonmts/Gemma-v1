@@ -136,7 +136,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
       maxWidth="lg"
       headerTone="gradient"
       icon={<CheckCircle2 className="w-5 h-5" />}
-      title="Concluir Entrega e Integrar Financeiro"
+      title={canManageOrderFinance ? 'Concluir Entrega e Integrar Financeiro' : 'Confirmar Entrega'}
       subtitle={`${order.cliente_nome} · ${isReseller ? 'Cliente Revenda' : 'Cliente Final'}`}
     >
       <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-5 overflow-x-hidden min-w-0">
@@ -241,8 +241,8 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
           </div>
         )}
 
-        {/* Prévia Contábil Transparente */}
-        {modoPagamento === 'total' && (
+        {/* Prévia Contábil Transparente (somente gestão financeira) */}
+        {canManageOrderFinance && modoPagamento === 'total' && (
           <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-start gap-2.5">
             <Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
             <div className="text-xs text-emerald-950 dark:text-emerald-200 space-y-0.5">
@@ -278,7 +278,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
               <Truck className="w-4 h-4 text-primary shrink-0" />
               <div>
                 <p className="text-xs font-bold text-ink">
-                  Custo Real da Entrega (Opcional)
+                  Valor pago ao motoboy / entrega (Opcional)
                 </p>
                 <p className="text-[11px] text-muted">
                   Lança saída na conta Entregas junto com a conclusão do pedido.
@@ -338,7 +338,11 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
             loading={submitting}
             className="flex-[2]"
           >
-            {submitting ? 'Confirmando entrega...' : 'Confirmar Entrega e Financeiro'}
+            {submitting
+              ? 'Confirmando entrega...'
+              : canManageOrderFinance
+              ? 'Confirmar Entrega'
+              : 'Confirmar Entrega'}
           </Button>
         </div>
       </form>

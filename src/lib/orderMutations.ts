@@ -30,7 +30,9 @@ export interface CreateOrderInput {
   custoIdempotencyKey?: string;
   formaPagamento: PaymentMethod;
   statusPagamento: PaymentStatus;
-  dataEntrega: string;
+  dataEntrega?: string | null;
+  entregadorId?: string | null;
+  entregadorNome?: string | null;
   observacoes?: string;
   currentUser?: UsuarioEquipe | null;
 }
@@ -61,6 +63,8 @@ export async function createOrderWithInventoryAndFiado(
     formaPagamento,
     statusPagamento,
     dataEntrega,
+    entregadorId,
+    entregadorNome,
     observacoes,
     currentUser,
   } = input;
@@ -180,7 +184,8 @@ export async function createOrderWithInventoryAndFiado(
     );
     const delivery = Math.max(0, Number(taxaEntrega) || 0);
     const valorTotal = Number((valorProdutos + delivery).toFixed(2));
-    const effectiveDate = dataEntrega || todayISO();
+    const scheduledDate = dataEntrega && dataEntrega.trim() ? dataEntrega.trim().slice(0, 10) : null;
+    const ledgerDate = scheduledDate || todayISO();
 
     // 2. Insert pedido and get ID
     const { data: orderData, error: orderErr } = await supabase
@@ -191,7 +196,7 @@ export async function createOrderWithInventoryAndFiado(
           cliente_nome: clienteNome,
           vendedor_id: currentUser?.id || null,
           vendedor_nome: currentUser?.nome || null,
-          entregador_id: null,
+          entregador_id: entregadorId || null,
           status: 'pendente',
           forma_pagamento: formaPagamento,
           status_pagamento: effectivePayStatus,
@@ -200,7 +205,7 @@ export async function createOrderWithInventoryAndFiado(
           valor_total: valorTotal,
           custo_total_produtos: custoTotalProdutos,
           lucro_estimado: lucroEstimado,
-          data_entrega: effectiveDate,
+          data_entrega: scheduledDate,
           observacoes: observacoes?.trim() || null,
         },
       ])
@@ -256,7 +261,7 @@ export async function createOrderWithInventoryAndFiado(
           pedido_id: orderData.id,
           tipo_lancamento: 'entrega_fiado',
           valor: valorTotal,
-          data_pagamento: effectiveDate,
+          data_pagamento: ledgerDate,
           observacoes: `Pedido #${orderData.id.slice(0, 8)} em fiado`,
         },
       ]);
@@ -294,7 +299,7 @@ export async function createOrderWithInventoryAndFiado(
           categoria: custoEntregaCategoria || 'Uber / Frete',
           descricao: `Custo entrega Pedido #${orderData.id.slice(0, 8)} - ${clienteNome}`,
           valor: numericDeliveryCost,
-          data: effectiveDate,
+          data: ledgerDate,
           pedidoId: orderData.id,
         },
         currentUser
@@ -314,16 +319,20 @@ export async function createOrderWithInventoryAndFiado(
       )
       .join(', ');
 
+    const auditChanges = [
+      'Novo pedido criado (Status: Pendente)',
+      `Itens: ${itensDetalhesAudit}`,
+      `Valor Total: ${formatBRL(valorTotal)}`,
+      ...(scheduledDate ? [`Agendado para: ${scheduledDate}`] : []),
+      ...(entregadorNome ? [`Entregador: ${entregadorNome}`] : []),
+    ];
+
     const auditRes = await recordAuditLog({
       currentUser,
       entidade: 'pedido',
       registroId: orderData.id,
       registroReferencia: clienteNome,
-      changes: [
-        'Novo pedido criado (Status: Pendente)',
-        `Itens: ${itensDetalhesAudit}`,
-        `Valor Total: ${formatBRL(valorTotal)}`,
-      ],
+      changes: auditChanges,
     });
 
     if (!auditRes.ok && auditRes.error && !financeWarning) {
@@ -353,7 +362,7 @@ export async function createOrderWithInventoryAndFiado(
           effectivePayStatus === 'fiado'
             ? 'Fiado (Revenda)'
             : PAYMENT_METHOD_DISPLAY[formaPagamento] || formaPagamento,
-        dataEntrega: effectiveDate,
+        dataEntrega: scheduledDate,
       },
     };
   } catch (err: any) {
