@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Truck, Wallet } from 'lucide-react';
+import { Bike, Car, CheckCircle2, Truck, Wallet } from 'lucide-react';
 import { formatBRL } from '../lib/format';
 import {
+  DeliveryOwnerType,
   OrderCompletionMode,
   PaymentMethod,
   Pedido,
@@ -14,6 +15,7 @@ import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 export interface OrderCompletionSubmission {
   modoPagamento: OrderCompletionMode;
   formaPagamento: PaymentMethod;
+  tipoEntregador: DeliveryOwnerType;
   custoEntrega: number;
   custoCategoria: string;
 }
@@ -45,8 +47,9 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
 }) => {
   const [modoPagamento, setModoPagamento] = useState<OrderCompletionMode>('total');
   const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('pix');
+  const [tipoEntregador, setTipoEntregador] = useState<DeliveryOwnerType>('proprio');
   const [custoEntregaInput, setCustoEntregaInput] = useState('0');
-  const [custoCategoria, setCustoCategoria] = useState('Uber / Frete');
+  const [custoCategoria, setCustoCategoria] = useState('MotoUber');
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
 
   const canManageOrderFinance =
@@ -74,8 +77,14 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
       );
     }
 
-    setCustoEntregaInput('0');
-    setCustoCategoria('Uber / Frete');
+    const savedCost = Number(order.custo_entrega) || 0;
+    const initialMode: DeliveryOwnerType =
+      order.tipo_entregador === 'motouber' || savedCost > 0 ? 'motouber' : 'proprio';
+    setTipoEntregador(initialMode);
+    setCustoEntregaInput(
+      initialMode === 'motouber' && savedCost > 0 ? savedCost.toFixed(2) : '0'
+    );
+    setCustoCategoria(initialMode === 'motouber' ? 'MotoUber' : 'Uber / Frete');
     setLocalValidationError(null);
   }, [order]);
 
@@ -91,6 +100,11 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
 
   if (!order) return null;
 
+  const effectiveCusto =
+    canManageOrderFinance && tipoEntregador === 'motouber' ? custoParsed : 0;
+  const saldoEntregaSimulado = Number((taxaEntrega - effectiveCusto).toFixed(2));
+  const saldoEntregaPositivo = saldoEntregaSimulado >= 0;
+
   const handleSelectMode = (nextMode: OrderCompletionMode) => {
     setLocalValidationError(null);
     setModoPagamento(nextMode);
@@ -98,6 +112,18 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
       setFormaPagamento('fiado');
     } else if (formaPagamento === 'fiado') {
       setFormaPagamento('pix');
+    }
+  };
+
+  const handleSelectDeliveryMode = (mode: DeliveryOwnerType) => {
+    setTipoEntregador(mode);
+    if (mode === 'proprio') {
+      setCustoEntregaInput('0');
+    } else {
+      setCustoCategoria('MotoUber');
+      if (custoParsed === 0 && (Number(order.custo_entrega) || 0) > 0) {
+        setCustoEntregaInput(Number(order.custo_entrega).toFixed(2));
+      }
     }
   };
 
@@ -122,8 +148,9 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
     onConfirm({
       modoPagamento,
       formaPagamento: effectiveMethod,
-      custoEntrega: canManageOrderFinance ? custoParsed : 0,
-      custoCategoria: custoCategoria || 'Uber / Frete',
+      tipoEntregador: canManageOrderFinance ? tipoEntregador : 'proprio',
+      custoEntrega: effectiveCusto,
+      custoCategoria: custoCategoria || 'MotoUber',
     });
   };
 
@@ -271,52 +298,135 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
           </div>
         )}
 
-        {/* Custo real da entrega (somente gestão financeira autorizada) */}
+        {/* Modo de Entrega: Eu mesmo (Próprio) vs MotoUber (Aplicativo) */}
         {canManageOrderFinance && (
           <div className="p-4 rounded-2xl bg-surface-2 border border-border space-y-3">
-            <div className="flex items-center gap-2">
-              <Truck className="w-4 h-4 text-primary shrink-0" />
-              <div>
-                <p className="text-xs font-bold text-ink">
-                  Valor pago ao motoboy / entrega (Opcional)
-                </p>
-                <p className="text-[11px] text-muted">
-                  Lança saída na conta Entregas junto com a conclusão do pedido.
-                </p>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Truck className="w-4 h-4 text-primary shrink-0" />
+                <div>
+                  <p className="text-xs font-bold text-ink">
+                    Quem realizou a entrega?
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    Define o custo na Conta Entregas automaticamente.
+                  </p>
+                </div>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="space-y-1 min-w-0">
-                <label className="block text-[11px] font-semibold text-muted">
-                  Valor do custo (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={custoEntregaInput}
-                  onChange={(e) => setCustoEntregaInput(e.target.value)}
-                  className="w-full min-w-0 min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                />
+              <button
+                type="button"
+                onClick={() => handleSelectDeliveryMode('proprio')}
+                className={`min-h-[54px] px-3.5 py-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                  tipoEntregador === 'proprio'
+                    ? 'border-primary bg-primary-soft text-ink shadow-xs'
+                    : 'border-border bg-surface text-muted hover:text-ink'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                  <Car className="w-4 h-4 text-primary shrink-0" />
+                  <span>🚗 Eu mesmo (Próprio)</span>
+                </span>
+                <span className="block text-[11px] text-muted mt-0.5">
+                  Custo R$ 0,00 · Sem saída no caixa
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelectDeliveryMode('motouber')}
+                className={`min-h-[54px] px-3.5 py-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                  tipoEntregador === 'motouber'
+                    ? 'border-primary bg-primary-soft text-ink shadow-xs'
+                    : 'border-border bg-surface text-muted hover:text-ink'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                  <Bike className="w-4 h-4 text-primary shrink-0" />
+                  <span>🏍️ MotoUber (Aplicativo)</span>
+                </span>
+                <span className="block text-[11px] text-muted mt-0.5">
+                  Informar valor da corrida
+                </span>
+              </button>
+            </div>
+
+            {tipoEntregador === 'motouber' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-700/60 space-y-1 min-w-0">
+                  <label
+                    htmlFor="completion-motouber-cost"
+                    className="block text-xs font-bold text-amber-950 dark:text-amber-200"
+                  >
+                    Valor da Corrida MotoUber (R$)
+                  </label>
+                  <input
+                    id="completion-motouber-cost"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    value={custoEntregaInput}
+                    onChange={(e) => setCustoEntregaInput(e.target.value)}
+                    className="w-full min-w-0 min-h-[42px] px-3 py-2 bg-surface border border-amber-400/70 dark:border-amber-600 rounded-xl text-sm font-mono-num font-bold text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="p-3 rounded-xl bg-surface border border-border space-y-1 min-w-0">
+                  <label
+                    htmlFor="completion-motouber-category"
+                    className="block text-[11px] font-semibold text-muted"
+                  >
+                    Categoria na Conta Entregas
+                  </label>
+                  <select
+                    id="completion-motouber-category"
+                    value={custoCategoria}
+                    onChange={(e) => setCustoCategoria(e.target.value)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-3 py-2 bg-surface-2 border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
+                  >
+                    <option value="MotoUber">MotoUber</option>
+                    <option value="Uber / Frete">Uber / Frete</option>
+                    <option value="Motoboy">Motoboy</option>
+                    <option value="Combustível">Combustível</option>
+                    <option value="Outros">Outros</option>
+                  </select>
+                </div>
               </div>
-              <div className="space-y-1 min-w-0">
-                <label className="block text-[11px] font-semibold text-muted">
-                  Categoria
-                </label>
-                <select
-                  value={custoCategoria}
-                  onChange={(e) => setCustoCategoria(e.target.value)}
-                  className="w-full min-w-0 max-w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
-                >
-                  <option value="Uber / Frete">Uber / Frete</option>
-                  <option value="Motoboy">Motoboy</option>
-                  <option value="Combustível">Combustível</option>
-                  <option value="Manutenção">Manutenção</option>
-                  <option value="Outros">Outros</option>
-                </select>
+            )}
+
+            {/* Instant Delivery Result Simulator */}
+            <div className="p-3 rounded-xl bg-surface border border-border space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                Simulador Instantâneo de Resultado da Entrega
+              </p>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="min-w-0">
+                  <span className="block text-[10px] text-muted">Taxa cobrada</span>
+                  <strong className="font-mono-num text-xs font-bold text-ink block truncate">
+                    {formatBRL(taxaEntrega)}
+                  </strong>
+                </div>
+                <div className="min-w-0">
+                  <span className="block text-[10px] text-muted">Custo MotoUber</span>
+                  <strong className="font-mono-num text-xs font-bold text-rose-600 dark:text-rose-400 block truncate">
+                    {formatBRL(effectiveCusto)}
+                  </strong>
+                </div>
+                <div className="min-w-0">
+                  <span className="block text-[10px] text-muted">Saldo da Entrega</span>
+                  <strong
+                    className={`font-mono-num text-xs font-extrabold block truncate ${
+                      saldoEntregaPositivo
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {formatBRL(saldoEntregaSimulado)}
+                  </strong>
+                </div>
               </div>
             </div>
           </div>

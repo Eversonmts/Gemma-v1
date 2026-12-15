@@ -7,6 +7,7 @@ import {
   fetchPedidoFinanceiroInfo,
 } from './financeApi';
 import {
+  DeliveryOwnerType,
   OrderCompletionMode,
   OrderStatus,
   PaymentMethod,
@@ -20,6 +21,7 @@ import { extractSupabaseError, SupabaseErrorState } from '../components/Supabase
 export interface OrderCompletionTransitionOptions {
   modoPagamento?: OrderCompletionMode;
   formaPagamento?: PaymentMethod;
+  tipoEntregador?: DeliveryOwnerType;
   custoEntrega?: number;
   custoCategoria?: string;
 }
@@ -111,8 +113,9 @@ export async function transitionOrderStatus(
           pedidoId: order.id,
           modoPagamento: completionOptions?.modoPagamento ?? defaultMode,
           formaPagamento: completionOptions?.formaPagamento ?? order.forma_pagamento,
-          custoEntrega: completionOptions?.custoEntrega ?? 0,
-          custoCategoria: completionOptions?.custoCategoria ?? 'Uber / Frete',
+          tipoEntregador: completionOptions?.tipoEntregador,
+          custoEntrega: completionOptions?.custoEntrega ?? Number(order.custo_entrega) ?? 0,
+          custoCategoria: completionOptions?.custoCategoria ?? 'MotoUber',
         },
         currentUser
       );

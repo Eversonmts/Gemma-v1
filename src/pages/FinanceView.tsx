@@ -984,52 +984,61 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   Conta Entregas
                 </h2>
                 <p className="text-xs text-muted truncate">
-                  Caixa Frete / Motoboy · Conta Isolada
+                  Taxas Recebidas − Custos MotoUber · Conta Isolada
                 </p>
               </div>
             </div>
             {entregasDeficit ? (
               <Badge tone="danger">DÉFICIT</Badge>
             ) : (
-              <Badge tone="success">Saudável</Badge>
+              <Badge tone="success">Saldo Positivo</Badge>
             )}
           </div>
 
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                Saldo Atual
-              </span>
-              <p
-                className={`font-mono-num text-3xl font-extrabold tracking-tight mt-0.5 ${
-                  entregasDeficit ? 'text-danger' : 'text-ink'
-                }`}
-              >
-                {loading ? '—' : formatBRL(saldos.saldo_entregas)}
-              </p>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  Saldo Líquido Atual
+                </span>
+                <p
+                  className={`font-mono-num text-3xl font-extrabold tracking-tight mt-0.5 ${
+                    entregasDeficit
+                      ? 'text-danger'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {loading ? '—' : formatBRL(saldos.saldo_entregas)}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-4">
+                <div>
+                  <span className="text-[11px] font-medium text-muted flex items-center gap-1">
+                    <ArrowUpRight className="w-3.5 h-3.5 text-success" />
+                    Taxas Recebidas
+                  </span>
+                  <p className="font-mono-num text-sm font-bold text-success mt-0.5">
+                    +{formatBRL(saldos.receitas_entregas)}
+                  </p>
+                </div>
+                <div className="h-8 w-px bg-border" />
+                <div>
+                  <span className="text-[11px] font-medium text-muted flex items-center gap-1">
+                    <ArrowDownRight className="w-3.5 h-3.5 text-danger" />
+                    Custos MotoUber / Entrega
+                  </span>
+                  <p className="font-mono-num text-sm font-bold text-danger mt-0.5">
+                    -{formatBRL(saldos.despesas_entregas)}
+                  </p>
+                </div>
+              </div>
             </div>
 
-            <div className="flex items-center gap-4">
-              <div>
-                <span className="text-[11px] font-medium text-muted flex items-center gap-1">
-                  <ArrowUpRight className="w-3.5 h-3.5 text-success" />
-                  Taxas Recebidas
-                </span>
-                <p className="font-mono-num text-sm font-bold text-success mt-0.5">
-                  +{formatBRL(saldos.receitas_entregas)}
-                </p>
-              </div>
-              <div className="h-8 w-px bg-border" />
-              <div>
-                <span className="text-[11px] font-medium text-muted flex items-center gap-1">
-                  <ArrowDownRight className="w-3.5 h-3.5 text-danger" />
-                  Custos Entrega
-                </span>
-                <p className="font-mono-num text-sm font-bold text-danger mt-0.5">
-                  -{formatBRL(saldos.despesas_entregas)}
-                </p>
-              </div>
-            </div>
+            <p className="text-[11px] font-mono-num text-muted">
+              Saldo líquido: Taxas recebidas ({formatBRL(saldos.receitas_entregas)}) −
+              Custos MotoUber/Frete ({formatBRL(saldos.despesas_entregas)})
+            </p>
           </div>
 
           <div className="pt-3 border-t border-border space-y-2.5">

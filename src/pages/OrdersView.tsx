@@ -27,7 +27,10 @@ import {
 import { recordAuditLog } from '../lib/auditLog';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
-import { fetchFinanceiroResultadoEntregas } from '../lib/financeApi';
+import {
+  fetchFinanceiroResultadoEntregas,
+  syncDeliveredOrderDeliveryCost,
+} from '../lib/financeApi';
 import {
   FinanceiroResultadoEntrega,
   OrderStatus,
@@ -44,7 +47,11 @@ import {
   OrderCompletionModal,
   OrderCompletionSubmission,
 } from '../components/OrderCompletionModal';
-import { DriverOption, OrderAdjustSheet } from '../components/OrderAdjustSheet';
+import {
+  DeliveryConfigPayload,
+  DriverOption,
+  OrderAdjustSheet,
+} from '../components/OrderAdjustSheet';
 import { OrderQueueCard } from '../components/OrderQueueCard';
 import { GemaCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -619,14 +626,28 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     onOrderUpdated();
   };
 
-  const handleAssignDriver = async (order: Pedido, nextDriverId: string | null) => {
+  const handleSaveDeliveryConfig = async (
+    order: Pedido,
+    config: DeliveryConfigPayload
+  ) => {
     setAdjustSaving(true);
     setSupabaseError(null);
+
+    const nextCusto =
+      config.tipoEntregador === 'proprio'
+        ? 0
+        : Number((Number(config.custoEntrega) || 0).toFixed(2));
+    const nextDriverId =
+      config.tipoEntregador === 'proprio' ? null : config.entregadorId || null;
 
     try {
       const { error } = await supabase
         .from('pedidos')
-        .update({ entregador_id: nextDriverId })
+        .update({
+          tipo_entregador: config.tipoEntregador,
+          custo_entrega: nextCusto,
+          entregador_id: nextDriverId,
+        })
         .eq('id', order.id);
 
       if (error) {
@@ -634,31 +655,58 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         return;
       }
 
-      const oldName = order.entregador_id
-        ? driverNameMap.get(order.entregador_id) || 'Entregador'
-        : 'Todos / Não atribuído';
-      const newName = nextDriverId
-        ? driverNameMap.get(nextDriverId) || 'Entregador'
-        : 'Todos / Eu mesmo';
+      if (order.status === 'entregue') {
+        const syncRes = await syncDeliveredOrderDeliveryCost({
+          order,
+          tipoEntregador: config.tipoEntregador,
+          custoEntrega: nextCusto,
+          currentUser,
+        });
+        if (!syncRes.ok) {
+          if (syncRes.error) setSupabaseError(syncRes.error);
+          return;
+        }
+      }
+
+      const oldMode =
+        order.tipo_entregador === 'motouber' || (Number(order.custo_entrega) || 0) > 0
+          ? `MotoUber (${formatBRL(order.custo_entrega || 0)})`
+          : 'Próprio';
+      const newMode =
+        config.tipoEntregador === 'motouber'
+          ? `MotoUber (${formatBRL(nextCusto)})`
+          : 'Próprio';
+
+      const changes: string[] = [`Modo de entrega: ${oldMode} -> ${newMode}`];
+      const oldDriverId = order.entregador_id || null;
+      if (oldDriverId !== nextDriverId) {
+        const oldName = oldDriverId
+          ? driverNameMap.get(oldDriverId) || 'Entregador'
+          : 'Eu mesmo / Não atribuído';
+        const newName = nextDriverId
+          ? driverNameMap.get(nextDriverId) || 'Entregador'
+          : 'Sem entregador / Eu mesmo';
+        changes.push(`Entregador: ${oldName} -> ${newName}`);
+      }
 
       await recordAuditLog({
         currentUser,
         entidade: 'pedido',
         registroId: order.id,
         registroReferencia: order.cliente_nome,
-        changes: [`Entregador: ${oldName} -> ${newName}`],
+        changes,
       });
 
       toast.success(
-        nextDriverId
-          ? `Pedido atribuído para ${newName}`
-          : 'Pedido liberado para Todos / Eu mesmo'
+        config.tipoEntregador === 'motouber'
+          ? `MotoUber (${formatBRL(nextCusto)}) salvo!`
+          : 'Modo de entrega salvo: Próprio'
       );
       setAdjustingOrder(null);
       await loadOrders();
       onOrderUpdated();
     } catch (err: any) {
-      setSupabaseError(extractSupabaseError(err, 'Erro ao atribuir entregador'));
+      setSupabaseError(extractSupabaseError(err, 'Erro ao salvar modo de entrega'));
     } finally {
       setAdjustSaving(false);
     }
@@ -1226,7 +1274,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         canChangeStatus={canChangeStatus}
         saving={adjustSaving || updatingId === adjustingOrder?.id}
         onClose={() => setAdjustingOrder(null)}
-        onAssignDriver={handleAssignDriver}
+        onSaveDeliveryConfig={handleSaveDeliveryConfig}
         onEditOrder={onEditOrder}
         onChangeStatus={handleStatusChange}
         onRequestDelete={(ord) => setDeletingOrder(ord)}

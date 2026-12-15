@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Award,
+  BarChart3,
   Calendar,
   Check,
   CheckCircle2,
   Copy,
   Edit2,
   FileText,
+  Megaphone,
   Plus,
   RefreshCw,
   ShoppingBag,
@@ -20,9 +22,16 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
+  createVendedorAnuncio,
+  currentMonthISO,
+  deleteVendedorAnuncio,
   excluirComissaoFaixa,
+  fetchActiveSellers,
   fetchComissaoFaixas,
   fetchFinanceiroComissoesSemanal,
+  fetchFinanceiroRoiVendedores,
+  fetchVendedorAnuncios,
+  formatMonthLabel,
   formatTierRangeLabel,
   formatWeeklyCycleRange,
   getThursdayCycleRange,
@@ -33,8 +42,13 @@ import {
   salvarComissaoFaixa,
   uploadCommissionReceipt,
 } from '../lib/commissionApi';
-import { formatBRL } from '../lib/format';
-import { ComissaoFaixa, FinanceiroComissaoSemanal } from '../types/gema';
+import { formatBRL, formatShortDate, todayISO } from '../lib/format';
+import {
+  ComissaoFaixa,
+  FinanceiroComissaoSemanal,
+  FinanceiroRoiVendedor,
+  VendedorAnuncio,
+} from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 import { GemaCard, StatCard } from './ui/Card';
 import { Button } from './ui/Button';
@@ -91,6 +105,59 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   const [paying, setPaying] = useState(false);
   const [payoutModalError, setPayoutModalError] = useState<SupabaseErrorState | null>(null);
 
+  // Sponsored Ads & Seller ROI (Monthly)
+  const [roiMesRef, setRoiMesRef] = useState<string>(() => currentMonthISO());
+  const [activeSellers, setActiveSellers] = useState<Array<{ id: string; nome: string }>>([]);
+  const [roiRows, setRoiRows] = useState<FinanceiroRoiVendedor[]>([]);
+  const [aportes, setAportes] = useState<VendedorAnuncio[]>([]);
+  const [anuncioSellerFilter, setAnuncioSellerFilter] = useState<string>('todos');
+  const [roiLoading, setRoiLoading] = useState(false);
+  const [roiWarning, setRoiWarning] = useState<SupabaseErrorState | null>(null);
+
+  // New Ad Spend Modal
+  const [isAdModalOpen, setIsAdModalOpen] = useState(false);
+  const [adVendedorId, setAdVendedorId] = useState('');
+  const [adValor, setAdValor] = useState('');
+  const [adData, setAdData] = useState(() => todayISO());
+  const [adPlataforma, setAdPlataforma] = useState('Meta / Instagram');
+  const [adObs, setAdObs] = useState('');
+  const [savingAd, setSavingAd] = useState(false);
+  const [adModalError, setAdModalError] = useState<SupabaseErrorState | null>(null);
+
+  // Delete Ad Spend Confirmation Modal
+  const [deletingAporte, setDeletingAporte] = useState<VendedorAnuncio | null>(null);
+  const [deletingAd, setDeletingAd] = useState(false);
+
+  const loadRoiAndAds = useCallback(async (targetMesRef: string) => {
+    setRoiLoading(true);
+    setRoiWarning(null);
+    const [sellersRes, roiRes, adsRes] = await Promise.all([
+      fetchActiveSellers(),
+      fetchFinanceiroRoiVendedores(targetMesRef),
+      fetchVendedorAnuncios({ mesRef: targetMesRef }),
+    ]);
+
+    if (sellersRes.ok && sellersRes.data) {
+      setActiveSellers(sellersRes.data);
+    }
+
+    if (roiRes.ok && roiRes.data) {
+      setRoiRows(roiRes.data);
+    } else if (roiRes.error) {
+      setRoiRows([]);
+      setRoiWarning(roiRes.error);
+    }
+
+    if (adsRes.ok && adsRes.data) {
+      setAportes(adsRes.data);
+    } else if (adsRes.error) {
+      setAportes([]);
+      setRoiWarning((prev) => prev || adsRes.error || null);
+    }
+
+    setRoiLoading(false);
+  }, []);
+
   const loadCommissions = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -118,6 +185,10 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   useEffect(() => {
     loadCommissions();
   }, [loadCommissions, refreshTrigger]);
+
+  useEffect(() => {
+    loadRoiAndAds(roiMesRef);
+  }, [loadRoiAndAds, roiMesRef, refreshTrigger]);
 
   const cycleOptions = useMemo<CycleOption[]>(() => {
     const map = new Map<string, CycleOption>();
@@ -197,6 +268,37 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     if (!activeCycle) return [];
     return allRows.filter((r) => r.ciclo_chave === activeCycle.ciclo_chave);
   }, [allRows, activeCycle]);
+
+  const roiBySeller = useMemo(() => {
+    const map = new Map<string, FinanceiroRoiVendedor>();
+    for (const r of roiRows) {
+      if (r.vendedor_id) map.set(r.vendedor_id, r);
+    }
+    return map;
+  }, [roiRows]);
+
+  const sellerFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of activeSellers) map.set(s.id, s.nome);
+    for (const s of sellersInCycle) {
+      if (!map.has(s.vendedor_id)) map.set(s.vendedor_id, s.vendedor_nome);
+    }
+    for (const a of aportes) {
+      if (!map.has(a.vendedor_id)) map.set(a.vendedor_id, a.vendedor_nome);
+    }
+    return Array.from(map.entries())
+      .map(([id, nome]) => ({ id, nome }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [activeSellers, sellersInCycle, aportes]);
+
+  const filteredAportes = useMemo(() => {
+    if (anuncioSellerFilter === 'todos') return aportes;
+    return aportes.filter((a) => a.vendedor_id === anuncioSellerFilter);
+  }, [aportes, anuncioSellerFilter]);
+
+  const totalAportesFiltrados = useMemo(() => {
+    return filteredAportes.reduce((sum, item) => sum + (Number(item.valor) || 0), 0);
+  }, [filteredAportes]);
 
   const totals = useMemo(() => {
     return sellersInCycle.reduce(
@@ -400,6 +502,85 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     onCommissionChanged?.();
   };
 
+  const openAdSpendModal = () => {
+    const defaultSellerId = activeSellers[0]?.id || sellersInCycle[0]?.vendedor_id || '';
+    setAdVendedorId(defaultSellerId);
+    setAdValor('');
+    setAdData(todayISO());
+    setAdPlataforma('Meta / Instagram');
+    setAdObs('');
+    setAdModalError(null);
+    setIsAdModalOpen(true);
+  };
+
+  const handleSaveAdSpend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sellerObj =
+      activeSellers.find((s) => s.id === adVendedorId) ||
+      sellerFilterOptions.find((s) => s.id === adVendedorId);
+    if (!sellerObj) {
+      toast.error('Selecione o vendedor patrocinado');
+      return;
+    }
+
+    const numericValor = Number(String(adValor).replace(',', '.'));
+    if (Number.isNaN(numericValor) || numericValor <= 0) {
+      toast.error('Informe um valor de aporte maior que zero');
+      return;
+    }
+
+    setSavingAd(true);
+    setAdModalError(null);
+    const res = await createVendedorAnuncio({
+      vendedorId: sellerObj.id,
+      vendedorNome: sellerObj.nome,
+      valor: numericValor,
+      dataAporte: adData || todayISO(),
+      plataforma: adPlataforma,
+      observacao: adObs.trim() || null,
+    });
+    setSavingAd(false);
+
+    if (!res.ok) {
+      if (res.error) setAdModalError(res.error);
+      return;
+    }
+
+    toast.success(
+      `Aporte de ${formatBRL(numericValor)} lançado para ${sellerObj.nome}!`
+    );
+    setIsAdModalOpen(false);
+    const aporteMes = (adData || todayISO()).slice(0, 7);
+    if (aporteMes && aporteMes !== roiMesRef) {
+      setRoiMesRef(aporteMes);
+    } else {
+      await loadRoiAndAds(roiMesRef);
+    }
+    onCommissionChanged?.();
+  };
+
+  const handleConfirmDeleteAporte = async () => {
+    if (!deletingAporte) return;
+    setDeletingAd(true);
+    const res = await deleteVendedorAnuncio(deletingAporte.id);
+    setDeletingAd(false);
+
+    if (!res.ok) {
+      if (res.error) setRoiWarning(res.error);
+      setDeletingAporte(null);
+      return;
+    }
+
+    toast.success('Aporte de anúncio excluído');
+    setDeletingAporte(null);
+    await loadRoiAndAds(roiMesRef);
+    onCommissionChanged?.();
+  };
+
+  const handleRefreshAll = async () => {
+    await Promise.all([loadCommissions(), loadRoiAndAds(roiMesRef)]);
+  };
+
   return (
     <div className="w-full max-w-full min-w-0 space-y-6">
       {/* Cycle Header + Selector */}
@@ -443,6 +624,17 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              variant="gradient"
+              onClick={openAdSpendModal}
+              leftIcon={<Megaphone className="w-4 h-4" />}
+              className="min-h-[44px] w-full sm:w-auto"
+            >
+              + Lançar Aporte de Anúncio
+            </Button>
+
             <select
               value={activeCycle?.ciclo_chave || ''}
               onChange={(e) => setSelectedCicloChave(e.target.value)}
@@ -464,12 +656,42 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
             <Button
               size="sm"
               variant="outline"
-              onClick={loadCommissions}
+              onClick={handleRefreshAll}
               leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
               className="min-h-[44px]"
             >
               Atualizar
             </Button>
+          </div>
+        </div>
+
+        {/* Month Reference Bar for ROI & Sponsored Ads */}
+        <div className="pt-2.5 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <BarChart3 className="w-4 h-4 text-primary shrink-0" />
+            <span className="text-xs font-semibold text-ink">
+              Mês de referência do ROI &amp; Anúncios:
+            </span>
+            <span className="text-xs font-bold text-primary">
+              {formatMonthLabel(roiMesRef)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="roi-mes-ref"
+              className="text-[11px] font-semibold text-muted whitespace-nowrap"
+            >
+              Mês ROI:
+            </label>
+            <input
+              id="roi-mes-ref"
+              type="month"
+              value={roiMesRef}
+              onChange={(e) => {
+                if (e.target.value) setRoiMesRef(e.target.value);
+              }}
+              className="min-h-[40px] px-3 py-1.5 bg-surface-2 border border-border rounded-xl text-xs font-mono-num font-semibold text-ink outline-none focus:border-primary"
+            />
           </div>
         </div>
 
@@ -498,6 +720,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
       </GemaCard>
 
       <SupabaseErrorAlert error={error} onDismiss={() => setError(null)} />
+      <SupabaseErrorAlert error={roiWarning} onDismiss={() => setRoiWarning(null)} />
 
       {/* 5 Top Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
@@ -758,12 +981,219 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                         : 'Registrar Novo Pagamento / Comprovante'}
                     </Button>
                   </div>
+
+                  {/* Sponsored Ads Performance & ROI Section */}
+                  {(() => {
+                    const roi = roiBySeller.get(s.vendedor_id);
+                    const investido = roi?.total_investido_anuncios ?? 0;
+                    const qtdAportes = roi?.qtd_aportes ?? 0;
+                    const cpa = roi?.custo_por_pedido_anuncio ?? 0;
+                    const comissaoMes = roi?.total_comissao ?? 0;
+                    const lucroLiquido = roi?.lucro_liquido_vendedor ?? 0;
+                    const isViable = lucroLiquido >= 0;
+
+                    return (
+                      <div className="pt-3.5 border-t border-border space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-ink flex items-center gap-1.5">
+                              <span>📊 Desempenho &amp; Retorno sobre Anúncios</span>
+                            </p>
+                            <span className="text-[11px] text-muted">
+                              Consolidado de {formatMonthLabel(roiMesRef)}
+                            </span>
+                          </div>
+                          <Badge tone={isViable ? 'success' : 'danger'}>
+                            {isViable ? '✅ Viável / Lucrativo' : '⚠️ Atenção / Prejuízo'}
+                          </Badge>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="p-2.5 rounded-2xl bg-surface-2 border border-border min-w-0">
+                            <span className="block text-[11px] font-medium text-muted">
+                              Investido em Anúncios
+                            </span>
+                            <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                              {roiLoading && !roi ? '—' : formatBRL(investido)}
+                            </strong>
+                            <span className="text-[10px] text-muted tabular-nums">
+                              em {qtdAportes} {qtdAportes === 1 ? 'aporte' : 'aportes'}
+                            </span>
+                          </div>
+
+                          <div className="p-2.5 rounded-2xl bg-surface-2 border border-border min-w-0">
+                            <span className="block text-[11px] font-medium text-muted">
+                              Custo por Venda (CPA)
+                            </span>
+                            <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                              {roiLoading && !roi ? '—' : formatBRL(cpa)}
+                            </strong>
+                            <span className="text-[10px] text-muted">
+                              / pedido entregue
+                            </span>
+                          </div>
+
+                          <div className="p-2.5 rounded-2xl bg-surface-2 border border-border min-w-0">
+                            <span className="block text-[11px] font-medium text-muted">
+                              Comissão Gerada (Mês)
+                            </span>
+                            <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                              {roiLoading && !roi ? '—' : formatBRL(comissaoMes)}
+                            </strong>
+                          </div>
+
+                          <div
+                            className={`p-2.5 rounded-2xl border min-w-0 ${
+                              isViable
+                                ? 'bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60'
+                                : 'bg-rose-50/75 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/60'
+                            }`}
+                          >
+                            <span
+                              className={`block text-[11px] font-semibold ${
+                                isViable
+                                  ? 'text-emerald-900 dark:text-emerald-300'
+                                  : 'text-rose-900 dark:text-rose-300'
+                              }`}
+                            >
+                              Lucro Líquido Real
+                            </span>
+                            <strong
+                              className={`font-mono-num text-base font-extrabold mt-0.5 block truncate ${
+                                isViable
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-rose-700 dark:text-rose-300'
+                              }`}
+                            >
+                              {roiLoading && !roi ? '—' : formatBRL(lucroLiquido)}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </GemaCard>
               );
             })}
           </div>
         )}
       </div>
+
+      {/* Sponsored Ad Spend History */}
+      <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
+        <div className="px-5 py-4 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Megaphone className="w-4 h-4 text-primary shrink-0" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-ink">
+                Histórico de Aportes de Anúncios
+              </h2>
+              <Badge tone="purple" className="tabular-nums">
+                {filteredAportes.length}{' '}
+                {filteredAportes.length === 1 ? 'aporte' : 'aportes'} ·{' '}
+                {formatBRL(totalAportesFiltrados)}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted mt-0.5">
+              Aportes lançados debitam automaticamente da Conta Mercadorias no extrato
+              financeiro.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={anuncioSellerFilter}
+              onChange={(e) => setAnuncioSellerFilter(e.target.value)}
+              aria-label="Filtrar aportes por vendedor"
+              className="w-full sm:w-auto min-w-0 min-h-[42px] px-3 py-2 bg-surface-2 border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
+            >
+              <option value="todos">Todos os vendedores</option>
+              {sellerFilterOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.nome}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="month"
+              aria-label="Filtrar aportes por mês"
+              value={roiMesRef}
+              onChange={(e) => {
+                if (e.target.value) setRoiMesRef(e.target.value);
+              }}
+              className="w-full sm:w-auto min-w-0 min-h-[42px] px-3 py-2 bg-surface-2 border border-border rounded-xl text-xs font-mono-num font-semibold text-ink outline-none focus:border-primary"
+            />
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={openAdSpendModal}
+              leftIcon={<Plus className="w-3.5 h-3.5 text-primary" />}
+              className="min-h-[42px]"
+            >
+              Novo Aporte
+            </Button>
+          </div>
+        </div>
+
+        {roiLoading ? (
+          <div className="p-4 space-y-2">
+            {[1, 2].map((i) => (
+              <SkeletonBlock key={i} className="h-14 w-full rounded-xl" />
+            ))}
+          </div>
+        ) : filteredAportes.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={<Megaphone className="w-6 h-6" />}
+              title="Nenhum aporte de anúncio neste período"
+              description='Clique em "+ Lançar Aporte de Anúncio" para registrar investimentos patrocinados por vendedor.'
+            />
+          </div>
+        ) : (
+          <ul className="divide-y divide-border">
+            {filteredAportes.map((aporte) => (
+              <li
+                key={aporte.id}
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-2/40 transition-colors"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono-num text-xs font-bold text-primary bg-primary-soft px-2 py-0.5 rounded-lg">
+                      {formatShortDate(aporte.data_aporte)}
+                    </span>
+                    <strong className="text-sm font-bold text-ink truncate">
+                      {aporte.vendedor_nome}
+                    </strong>
+                    <Badge tone="neutral">{aporte.plataforma}</Badge>
+                  </div>
+                  {aporte.observacao && (
+                    <p className="text-xs text-muted break-words">{aporte.observacao}</p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                  <strong className="font-mono-num text-base font-extrabold text-rose-600 dark:text-rose-400">
+                    -{formatBRL(aporte.valor)}
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingAporte(aporte)}
+                    aria-label={`Excluir aporte de ${aporte.vendedor_nome} em ${formatShortDate(
+                      aporte.data_aporte
+                    )}`}
+                    className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </GemaCard>
 
       {/* Editable Tiers Table */}
       <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
@@ -1168,6 +1598,179 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               variant="danger"
               loading={deleting}
               onClick={handleConfirmDeleteTier}
+              className="flex-1 min-h-[44px]"
+            >
+              Sim, Excluir
+            </Button>
+          </div>
+        </div>
+      </ModalShell>
+
+      {/* Modal: + Lançar Aporte de Anúncio */}
+      <ModalShell
+        open={isAdModalOpen}
+        onClose={() => !savingAd && setIsAdModalOpen(false)}
+        title="Lançar Aporte de Anúncio"
+        subtitle="O lançamento debita automaticamente da Conta Mercadorias no extrato."
+        icon={<Megaphone className="w-5 h-5" />}
+        headerTone="gradient"
+        maxWidth="md"
+      >
+        <form onSubmit={handleSaveAdSpend} className="p-5 space-y-4">
+          <SupabaseErrorAlert
+            error={adModalError}
+            onDismiss={() => setAdModalError(null)}
+          />
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
+              Vendedor Patrocinado *
+            </label>
+            <select
+              required
+              value={adVendedorId}
+              onChange={(e) => setAdVendedorId(e.target.value)}
+              className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
+            >
+              <option value="">Selecione um vendedor ativo...</option>
+              {activeSellers.map((seller) => (
+                <option key={seller.id} value={seller.id}>
+                  {seller.nome}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <label className="block text-xs font-semibold text-muted">
+                Valor do Aporte (R$) *
+              </label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                min="0.01"
+                inputMode="decimal"
+                placeholder="Ex: 30,00"
+                value={adValor}
+                onChange={(e) => setAdValor(e.target.value)}
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+              />
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <label className="block text-xs font-semibold text-muted">
+                Data do Aporte *
+              </label>
+              <input
+                required
+                type="date"
+                value={adData}
+                onChange={(e) => setAdData(e.target.value)}
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
+              Plataforma / Canal *
+            </label>
+            <select
+              required
+              value={adPlataforma}
+              onChange={(e) => setAdPlataforma(e.target.value)}
+              className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
+            >
+              <option value="Meta / Instagram">Meta / Instagram</option>
+              <option value="WhatsApp Ads">WhatsApp Ads</option>
+              <option value="Google">Google</option>
+              <option value="Outro">Outro</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
+              Observação (opcional)
+            </label>
+            <input
+              type="text"
+              placeholder="Ex: Campanha semana do consumidor / Tráfego local"
+              value={adObs}
+              onChange={(e) => setAdObs(e.target.value)}
+              className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="flex gap-3 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={savingAd}
+              onClick={() => setIsAdModalOpen(false)}
+              className="flex-1 min-h-[44px]"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="gradient"
+              loading={savingAd}
+              className="flex-[2] min-h-[44px]"
+            >
+              {savingAd ? 'Lançando...' : 'Salvar Aporte'}
+            </Button>
+          </div>
+        </form>
+      </ModalShell>
+
+      {/* Modal: Confirm Delete Ad Spend */}
+      <ModalShell
+        open={Boolean(deletingAporte)}
+        onClose={() => !deletingAd && setDeletingAporte(null)}
+        title="Excluir Aporte de Anúncio"
+        subtitle={
+          deletingAporte
+            ? `${deletingAporte.vendedor_nome} · ${formatShortDate(deletingAporte.data_aporte)}`
+            : undefined
+        }
+        icon={<Trash2 className="w-5 h-5" />}
+        headerTone="danger"
+        maxWidth="md"
+      >
+        <div className="p-5 space-y-4">
+          <p className="text-sm text-ink leading-relaxed">
+            Deseja remover este lançamento de anúncio? O cálculo de CPA e Lucro Líquido do
+            vendedor será atualizado automaticamente.
+          </p>
+          {deletingAporte && (
+            <div className="p-3 rounded-xl bg-surface-2 border border-border text-xs space-y-1">
+              <p className="font-bold text-ink">
+                {deletingAporte.vendedor_nome} · {deletingAporte.plataforma}
+              </p>
+              <p className="text-muted">
+                Valor:{' '}
+                <strong className="font-mono-num text-rose-600 dark:text-rose-400">
+                  {formatBRL(deletingAporte.valor)}
+                </strong>
+                {deletingAporte.observacao ? ` · ${deletingAporte.observacao}` : ''}
+              </p>
+            </div>
+          )}
+          <div className="flex gap-3 pt-1">
+            <Button
+              variant="outline"
+              disabled={deletingAd}
+              onClick={() => setDeletingAporte(null)}
+              className="flex-1 min-h-[44px]"
+            >
+              Cancelar
+            </Button>
+            <Button
+              variant="danger"
+              loading={deletingAd}
+              onClick={handleConfirmDeleteAporte}
               className="flex-1 min-h-[44px]"
             >
               Sim, Excluir

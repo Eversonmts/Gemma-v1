@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { todayISO } from './format';
 import {
   Cliente,
+  DeliveryOwnerType,
   FinancialAccount,
   FinanceiroExtratoItem,
   FinanceiroExtratoRow,
@@ -906,6 +907,7 @@ export interface OrderCompletionParams {
   pedidoId: string;
   modoPagamento?: OrderCompletionMode;
   formaPagamento?: PaymentMethod;
+  tipoEntregador?: DeliveryOwnerType;
   custoEntrega?: number;
   custoCategoria?: string;
 }
@@ -1176,24 +1178,68 @@ export async function concluirPedidoNoFinanceiro(
       }
     }
 
-    const custoEntrega = roundMoney(Math.max(0, Number(params.custoEntrega) || 0));
-    if (custoEntrega > 0) {
-      const { error: custoErr } = await supabase.from('financeiro_extrato').insert([
-        {
-          tipo: 'saida',
-          conta_financeira: 'entregas',
-          categoria: params.custoCategoria?.trim() || 'Uber / Frete',
-          descricao: `Custo entrega Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome}`,
-          valor: custoEntrega,
+    const resolvedTipoEntregador: DeliveryOwnerType =
+      params.tipoEntregador ??
+      ((Number(params.custoEntrega) || 0) > 0 ? 'motouber' : 'proprio');
+    const custoEntrega =
+      resolvedTipoEntregador === 'proprio'
+        ? 0
+        : roundMoney(Math.max(0, Number(params.custoEntrega) || 0));
+
+    const activeDeliveryCosts = existingExtrato.filter(
+      (r) =>
+        r.conta_financeira === 'entregas' &&
+        r.tipo === 'saida' &&
+        !reversedIds.has(r.id)
+    );
+    const activeCostSum = roundMoney(
+      activeDeliveryCosts.reduce((s, r) => s + (Number(r.valor) || 0), 0)
+    );
+
+    if (Math.abs(activeCostSum - custoEntrega) > 0.009) {
+      if (activeDeliveryCosts.length > 0) {
+        const estornos = activeDeliveryCosts.map((orig) => ({
+          tipo: 'estorno' as const,
+          conta_financeira: 'entregas' as const,
+          categoria: 'Estorno',
+          descricao: `Estorno: ${orig.descricao}`,
+          valor: roundMoney(Number(orig.valor) || 0),
           data_movimentacao: movDate,
           pedido_id: order.id,
-          estornado_de_id: null,
-          motivo_estorno: null,
+          estornado_de_id: orig.id,
+          motivo_estorno: 'Atualização de custo de entrega na conclusão',
           usuario_id: currentUser?.id || null,
-        },
-      ]);
-      if (custoErr) {
-        return { ok: false, error: extractSupabaseError(custoErr) };
+        }));
+        const { error: estErr } = await supabase
+          .from('financeiro_extrato')
+          .insert(estornos);
+        if (estErr) {
+          return { ok: false, error: extractSupabaseError(estErr) };
+        }
+      }
+
+      if (custoEntrega > 0) {
+        const defaultCat =
+          resolvedTipoEntregador === 'motouber' ? 'MotoUber' : 'Uber / Frete';
+        const { error: custoErr } = await supabase.from('financeiro_extrato').insert([
+          {
+            tipo: 'saida',
+            conta_financeira: 'entregas',
+            categoria: params.custoCategoria?.trim() || defaultCat,
+            descricao: `${
+              resolvedTipoEntregador === 'motouber' ? 'MotoUber' : 'Custo entrega'
+            } Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome}`,
+            valor: custoEntrega,
+            data_movimentacao: movDate,
+            pedido_id: order.id,
+            estornado_de_id: null,
+            motivo_estorno: null,
+            usuario_id: currentUser?.id || null,
+          },
+        ]);
+        if (custoErr) {
+          return { ok: false, error: extractSupabaseError(custoErr) };
+        }
       }
     }
 
@@ -1203,6 +1249,9 @@ export async function concluirPedidoNoFinanceiro(
         status: 'entregue',
         forma_pagamento: effectiveMethod,
         status_pagamento: effectivePayStatus,
+        tipo_entregador: resolvedTipoEntregador,
+        custo_entrega: custoEntrega,
+        ...(resolvedTipoEntregador === 'proprio' ? { entregador_id: null } : {}),
         entregue_em: new Date().toISOString(),
       })
       .eq('id', order.id);
@@ -1516,3 +1565,99 @@ export async function classificarLancamentoExtrato(
     };
   }
 }
+
+export async function syncDeliveredOrderDeliveryCost(params: {
+  order: Pick<Pedido, 'id' | 'cliente_nome' | 'status'>;
+  tipoEntregador: DeliveryOwnerType;
+  custoEntrega: number;
+  currentUser?: UsuarioEquipe | null;
+}): Promise<FinanceApiResult<null>> {
+  const { order, tipoEntregador, currentUser } = params;
+  if (order.status !== 'entregue') {
+    return { ok: true, data: null };
+  }
+
+  const nextCost =
+    tipoEntregador === 'proprio'
+      ? 0
+      : roundMoney(Math.max(0, Number(params.custoEntrega) || 0));
+
+  try {
+    const { data, error } = await supabase
+      .from('financeiro_extrato')
+      .select('*')
+      .eq('pedido_id', order.id)
+      .eq('conta_financeira', 'entregas');
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    const rows = (data || []) as FinanceiroExtratoRow[];
+    const reversedIds = new Set(
+      rows.map((r) => r.estornado_de_id).filter((id): id is string => Boolean(id))
+    );
+    const activeCosts = rows.filter(
+      (r) => r.tipo === 'saida' && !reversedIds.has(r.id)
+    );
+    const currentSum = roundMoney(
+      activeCosts.reduce((s, r) => s + (Number(r.valor) || 0), 0)
+    );
+
+    if (Math.abs(currentSum - nextCost) <= 0.009) {
+      return { ok: true, data: null };
+    }
+
+    const movDate = todayISO();
+
+    if (activeCosts.length > 0) {
+      const estornos = activeCosts.map((orig) => ({
+        tipo: 'estorno' as const,
+        conta_financeira: 'entregas' as const,
+        categoria: 'Estorno',
+        descricao: `Estorno: ${orig.descricao}`,
+        valor: roundMoney(Number(orig.valor) || 0),
+        data_movimentacao: movDate,
+        pedido_id: order.id,
+        estornado_de_id: orig.id,
+        motivo_estorno: 'Ajuste de entrega (Próprio vs MotoUber)',
+        usuario_id: currentUser?.id || null,
+      }));
+
+      const { error: estErr } = await supabase
+        .from('financeiro_extrato')
+        .insert(estornos);
+      if (estErr) {
+        return { ok: false, error: extractSupabaseError(estErr) };
+      }
+    }
+
+    if (nextCost > 0) {
+      const { error: insErr } = await supabase.from('financeiro_extrato').insert([
+        {
+          tipo: 'saida',
+          conta_financeira: 'entregas',
+          categoria: 'MotoUber',
+          descricao: `MotoUber Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome}`,
+          valor: nextCost,
+          data_movimentacao: movDate,
+          pedido_id: order.id,
+          estornado_de_id: null,
+          motivo_estorno: null,
+          usuario_id: currentUser?.id || null,
+        },
+      ]);
+      if (insErr) {
+        return { ok: false, error: extractSupabaseError(insErr) };
+      }
+    }
+
+    return { ok: true, data: null };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao sincronizar custo de entrega no extrato'),
+    };
+  }
+}
+

@@ -4,7 +4,9 @@ import {
   ComissaoPagamento,
   FinanceiroComissaoSemanal,
   FinanceiroComissaoVendedor,
+  FinanceiroRoiVendedor,
   TeamRole,
+  VendedorAnuncio,
 } from '../types/gema';
 import { formatShortDate, todayISO } from './format';
 import { supabase } from './supabase';
@@ -690,3 +692,193 @@ export async function updateSellerPixKey(params: {
     };
   }
 }
+
+export async function fetchActiveSellers(): Promise<
+  CommissionApiResult<Array<{ id: string; nome: string }>>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('usuarios_equipe')
+      .select('id, nome')
+      .eq('perfil', 'vendedor')
+      .eq('ativo', true)
+      .order('nome', { ascending: true });
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return {
+      ok: true,
+      data: (data || []) as Array<{ id: string; nome: string }>,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar vendedores ativos.'),
+    };
+  }
+}
+
+function normalizeRoiRow(raw: Record<string, any>): FinanceiroRoiVendedor {
+  return {
+    mes_ref: String(raw.mes_ref ?? ''),
+    vendedor_id: String(raw.vendedor_id ?? raw.id ?? ''),
+    vendedor_nome: raw.vendedor_nome ? String(raw.vendedor_nome) : null,
+    total_investido_anuncios: Number(raw.total_investido_anuncios ?? 0),
+    qtd_aportes: Number(raw.qtd_aportes ?? 0),
+    pedidos_entregues:
+      raw.pedidos_entregues !== undefined && raw.pedidos_entregues !== null
+        ? Number(raw.pedidos_entregues)
+        : undefined,
+    custo_por_pedido_anuncio: Number(raw.custo_por_pedido_anuncio ?? 0),
+    total_comissao: Number(raw.total_comissao ?? raw.valor_comissao_total ?? 0),
+    faturamento_produtos:
+      raw.faturamento_produtos !== undefined && raw.faturamento_produtos !== null
+        ? Number(raw.faturamento_produtos)
+        : undefined,
+    custo_produtos:
+      raw.custo_produtos !== undefined && raw.custo_produtos !== null
+        ? Number(raw.custo_produtos)
+        : undefined,
+    lucro_liquido_vendedor: Number(raw.lucro_liquido_vendedor ?? 0),
+  };
+}
+
+export async function fetchFinanceiroRoiVendedores(
+  mesRef: string
+): Promise<CommissionApiResult<FinanceiroRoiVendedor[]>> {
+  try {
+    const { data, error } = await supabase
+      .from('financeiro_roi_vendedores')
+      .select('*')
+      .eq('mes_ref', mesRef);
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return {
+      ok: true,
+      data: ((data || []) as Record<string, any>[]).map(normalizeRoiRow),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar ROI dos vendedores.'),
+    };
+  }
+}
+
+export async function fetchVendedorAnuncios(options?: {
+  mesRef?: string;
+  vendedorId?: string;
+}): Promise<CommissionApiResult<VendedorAnuncio[]>> {
+  try {
+    let query = supabase
+      .from('vendedor_anuncios')
+      .select('*')
+      .order('data_aporte', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    if (options?.vendedorId && options.vendedorId !== 'todos') {
+      query = query.eq('vendedor_id', options.vendedorId);
+    }
+
+    if (options?.mesRef && /^\d{4}-\d{2}$/.test(options.mesRef)) {
+      const [y, m] = options.mesRef.split('-').map(Number);
+      const start = `${options.mesRef}-01`;
+      const lastDay = new Date(y, m, 0).getDate();
+      const end = `${options.mesRef}-${String(lastDay).padStart(2, '0')}`;
+      query = query.gte('data_aporte', start).lte('data_aporte', end);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    const rows: VendedorAnuncio[] = ((data || []) as Record<string, any>[]).map((r) => ({
+      id: String(r.id),
+      created_at: String(r.created_at ?? ''),
+      vendedor_id: String(r.vendedor_id ?? ''),
+      vendedor_nome: String(r.vendedor_nome ?? 'Vendedor'),
+      valor: Number(r.valor ?? 0),
+      data_aporte: String(r.data_aporte ?? '').slice(0, 10),
+      plataforma: String(r.plataforma ?? 'Outro'),
+      observacao: r.observacao ? String(r.observacao) : null,
+    }));
+
+    return { ok: true, data: rows };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar aportes de anúncios.'),
+    };
+  }
+}
+
+export async function createVendedorAnuncio(params: {
+  vendedorId: string;
+  vendedorNome: string;
+  valor: number;
+  dataAporte: string;
+  plataforma: string;
+  observacao?: string | null;
+}): Promise<CommissionApiResult<void>> {
+  try {
+    const cleanVal = Number((Number(params.valor) || 0).toFixed(2));
+    if (cleanVal <= 0) {
+      return {
+        ok: false,
+        error: { message: 'Informe um valor de aporte maior que zero.', details: null },
+      };
+    }
+
+    const { error } = await supabase.from('vendedor_anuncios').insert([
+      {
+        vendedor_id: params.vendedorId,
+        vendedor_nome: params.vendedorNome,
+        valor: cleanVal,
+        data_aporte: params.dataAporte || todayISO(),
+        plataforma: params.plataforma.trim() || 'Meta / Instagram',
+        observacao: params.observacao?.trim() || null,
+      },
+    ]);
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao lançar aporte de anúncio.'),
+    };
+  }
+}
+
+export async function deleteVendedorAnuncio(
+  id: string
+): Promise<CommissionApiResult<void>> {
+  try {
+    const { error } = await supabase
+      .from('vendedor_anuncios')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao excluir aporte de anúncio.'),
+    };
+  }
+}
+

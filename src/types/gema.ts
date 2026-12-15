@@ -17,6 +17,7 @@ export type HistoryStatusFilter =
   | 'cancelado'
   | 'fiado';
 export type TeamRole = 'admin' | 'vendedor' | 'entregador';
+export type DeliveryOwnerType = 'proprio' | 'motouber';
 
 export type EquipePermission =
   | 'ver_dashboard'
@@ -119,6 +120,8 @@ export interface Pedido {
   vendedor_id?: string | null;
   vendedor_nome?: string | null;
   entregador_id?: string | null;
+  tipo_entregador?: DeliveryOwnerType | null;
+  custo_entrega?: number | null;
   ordem_entrega?: number | null;
   entregue_em?: string | null;
   status: OrderStatus;
@@ -313,5 +316,30 @@ export interface ComissaoPagamento {
   comprovante_nome?: string | null;
   observacao?: string | null;
   pago_em?: string | null;
+}
+
+export interface VendedorAnuncio {
+  id: string;
+  created_at: string;
+  vendedor_id: string;
+  vendedor_nome: string;
+  valor: number;
+  data_aporte: string;
+  plataforma: string;
+  observacao?: string | null;
+}
+
+export interface FinanceiroRoiVendedor {
+  mes_ref: string;
+  vendedor_id: string;
+  vendedor_nome?: string | null;
+  total_investido_anuncios: number;
+  qtd_aportes: number;
+  pedidos_entregues?: number;
+  custo_por_pedido_anuncio: number;
+  total_comissao: number;
+  faturamento_produtos?: number;
+  custo_produtos?: number;
+  lucro_liquido_vendedor: number;
 }
 

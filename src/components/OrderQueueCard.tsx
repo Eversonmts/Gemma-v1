@@ -194,6 +194,23 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             <div className="flex flex-wrap items-center gap-1.5 mt-1">
               <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
 
+              {isAdmin &&
+                (() => {
+                  const motoUberCost = Math.max(
+                    Number(order.custo_entrega) || 0,
+                    deliveryResult?.custo_real_entrega || 0
+                  );
+                  const isMotoUber =
+                    order.tipo_entregador === 'motouber' || motoUberCost > 0;
+                  return isMotoUber ? (
+                    <Badge tone="warning" className="tabular-nums">
+                      🏍️ MotoUber ({formatBRL(motoUberCost)})
+                    </Badge>
+                  ) : (
+                    <Badge tone="neutral">Próprio</Badge>
+                  );
+                })()}
+
               {scheduledBadgeText && (
                 <Badge tone="purple" className="tabular-nums">
                   <Calendar className="w-3 h-3" />
@@ -258,26 +275,34 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
 
         {isAdmin &&
           !driverMode &&
-          deliveryResult &&
-          (deliveryResult.custo_real_entrega > 0 || Number(order.taxa_entrega) > 0) && (
-            <p className="text-[11px] font-mono-num text-muted pl-6">
-              Taxa: {formatBRL(order.taxa_entrega)}
-              {deliveryResult.custo_real_entrega > 0 && (
-                <>
-                  {' '}· Custo: {formatBRL(deliveryResult.custo_real_entrega)} ·{' '}
-                  <span
-                    className={
-                      deliveryResult.resultado_entrega >= 0
-                        ? 'text-success font-semibold'
-                        : 'text-danger font-semibold'
-                    }
-                  >
-                    Resultado: {formatBRL(deliveryResult.resultado_entrega)}
-                  </span>
-                </>
-              )}
-            </p>
-          )}
+          (() => {
+            const taxa = Number(order.taxa_entrega) || 0;
+            const cost = Math.max(
+              Number(order.custo_entrega) || 0,
+              deliveryResult?.custo_real_entrega || 0
+            );
+            const resultado = Number((taxa - cost).toFixed(2));
+            if (cost <= 0 && (!deliveryResult || taxa <= 0)) return null;
+            return (
+              <p className="text-[11px] font-mono-num text-muted pl-6">
+                Taxa: {formatBRL(taxa)}
+                {cost > 0 && (
+                  <>
+                    {' '}· MotoUber: {formatBRL(cost)} ·{' '}
+                    <span
+                      className={
+                        resultado >= 0
+                          ? 'text-success font-semibold'
+                          : 'text-danger font-semibold'
+                      }
+                    >
+                      Saldo: {formatBRL(resultado)}
+                    </span>
+                  </>
+                )}
+              </p>
+            );
+          })()}
       </div>
 
       {/* Row 3: Action Shortcut Bar */}
