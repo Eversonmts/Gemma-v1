@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Award,
   BarChart3,
   CheckCircle2,
   Clock,
   Package,
   Plus,
-  ShoppingBag,
   Truck,
   Wallet,
 } from 'lucide-react';
@@ -55,8 +55,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
 
   const isAdmin = currentUser?.perfil === 'admin';
+  const isSeller = currentUser?.perfil === 'vendedor';
   const canSeeFinance = isAdmin && Boolean(currentUser?.ver_financeiro);
-  const canCreateOrder = !currentUser || Boolean(currentUser.criar_pedidos);
+  const canCreateOrder = !currentUser || isSeller || Boolean(currentUser.criar_pedidos);
   const canOpenClientsOrFiado =
     isAdmin &&
     Boolean(
@@ -78,7 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         }
         const { data, error } = await supabase
           .from('pedidos')
-          .select('id, status, valor_total, data_entrega, created_at, vendedor_id')
+          .select('id, status, data_entrega, created_at, vendedor_id')
           .eq('vendedor_id', currentUser.id)
           .order('data_entrega', { ascending: false });
 
@@ -142,45 +143,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [loadData, refreshTrigger]);
 
   const sellerMetrics = useMemo(() => {
-    const today = todayISO();
     const monthRange = getPeriodRange('mes');
 
     const ownOrders = currentUser?.id
       ? orders.filter((o) => o.vendedor_id === currentUser.id)
       : [];
 
-    const todaySalesOrders = ownOrders.filter(
-      (o) =>
-        o.status !== 'cancelado' &&
-        (o.data_entrega || o.created_at || '').slice(0, 10) === today
-    );
-    const totalVendasHoje = todaySalesOrders.reduce(
-      (sum, o) => sum + (Number(o.valor_total) || 0),
-      0
-    );
+    const pendentes = ownOrders.filter((o) => o.status === 'pendente').length;
+    const emRota = ownOrders.filter((o) => o.status === 'em_rota').length;
 
-    const monthSalesOrders = ownOrders.filter((o) => {
+    const entreguesMes = ownOrders.filter((o) => {
+      if (o.status !== 'entregue') return false;
+      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+      return d >= monthRange.start && d <= monthRange.end;
+    }).length;
+
+    const entreguesTotal = ownOrders.filter((o) => o.status === 'entregue').length;
+    const pedidosMes = ownOrders.filter((o) => {
       if (o.status === 'cancelado') return false;
       const d = (o.data_entrega || o.created_at || '').slice(0, 10);
       return d >= monthRange.start && d <= monthRange.end;
-    });
-    const totalVendasMes = monthSalesOrders.reduce(
-      (sum, o) => sum + (Number(o.valor_total) || 0),
-      0
-    );
-
-    const pendentes = ownOrders.filter((o) => o.status === 'pendente').length;
-    const emRota = ownOrders.filter((o) => o.status === 'em_rota').length;
-    const entregues = ownOrders.filter((o) => o.status === 'entregue').length;
+    }).length;
 
     return {
-      totalVendasHoje,
-      todayOrdersCount: todaySalesOrders.length,
-      totalVendasMes,
-      monthOrdersCount: monthSalesOrders.length,
       pendentes,
       emRota,
-      entregues,
+      entreguesMes,
+      entreguesTotal,
+      pedidosMes,
     };
   }, [orders, currentUser?.id]);
 
@@ -214,12 +204,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            {isAdmin ? 'Visão de Negócio' : 'Meu Desempenho'}
+            {isAdmin ? 'Visão de Negócio' : 'Meu Painel de Pedidos'}
           </h1>
           <p className="text-sm text-muted mt-0.5">
             {isAdmin
               ? `Olá, ${currentUser?.nome || 'Admin'} · Saldos oficiais separados por conta e recebíveis.`
-              : `Olá, ${currentUser?.nome || 'Vendedor'} · Acompanhamento exclusivo das suas vendas e pedidos.`}
+              : `Olá, ${currentUser?.nome || 'Vendedor'} · Acompanhamento exclusivo das suas entregas e pedidos.`}
           </p>
         </div>
 
@@ -238,7 +228,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={onOpenNewOrder}
-              className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               Novo Pedido
@@ -396,91 +386,96 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       ) : (
-        /* Seller View: Strictly own sales (Today & Month) + own order counts */
+        /* Seller View: Strictly own order counts + Delivered Orders (Goal / Commission base) — ZERO company financials */
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
             <button
               type="button"
               onClick={() => onOpenOrders?.()}
               className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted">Minhas Vendas (Hoje)</span>
-                <ShoppingBag className="w-4 h-4 text-primary" />
-              </div>
-              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-2">
-                {loading ? '—' : formatBRL(sellerMetrics.totalVendasHoje)}
-              </p>
-              <p className="text-xs text-muted mt-1.5 tabular-nums">
-                {sellerMetrics.todayOrdersCount}{' '}
-                {sellerMetrics.todayOrdersCount === 1
-                  ? 'pedido seu hoje'
-                  : 'pedidos seus hoje'}
-              </p>
-            </button>
-
-            <div className="bg-white p-5 rounded-2xl border border-border">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted">Minhas Vendas (Mês)</span>
-                <ArrowUpRight className="w-4 h-4 text-emerald-600" />
-              </div>
-              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-primary mt-2">
-                {loading ? '—' : formatBRL(sellerMetrics.totalVendasMes)}
-              </p>
-              <p className="text-xs text-muted mt-1.5 tabular-nums">
-                {sellerMetrics.monthOrdersCount}{' '}
-                {sellerMetrics.monthOrdersCount === 1
-                  ? 'pedido seu no mês'
-                  : 'pedidos seus no mês'}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3 sm:gap-4">
-            <button
-              type="button"
-              onClick={() => onOpenOrders?.()}
-              className="bg-white p-4 sm:p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted">Pendentes</span>
                 <Clock className="w-4 h-4 text-amber-600 shrink-0" />
               </div>
               <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-2">
                 {loading ? '—' : sellerMetrics.pendentes}
               </p>
-              <p className="text-[11px] text-muted mt-1">Aguardando saída</p>
+              <p className="text-xs text-muted mt-1">Seus pedidos aguardando saída</p>
             </button>
 
             <button
               type="button"
               onClick={() => onOpenOrders?.()}
-              className="bg-white p-4 sm:p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+              className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
             >
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted">Em Rota</span>
                 <Truck className="w-4 h-4 text-primary shrink-0" />
               </div>
               <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-2">
                 {loading ? '—' : sellerMetrics.emRota}
               </p>
-              <p className="text-[11px] text-muted mt-1">Em entrega</p>
+              <p className="text-xs text-muted mt-1">Em entrega no momento</p>
             </button>
 
             <button
               type="button"
               onClick={() => onOpenOrders?.()}
-              className="bg-white p-4 sm:p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+              className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
             >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-xs font-medium text-muted">Entregues</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted">Entregues no Mês</span>
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               </div>
               <p className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-700 mt-2">
-                {loading ? '—' : sellerMetrics.entregues}
+                {loading ? '—' : sellerMetrics.entreguesMes}
               </p>
-              <p className="text-[11px] text-muted mt-1">Concluídos</p>
+              <p className="text-xs text-muted mt-1 tabular-nums">
+                {sellerMetrics.pedidosMes}{' '}
+                {sellerMetrics.pedidosMes === 1 ? 'pedido no mês' : 'pedidos no mês'}
+              </p>
             </button>
+          </div>
+
+          <div className="bg-white p-5 rounded-2xl border border-border space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wide text-primary">
+                  Pedidos Entregues (Meta / Comissão)
+                </span>
+                <h2 className="font-display text-lg font-bold text-ink mt-0.5">
+                  Base de produtividade por entregas concluídas
+                </h2>
+              </div>
+              <Award className="w-5 h-5 text-primary shrink-0 mt-0.5" />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                <span className="text-xs font-medium text-emerald-900">Entregues neste mês</span>
+                <p className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-700 mt-1">
+                  {loading ? '—' : sellerMetrics.entreguesMes}
+                </p>
+                <span className="text-[11px] text-emerald-800">
+                  {sellerMetrics.entreguesMes === 1 ? 'entrega concluída' : 'entregas concluídas'}
+                </span>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-border">
+                <span className="text-xs font-medium text-muted">Total histórico entregue</span>
+                <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-1">
+                  {loading ? '—' : sellerMetrics.entreguesTotal}
+                </p>
+                <span className="text-[11px] text-muted">
+                  Pedidos vinculados a você
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-muted">
+              A contagem oficial de pedidos com status <strong className="text-ink">Entregue</strong> serve de base para acompanhamento de metas e cálculo futuro de comissões.
+            </p>
           </div>
         </div>
       )}

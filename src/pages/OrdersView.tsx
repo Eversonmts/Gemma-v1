@@ -47,6 +47,7 @@ import {
 interface OrdersViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
+  orderFocus?: { date: string; key: number } | null;
   onOpenNewOrder: () => void;
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
@@ -72,6 +73,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 export const OrdersView: React.FC<OrdersViewProps> = ({
   refreshTrigger,
   currentUser = null,
+  orderFocus = null,
   onOpenNewOrder,
   onEditOrder,
   onOrderUpdated,
@@ -82,7 +84,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     Record<string, FinanceiroResultadoEntrega>
   >({});
   const [loading, setLoading] = useState(true);
-  const [selectedDate, setSelectedDate] = useState<string>(todayISO());
+  const [selectedDate, setSelectedDate] = useState<string>(
+    () => orderFocus?.date || todayISO()
+  );
   const [statusTab, setStatusTab] = useState<OrderStatus>('pendente');
   const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -99,11 +103,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const isSeller = currentUser?.perfil === 'vendedor';
   const restrictBySeller =
     isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes && !isDriver);
-  const canCreateOrder = !currentUser || Boolean(currentUser.criar_pedidos);
-  const canEditOrders = !currentUser || Boolean(currentUser.editar_pedidos);
+  const canCreateOrder = !currentUser || isSeller || Boolean(currentUser.criar_pedidos);
+  const canEditOrders = !currentUser || isSeller || Boolean(currentUser.editar_pedidos);
   const canDeleteOrders = !currentUser || Boolean(currentUser.excluir_pedidos);
-  const canChangeStatus = !currentUser || Boolean(currentUser.mudar_status_entrega);
-  const canViewHistory = !currentUser || Boolean(currentUser.ver_historico_geral);
+  const canChangeStatus = !currentUser || isSeller || Boolean(currentUser.mudar_status_entrega);
+  const canViewHistory = !currentUser || isSeller || Boolean(currentUser.ver_historico_geral);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -154,6 +158,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   useEffect(() => {
     loadOrders();
   }, [loadOrders, refreshTrigger]);
+
+  useEffect(() => {
+    if (orderFocus?.date) {
+      setSelectedDate(orderFocus.date);
+      setStatusTab('pendente');
+    }
+  }, [orderFocus?.key, orderFocus?.date]);
 
   const handleStatusChange = async (order: Pedido, nextStatus: OrderStatus) => {
     if (order.status === nextStatus) return;
@@ -331,7 +342,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenNewOrder}
-                className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 Novo Pedido

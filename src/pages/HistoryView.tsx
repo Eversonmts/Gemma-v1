@@ -104,9 +104,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     (Boolean(currentUser) &&
       !currentUser?.ver_todos_clientes &&
       currentUser?.perfil !== 'entregador');
-  const canEditOrders = !currentUser || Boolean(currentUser.editar_pedidos);
+  const canEditOrders = !currentUser || isSeller || Boolean(currentUser.editar_pedidos);
   const canDeleteOrders = !currentUser || Boolean(currentUser.excluir_pedidos);
-  const canChangeStatus = !currentUser || Boolean(currentUser.mudar_status_entrega);
+  const canChangeStatus = !currentUser || isSeller || Boolean(currentUser.mudar_status_entrega);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -469,10 +469,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
           <div className="text-xs text-muted tabular-nums whitespace-nowrap shrink-0">
             <strong className="text-ink">{filteredOrders.length}</strong>{' '}
-            {filteredOrders.length === 1 ? 'pedido' : 'pedidos'} · Ativos:{' '}
-            <strong className="font-mono-num text-primary">
-              {formatBRL(totalFilteredValue)}
-            </strong>
+            {filteredOrders.length === 1 ? 'pedido' : 'pedidos'}
+            {!isSeller && (
+              <>
+                {' '}· Ativos:{' '}
+                <strong className="font-mono-num text-primary">
+                  {formatBRL(totalFilteredValue)}
+                </strong>
+              </>
+            )}
           </div>
         </div>
       </div>

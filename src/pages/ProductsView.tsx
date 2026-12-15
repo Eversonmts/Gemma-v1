@@ -22,7 +22,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onProductsChanged,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
-  const canEditProducts = !currentUser || Boolean(currentUser.editar_produtos_estoque);
+  const canEditProducts = isAdmin;
   const [products, setProducts] = useState<Produto[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -261,10 +261,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            Produtos & Estoque
+            {isAdmin ? 'Produtos & Estoque' : 'Catálogo de Produtos'}
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Produtos Raiz controlam o estoque físico; Kits calculam disponibilidade em tempo real.
+            {isAdmin
+              ? 'Produtos Raiz controlam o estoque físico; Kits calculam disponibilidade em tempo real.'
+              : 'Consulte preços de venda, variações e quantidade disponível para pedidos.'}
           </p>
         </div>
 
@@ -299,13 +301,18 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
 
         <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border self-start overflow-x-auto max-w-full">
-          {(
-            [
-              { id: 'ativos', label: 'Ativos' },
-              { id: 'raiz', label: 'Raiz' },
-              { id: 'kits', label: 'Kits' },
-              { id: 'todos', label: 'Todos' },
-            ] as const
+          {(isAdmin
+            ? ([
+                { id: 'ativos', label: 'Ativos' },
+                { id: 'raiz', label: 'Raiz' },
+                { id: 'kits', label: 'Kits' },
+                { id: 'todos', label: 'Todos' },
+              ] as const)
+            : ([
+                { id: 'ativos', label: 'Disponíveis' },
+                { id: 'kits', label: 'Kits' },
+                { id: 'todos', label: 'Todos' },
+              ] as const)
           ).map((tab) => (
             <button
               key={tab.id}
@@ -332,7 +339,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         <div className="bg-white rounded-2xl border border-border px-6 py-12 text-center">
           <p className="text-sm font-semibold text-ink">Nenhum produto encontrado</p>
           <p className="text-xs text-muted mt-1">
-            Toque em "Novo Produto" para cadastrar um Produto Raiz ou Kit.
+            {canEditProducts
+              ? 'Toque em "Novo Produto" para cadastrar um Produto Raiz ou Kit.'
+              : 'Nenhum produto correspondente ao filtro selecionado.'}
           </p>
         </div>
       ) : (
@@ -343,9 +352,59 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               ? products.find((r) => r.id === p.produto_raiz_id)
               : null;
             const availableStock = getProductAvailableStock(p, products);
-            const margin = (Number(p.preco_venda) || 0) - (Number(p.preco_custo) || 0);
+            const margin = isAdmin
+              ? (Number(p.preco_venda) || 0) - (Number(p.preco_custo) || 0)
+              : 0;
             const lowStock = availableStock <= 5;
             const qtyPerKit = Math.max(1, Number(p.quantidade_por_kit) || 1);
+
+            if (!isAdmin) {
+              return (
+                <article
+                  key={p.id}
+                  className={`bg-white rounded-2xl border border-border p-5 flex flex-col justify-between gap-4 ${
+                    p.ativo === false || availableStock === 0 ? 'opacity-70' : ''
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <h3 className="font-display text-base font-bold text-ink truncate">
+                      {p.nome}
+                    </h3>
+                    <p className="text-xs text-muted">
+                      Variação: <strong className="text-ink">{p.variacao || 'Padrão'}</strong>
+                      {isKit ? ` · Kit (${qtyPerKit} un)` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-border">
+                    <span className="text-xs font-medium text-muted">Preço de Venda</span>
+                    <span className="font-mono-num text-lg font-bold text-primary">
+                      {formatBRL(p.preco_venda)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-border">
+                    <span className="text-xs font-semibold text-muted flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5 text-muted shrink-0" />
+                      Disponível / Em Estoque
+                    </span>
+                    <span
+                      className={`font-mono-num text-sm font-bold whitespace-nowrap ${
+                        availableStock === 0
+                          ? 'text-red-600'
+                          : lowStock
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {availableStock === 0
+                        ? 'Sem estoque'
+                        : `${availableStock} ${availableStock === 1 ? 'unidade' : 'unidades'}`}
+                    </span>
+                  </div>
+                </article>
+              );
+            }
 
             return (
               <article
@@ -399,39 +458,30 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
 
                 {/* Prices & Margin (Cost & Profit strictly Admin-only) */}
-                {isAdmin ? (
-                  <div className="grid grid-cols-3 gap-2 pt-3 border-t border-border">
-                    <div>
-                      <p className="text-[11px] text-muted">Venda</p>
-                      <p className="font-mono-num text-sm font-bold text-ink">
-                        {formatBRL(p.preco_venda)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-muted">Custo</p>
-                      <p className="font-mono-num text-sm font-semibold text-muted">
-                        {formatBRL(p.preco_custo)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-muted">Lucro/un</p>
-                      <p
-                        className={`font-mono-num text-sm font-bold ${
-                          margin >= 0 ? 'text-primary' : 'text-red-600'
-                        }`}
-                      >
-                        {formatBRL(margin)}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between pt-3 border-t border-border">
-                    <span className="text-xs font-medium text-muted">Preço de Venda</span>
-                    <span className="font-mono-num text-base font-bold text-primary">
+                <div className="grid grid-cols-3 gap-2 pt-3 border-t border-border">
+                  <div>
+                    <p className="text-[11px] text-muted">Venda</p>
+                    <p className="font-mono-num text-sm font-bold text-ink">
                       {formatBRL(p.preco_venda)}
-                    </span>
+                    </p>
                   </div>
-                )}
+                  <div>
+                    <p className="text-[11px] text-muted">Custo</p>
+                    <p className="font-mono-num text-sm font-semibold text-muted">
+                      {formatBRL(p.preco_custo)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-muted">Lucro/un</p>
+                    <p
+                      className={`font-mono-num text-sm font-bold ${
+                        margin >= 0 ? 'text-primary' : 'text-red-600'
+                      }`}
+                    >
+                      {formatBRL(margin)}
+                    </p>
+                  </div>
+                </div>
 
                 {/* Physical Root Stock vs Virtual Kit Stock */}
                 {isKit ? (
@@ -484,7 +534,6 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         }`}
                       >
                         {p.estoque_atual}
-                        {!canEditProducts && ' un'}
                       </span>
                       {canEditProducts && (
                         <button
@@ -505,8 +554,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
       )}
 
-      {/* Create/Edit Modal */}
-      {isModalOpen && (
+      {/* Create/Edit Modal (Admin only) */}
+      {canEditProducts && isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
           <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />

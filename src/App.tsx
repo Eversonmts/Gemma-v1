@@ -141,13 +141,13 @@ function clearAuthParamsFromAddressBar() {
 }
 
 function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
+  if (user.perfil === 'vendedor') {
+    return ['painel', 'pedidos', 'historico', 'produtos', 'clientes'];
+  }
+
   const tabs: AppTab[] = [];
   if (user.ver_dashboard) tabs.push('painel');
-  if (
-    user.ver_financeiro &&
-    user.perfil !== 'vendedor' &&
-    user.perfil !== 'entregador'
-  ) {
+  if (user.ver_financeiro && user.perfil !== 'entregador') {
     tabs.push('financeiro');
   }
   if (
@@ -198,6 +198,7 @@ export default function App() {
   const [editingOrder, setEditingOrder] = useState<Pedido | null>(null);
   const [createdOrderSummary, setCreatedOrderSummary] =
     useState<CreatedOrderSummary | null>(null);
+  const [orderFocus, setOrderFocus] = useState<{ date: string; key: number } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const mountedRef = useRef(true);
@@ -560,7 +561,8 @@ export default function App() {
   }
 
   const isAdmin = currentUser.perfil === 'admin';
-  const canCreateOrders = Boolean(currentUser.criar_pedidos);
+  const isSeller = currentUser.perfil === 'vendedor';
+  const canCreateOrders = Boolean(currentUser.criar_pedidos) || isSeller;
   const canSeeDashboard = allowedTabs.includes('painel');
   const canSeeFinance = allowedTabs.includes('financeiro');
   const canSeeOrders = allowedTabs.includes('pedidos');
@@ -576,8 +578,8 @@ export default function App() {
   };
 
   const openEditOrder = (order: Pedido) => {
-    if (!currentUser.editar_pedidos) return;
-    if (currentUser.perfil === 'vendedor' && order.vendedor_id !== currentUser.id) return;
+    if (!currentUser.editar_pedidos && !isSeller) return;
+    if (isSeller && order.vendedor_id !== currentUser.id) return;
     setPreselectedClient(null);
     setEditingOrder(order);
     setIsNewOrderOpen(true);
@@ -587,6 +589,9 @@ export default function App() {
     triggerRefresh();
     if (summary) {
       setCreatedOrderSummary(summary);
+      if (summary.dataEntrega) {
+        setOrderFocus({ date: summary.dataEntrega.slice(0, 10), key: Date.now() });
+      }
     }
     if (!editingOrder && canSeeOrders) {
       setActiveTab('pedidos');
@@ -732,6 +737,7 @@ export default function App() {
           <OrdersView
             refreshTrigger={refreshTrigger}
             currentUser={currentUser}
+            orderFocus={orderFocus}
             onOpenNewOrder={() => openNewOrder(null)}
             onEditOrder={openEditOrder}
             onOrderUpdated={triggerRefresh}
@@ -768,7 +774,6 @@ export default function App() {
             currentUser={currentUser}
             onSubTabChange={setClientsSubTab}
             onStartOrderForClient={(client) => openNewOrder(client)}
-            onImmediateOrderCreated={handleOrderCreated}
             onClientsChanged={triggerRefresh}
           />
         )}
@@ -780,66 +785,90 @@ export default function App() {
           aria-label="Navegação inferior"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-border pb-safe"
         >
-          <div className="flex items-center justify-around h-16 px-2">
-            {mobileNavItems.slice(0, 2).map((item) => {
-              const Icon = item.icon;
-              const active =
-                activeTab === item.id ||
-                (item.id === 'pedidos' && activeTab === 'historico') ||
-                (item.id === 'painel' && activeTab === 'financeiro');
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
-                    active ? 'text-primary' : 'text-muted'
-                  }`}
-                >
-                  <Icon className="w-5 h-5" />
-                  <span className="text-[11px] font-semibold tracking-tight">
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
+          {isSeller ? (
+            <div className="flex items-center justify-around h-16 px-1">
+              {desktopNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
+                      active ? 'text-primary' : 'text-muted'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                    <span className="text-[10px] font-semibold tracking-tight">
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center justify-around h-16 px-2">
+              {mobileNavItems.slice(0, 2).map((item) => {
+                const Icon = item.icon;
+                const active =
+                  activeTab === item.id ||
+                  (item.id === 'pedidos' && activeTab === 'historico') ||
+                  (item.id === 'painel' && activeTab === 'financeiro');
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
+                      active ? 'text-primary' : 'text-muted'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                    <span className="text-[11px] font-semibold tracking-tight">
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
 
-            {canCreateOrders && (
-              <div className="flex items-center justify-center px-1">
-                <button
-                  type="button"
-                  onClick={() => openNewOrder(null)}
-                  className="min-h-[48px] min-w-[48px] px-3 rounded-2xl bg-primary text-white shadow-md flex flex-col items-center justify-center active:scale-95 transition-transform cursor-pointer"
-                  aria-label="Novo Pedido"
-                >
-                  <Plus className="w-5 h-5" />
-                  <span className="text-[10px] font-bold leading-none mt-0.5 whitespace-nowrap">
-                    Pedido
-                  </span>
-                </button>
-              </div>
-            )}
+              {canCreateOrders && (
+                <div className="flex items-center justify-center px-1">
+                  <button
+                    type="button"
+                    onClick={() => openNewOrder(null)}
+                    className="min-h-[48px] min-w-[48px] px-3 rounded-2xl bg-primary text-white shadow-md flex flex-col items-center justify-center active:scale-95 transition-transform cursor-pointer"
+                    aria-label="Novo Pedido"
+                  >
+                    <Plus className="w-5 h-5" />
+                    <span className="text-[10px] font-bold leading-none mt-0.5 whitespace-nowrap">
+                      Pedido
+                    </span>
+                  </button>
+                </div>
+              )}
 
-            {mobileNavItems.slice(2, 4).map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
-                    active ? 'text-primary' : 'text-muted'
-                  }`}
-                >
-                  <Icon className="w-5 h-5" />
-                  <span className="text-[11px] font-semibold tracking-tight">
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+              {mobileNavItems.slice(2, 4).map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
+                      active ? 'text-primary' : 'text-muted'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                    <span className="text-[11px] font-semibold tracking-tight">
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </nav>
       )}
 

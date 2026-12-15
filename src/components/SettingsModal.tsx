@@ -23,12 +23,13 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { EQUIPE_PROFILE_COLUMNS } from '../lib/authProfile';
 import {
-  createSellerViaEdgeFunction,
-  setSellerActiveViaEdgeFunction,
+  createSellerOrDriverDirect,
+  setSellerActiveDirect,
+  updateTeamMemberDirect,
 } from '../lib/sellerAdminApi';
 import {
   ResetSellerPasswordErrorKind,
-  resetSellerPasswordViaEdgeFunction,
+  sendSellerPasswordResetEmail,
 } from '../lib/sellerPasswordResetApi';
 import {
   EquipePermission,
@@ -222,11 +223,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     getDefaultPermissionsForRole('vendedor')
   );
 
-  // Simplified Add Seller flow (via protected Edge Function)
+  // Add Seller / Driver flow (Auth signUp sem sessao + insert direto em usuarios_equipe)
   const [isAddingSeller, setIsAddingSeller] = useState(false);
   const [sellerNome, setSellerNome] = useState('');
   const [sellerEmail, setSellerEmail] = useState('');
   const [sellerPassword, setSellerPassword] = useState('');
+  const [sellerRole, setSellerRole] = useState<'vendedor' | 'entregador'>('vendedor');
   const [showSellerPassword, setShowSellerPassword] = useState(false);
   const [sellerPerms, setSellerPerms] = useState<PermissionsMap>(() =>
     getDefaultPermissionsForRole('vendedor')
@@ -234,12 +236,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [savingSeller, setSavingSeller] = useState(false);
   const [sellerFormError, setSellerFormError] = useState<string | null>(null);
 
-  // Admin Reset Seller Password flow (via protected Edge Function)
+  // Send Password Reset Email flow (supabase.auth.resetPasswordForEmail)
   const [resetPasswordMember, setResetPasswordMember] =
     useState<UsuarioEquipe | null>(null);
-  const [newSellerPassword, setNewSellerPassword] = useState('');
-  const [confirmSellerPassword, setConfirmSellerPassword] = useState('');
-  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
   const [resetPasswordError, setResetPasswordError] = useState<{
     kind: ResetSellerPasswordErrorKind;
@@ -301,10 +300,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAuditError(null);
     setIsAddingSeller(false);
     setSellerPassword('');
+    setSellerRole('vendedor');
     setSellerFormError(null);
     setResetPasswordMember(null);
-    setNewSellerPassword('');
-    setConfirmSellerPassword('');
     setResetPasswordError(null);
     loadTeamUsers();
   }, [isOpen, isAdmin, loadTeamUsers]);
@@ -388,7 +386,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSavingMember(true);
     setTeamError(null);
     try {
-      // Never write senha or auth_user_id from the UI
       const payload: Record<string, any> = {
         nome: cleanNome,
         email: cleanEmail,
@@ -412,33 +409,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       };
 
       if (editingMemberId) {
-        const previousMember = teamUsers.find((m) => m.id === editingMemberId);
-        const isLinkedSeller =
-          memberPerfil === 'vendedor' && Boolean(previousMember?.auth_user_id);
-        const statusChanged =
-          previousMember && (previousMember.ativo !== false) !== memberAtivo;
+        const updateRes = await updateTeamMemberDirect({
+          memberId: editingMemberId,
+          nome: cleanNome,
+          email: cleanEmail,
+          perfil: memberPerfil,
+          ativo: memberAtivo,
+          permissions: perms,
+        });
 
-        const { error } = await supabase
-          .from('usuarios_equipe')
-          .update(payload)
-          .eq('id', editingMemberId);
-        if (error) {
-          setTeamError(extractSupabaseError(error));
-          return;
-        }
-
-        if (isLinkedSeller && statusChanged) {
-          const syncRes = await setSellerActiveViaEdgeFunction({
-            memberId: editingMemberId,
-            ativo: memberAtivo,
+        if (!updateRes.ok) {
+          setTeamError({
+            message: updateRes.error || 'Erro ao atualizar membro em usuarios_equipe.',
           });
-          if (!syncRes.ok) {
-            setTeamError({
-              message:
-                syncRes.error ||
-                'Dados salvos, mas não foi possível sincronizar o bloqueio no Supabase Auth.',
-            });
-          }
+          return;
         }
 
         toast.success('Membro atualizado com sucesso');
@@ -449,7 +433,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           return;
         }
         toast.success(
-          'Cadastro interno criado. Vincule o usuário correspondente no Supabase Auth para liberar o login.'
+          'Cadastro interno criado em usuarios_equipe. Utilize "Adicionar vendedor/entregador" para criar já vinculado ao login.'
         );
       }
 
@@ -470,6 +454,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSellerNome('');
     setSellerEmail('');
     setSellerPassword('');
+    setSellerRole('vendedor');
     setShowSellerPassword(false);
     setSellerPerms(getDefaultPermissionsForRole('vendedor'));
     setSellerFormError(null);
@@ -482,8 +467,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSellerFormError(null);
   };
 
+  const handleSellerRoleChange = (nextRole: 'vendedor' | 'entregador') => {
+    setSellerRole(nextRole);
+    setSellerPerms(getDefaultPermissionsForRole(nextRole));
+  };
+
   const toggleSellerPerm = (key: PermissionKey) => {
-    if (SELLER_RESTRICTED_PERMISSIONS.has(key)) return;
+    if (sellerRole === 'vendedor' && SELLER_RESTRICTED_PERMISSIONS.has(key)) return;
     setSellerPerms((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
@@ -493,7 +483,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const cleanEmail = sellerEmail.trim().toLowerCase();
 
     if (cleanNome.length < 2) {
-      setSellerFormError('Informe o nome completo do vendedor.');
+      setSellerFormError('Informe o nome completo.');
       return;
     }
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -510,21 +500,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTeamError(null);
 
     try {
-      const result = await createSellerViaEdgeFunction({
+      const result = await createSellerOrDriverDirect({
         nome: cleanNome,
         email: cleanEmail,
         password: sellerPassword,
-        permissions: {
-          ...sellerPerms,
-          ver_financeiro: false,
-          lancar_despesas: false,
-          ver_todos_clientes: false,
-        },
+        perfil: sellerRole,
+        permissions:
+          sellerRole === 'vendedor'
+            ? {
+                ...sellerPerms,
+                ver_financeiro: false,
+                lancar_despesas: false,
+                ver_todos_clientes: false,
+              }
+            : {
+                ...sellerPerms,
+                ver_financeiro: false,
+                lancar_despesas: false,
+              },
       });
 
       if (!result.ok) {
         setSellerFormError(
-          result.error || 'Não foi possível cadastrar o vendedor.'
+          result.error || 'Não foi possível cadastrar o membro.'
         );
         return;
       }
@@ -534,13 +532,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSellerEmail('');
       setIsAddingSeller(false);
       toast.success(
-        result.message || 'Vendedor cadastrado e pronto para acessar com e-mail e senha!'
+        result.message || 'Cadastro concluído e pronto para acessar com e-mail e senha!'
       );
       await loadTeamUsers();
       onConfigChanged();
     } catch (err: any) {
       setSellerFormError(
-        err?.message || 'Erro inesperado ao cadastrar vendedor.'
+        err?.message || 'Erro inesperado ao cadastrar membro.'
       );
     } finally {
       setSavingSeller(false);
@@ -551,9 +549,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAuditMember(null);
     setIsAddingSeller(false);
     setResetPasswordMember(member);
-    setNewSellerPassword('');
-    setConfirmSellerPassword('');
-    setShowResetPassword(false);
     setResetPasswordError(null);
   };
 
@@ -561,49 +556,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     if (!resetPasswordMember) return;
 
-    if (newSellerPassword.length < 6) {
-      setResetPasswordError({
-        kind: 'validation',
-        message: 'A nova senha deve ter pelo menos 6 caracteres.',
-      });
-      return;
-    }
-    if (newSellerPassword !== confirmSellerPassword) {
-      setResetPasswordError({
-        kind: 'validation',
-        message: 'As senhas digitadas não coincidem.',
-      });
-      return;
-    }
-
     setResettingPassword(true);
     setResetPasswordError(null);
 
     try {
-      const result = await resetSellerPasswordViaEdgeFunction({
-        memberId: resetPasswordMember.id,
-        newPassword: newSellerPassword,
+      const result = await sendSellerPasswordResetEmail({
+        email: resetPasswordMember.email,
       });
 
       if (!result.ok) {
         setResetPasswordError({
           kind: result.errorKind || 'password_update',
           message:
-            result.error || 'Não foi possível redefinir a senha do vendedor.',
+            result.error || 'Não foi possível enviar o e-mail de redefinição.',
         });
         return;
       }
 
-      setNewSellerPassword('');
-      setConfirmSellerPassword('');
       setResetPasswordMember(null);
-      toast.success(result.message || 'Senha do vendedor redefinida com sucesso.');
+      toast.success(
+        result.message || 'E-mail de redefinição de senha enviado com sucesso.'
+      );
     } catch (err: any) {
       setResetPasswordError({
         kind: 'communication',
         message:
           err?.message ||
-          'Erro inesperado de comunicação ao tentar redefinir a senha.',
+          'Erro inesperado de comunicação ao solicitar redefinição de senha.',
       });
     } finally {
       setResettingPassword(false);
@@ -623,7 +602,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTeamError(null);
 
     try {
-      const result = await setSellerActiveViaEdgeFunction({
+      const result = await setSellerActiveDirect({
         memberId: member.id,
         ativo: nextAtivo,
       });
@@ -631,7 +610,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!result.ok) {
         setTeamError({
           message:
-            result.error || 'Não foi possível atualizar o acesso do vendedor.',
+            result.error || 'Não foi possível atualizar o status de acesso.',
         });
         return;
       }
@@ -646,7 +625,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onConfigChanged();
     } catch (err: any) {
       setTeamError(
-        extractSupabaseError(err, 'Erro ao alterar o acesso do vendedor')
+        extractSupabaseError(err, 'Erro ao alterar o acesso do membro')
       );
     } finally {
       setTogglingAccessId(null);
@@ -822,7 +801,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
           ) : isAddingSeller ? (
-            /* Simplified Add Seller View (Admin Only -> Protected Edge Function) */
+            /* Add Seller / Driver View (Direct signUp without session + insert usuarios_equipe) */
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -838,10 +817,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-ink truncate flex items-center gap-1.5">
                       <UserPlus className="w-4 h-4 text-primary shrink-0" />
-                      Adicionar vendedor
+                      Adicionar vendedor / entregador
                     </h3>
                     <p className="text-[11px] text-muted truncate">
-                      Cria a conta no Supabase Auth e libera o acesso imediato com e-mail e senha.
+                      Cria a conta no Supabase Auth sem sair da sessão atual e grava direto em usuarios_equipe.
                     </p>
                   </div>
                 </div>
@@ -858,22 +837,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <form onSubmit={handleCreateSeller} className="space-y-4">
                 <div className="p-4 rounded-2xl bg-slate-50 border border-border space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-muted">
-                      Nome completo *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      autoFocus
-                      placeholder="Ex: Maria Silva"
-                      value={sellerNome}
-                      onChange={(e) => {
-                        setSellerNome(e.target.value);
-                        if (sellerFormError) setSellerFormError(null);
-                      }}
-                      className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-muted">
+                        Nome completo *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        placeholder="Ex: Maria Silva"
+                        value={sellerNome}
+                        onChange={(e) => {
+                          setSellerNome(e.target.value);
+                          if (sellerFormError) setSellerFormError(null);
+                        }}
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-muted">
+                        Função *
+                      </label>
+                      <select
+                        value={sellerRole}
+                        onChange={(e) =>
+                          handleSellerRoleChange(
+                            e.target.value as 'vendedor' | 'entregador'
+                          )
+                        }
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
+                      >
+                        <option value="vendedor">Vendedor</option>
+                        <option value="entregador">Entregador</option>
+                      </select>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -885,7 +884,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="email"
                         required
                         autoComplete="off"
-                        placeholder="vendedor@empresa.com"
+                        placeholder="usuario@empresa.com"
                         value={sellerEmail}
                         onChange={(e) => {
                           setSellerEmail(e.target.value);
@@ -932,23 +931,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* Seller Access Permissions */}
+                {/* Access Permissions */}
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-bold text-ink">
-                      Permissões de acesso do vendedor
+                      Permissões de acesso ({ROLE_LABEL[sellerRole]})
                     </p>
                     <span className="text-[11px] text-muted">
-                      Perfil: Vendedor · Status: Ativo
+                      Perfil: {ROLE_LABEL[sellerRole]} · Status: Ativo
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {PERMISSION_GROUPS.map((group) => {
-                      const sellerItems = group.items.filter(
-                        (item) => !SELLER_RESTRICTED_PERMISSIONS.has(item.key)
-                      );
-                      if (sellerItems.length === 0) return null;
+                      const allowedItems = group.items.filter((item) => {
+                        if (item.key === 'ver_financeiro' || item.key === 'lancar_despesas') {
+                          return false;
+                        }
+                        if (sellerRole === 'vendedor' && SELLER_RESTRICTED_PERMISSIONS.has(item.key)) {
+                          return false;
+                        }
+                        return true;
+                      });
+                      if (allowedItems.length === 0) return null;
                       return (
                         <div
                           key={group.title}
@@ -958,7 +963,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {group.title}
                           </p>
                           <div className="space-y-1.5">
-                            {sellerItems.map((item) => (
+                            {allowedItems.map((item) => (
                               <label
                                 key={item.key}
                                 className="flex items-start gap-2 text-xs text-ink cursor-pointer leading-snug"
@@ -994,13 +999,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="flex-1 min-h-[44px] px-4 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
-                    {savingSeller ? 'Criando vendedor...' : 'Criar Vendedor'}
+                    {savingSeller
+                      ? 'Cadastrando...'
+                      : sellerRole === 'entregador'
+                      ? 'Criar Entregador'
+                      : 'Criar Vendedor'}
                   </button>
                 </div>
               </form>
             </div>
           ) : resetPasswordMember ? (
-            /* Admin Reset Seller Password View */
+            /* Send Password Reset Email View */
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1008,8 +1017,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     onClick={() => {
                       setResetPasswordMember(null);
-                      setNewSellerPassword('');
-                      setConfirmSellerPassword('');
                       setResetPasswordError(null);
                     }}
                     disabled={resettingPassword}
@@ -1037,12 +1044,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   <p className="font-bold text-red-900">
                     {resetPasswordError.kind === 'communication'
-                      ? 'Falha de comunicação com o servidor'
-                      : resetPasswordError.kind === 'authorization'
-                      ? 'Erro de autorização'
+                      ? 'Falha de comunicação'
                       : resetPasswordError.kind === 'validation'
                       ? 'Dados inválidos'
-                      : 'Falha ao atualizar a senha'}
+                      : 'Não foi possível enviar o e-mail'}
                   </p>
                   <p className="font-medium leading-relaxed">
                     {resetPasswordError.message}
@@ -1054,61 +1059,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSubmit={handleResetSellerPassword}
                 className="p-4 rounded-2xl bg-slate-50 border border-border space-y-4"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-muted">
-                      Nova senha *
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showResetPassword ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        autoFocus
-                        autoComplete="new-password"
-                        placeholder="Mínimo 6 caracteres"
-                        value={newSellerPassword}
-                        onChange={(e) => {
-                          setNewSellerPassword(e.target.value);
-                          if (resetPasswordError) setResetPasswordError(null);
-                        }}
-                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowResetPassword((v) => !v)}
-                        className="min-h-[38px] min-w-[38px] absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-muted hover:text-ink cursor-pointer"
-                        aria-label={
-                          showResetPassword ? 'Ocultar senha' : 'Mostrar senha'
-                        }
-                      >
-                        {showResetPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-muted">
-                      Confirmar nova senha *
-                    </label>
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      placeholder="Repita a nova senha"
-                      value={confirmSellerPassword}
-                      onChange={(e) => {
-                        setConfirmSellerPassword(e.target.value);
-                        if (resetPasswordError) setResetPasswordError(null);
-                      }}
-                      className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
+                <div className="p-3 rounded-xl bg-white border border-border text-xs text-muted leading-relaxed">
+                  Será enviado um link oficial de recuperação de senha para{' '}
+                  <strong className="text-ink">{resetPasswordMember.email}</strong>{' '}
+                  via Supabase Auth, permitindo que o usuário defina uma nova senha com segurança.
                 </div>
 
                 <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -1116,8 +1070,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     onClick={() => {
                       setResetPasswordMember(null);
-                      setNewSellerPassword('');
-                      setConfirmSellerPassword('');
                       setResetPasswordError(null);
                     }}
                     disabled={resettingPassword}
@@ -1131,7 +1083,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="flex-1 min-h-[44px] px-4 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
                   >
                     <KeyRound className="w-4 h-4" />
-                    {resettingPassword ? 'Redefinindo...' : 'Salvar Nova Senha'}
+                    {resettingPassword
+                      ? 'Enviando e-mail...'
+                      : 'Enviar e-mail de redefinição'}
                   </button>
                 </div>
               </form>
@@ -1158,7 +1112,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="min-h-[38px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    Adicionar vendedor
+                    Adicionar vendedor / entregador
                   </button>
                 </div>
 
@@ -1173,7 +1127,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {teamUsers.map((u) => {
                       const isActiveAccount = u.ativo !== false;
                       const isAuthLinked = Boolean(u.auth_user_id);
-                      const isSeller = u.perfil === 'vendedor';
+                      const isSellerOrDriver =
+                        u.perfil === 'vendedor' || u.perfil === 'entregador';
                       const isToggling = togglingAccessId === u.id;
                       return (
                         <div
@@ -1220,12 +1175,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               Auditoria / Edições
                             </button>
 
-                            {isSeller && isAuthLinked && (
+                            {u.email && isAuthLinked && (
                               <button
                                 type="button"
                                 onClick={() => openResetPasswordModal(u)}
-                                title={`Redefinir senha de ${u.nome}`}
-                                aria-label={`Redefinir senha de ${u.nome}`}
+                                title={`Enviar redefinição de senha para ${u.nome}`}
+                                aria-label={`Enviar redefinição de senha para ${u.nome}`}
                                 className="h-8 px-2.5 rounded-lg border border-border bg-white text-ink text-[11px] font-semibold hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <KeyRound className="w-3.5 h-3.5 text-primary" />
@@ -1233,7 +1188,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </button>
                             )}
 
-                            {isSeller && u.id !== currentUser?.id && (
+                            {isSellerOrDriver && u.id !== currentUser?.id && (
                               <button
                                 type="button"
                                 onClick={() => void handleToggleSellerAccess(u)}

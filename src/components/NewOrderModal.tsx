@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, RotateCcw, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { Minus, Plus, RotateCcw, Search, ShoppingBag, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { formatBRL, resolveRootProductSpec, todayISO } from '../lib/format';
+import { cleanPhoneDigits, formatBRL, phonesMatch, resolveRootProductSpec, todayISO } from '../lib/format';
 import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
 import {
   concluirPedidoNoFinanceiro,
@@ -62,9 +62,23 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [originalItems, setOriginalItems] = useState<PedidoItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
-  const [clientMode, setClientMode] = useState<'cadastrado' | 'avulso'>('cadastrado');
+  const [clientMode, setClientMode] = useState<'cadastrado' | 'novo' | 'avulso'>('cadastrado');
   const [selectedClientId, setSelectedClientId] = useState('');
   const [avulsoNome, setAvulsoNome] = useState('');
+
+  // Inline "Novo Cliente" inside NewOrderModal
+  const [newCliTelefone, setNewCliTelefone] = useState('');
+  const [newCliNome, setNewCliNome] = useState('');
+  const [newCliTipo, setNewCliTipo] = useState<'final' | 'revenda'>('final');
+  const [newCliTaxaEntrega, setNewCliTaxaEntrega] = useState('0');
+  const [newCliPrecoRevenda, setNewCliPrecoRevenda] = useState('');
+  const [newCliEndereco, setNewCliEndereco] = useState('');
+  const [newCliBairro, setNewCliBairro] = useState('');
+  const [newCliObs, setNewCliObs] = useState('');
+  const [newCliSaving, setNewCliSaving] = useState(false);
+  const [newCliDuplicate, setNewCliDuplicate] = useState<Cliente | null>(null);
+  const [justSavedClientName, setJustSavedClientName] = useState<string | null>(null);
+
   const [taxaEntrega, setTaxaEntrega] = useState('0');
   const [custoEntregaReal, setCustoEntregaReal] = useState('0');
   const [custoEntregaCategoria, setCustoEntregaCategoria] = useState('Uber / Frete');
@@ -215,7 +229,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             const isRev = preselectedClient.tipo_cliente === 'revenda';
             setClientMode('cadastrado');
             setSelectedClientId(preselectedClient.id);
-            setTaxaEntrega(isRev ? '0' : String(preselectedClient.taxa_entrega_padrao ?? 0));
+            setTaxaEntrega(String(preselectedClient.taxa_entrega_padrao ?? 0));
             setFormaPagamento(isRev ? 'fiado' : 'pix');
             setStatusPagamento(isRev ? 'fiado' : 'pago');
           } else {
@@ -241,9 +255,49 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setProductSearch('');
     setReversingCostId(null);
     setReverseReason('');
+    setNewCliTelefone('');
+    setNewCliNome('');
+    setNewCliTipo('final');
+    setNewCliTaxaEntrega('0');
+    setNewCliPrecoRevenda('');
+    setNewCliEndereco('');
+    setNewCliBairro('');
+    setNewCliObs('');
+    setNewCliDuplicate(null);
+    setJustSavedClientName(null);
     costAppliedRef.current = false;
     load();
   }, [isOpen, preselectedClient, editingOrder, canManageOrderFinance]);
+
+  // Global silent phone anti-duplicate check when creating a new client inside NewOrderModal (NO vendedor_id filter)
+  useEffect(() => {
+    if (!isOpen || isEditing || clientMode !== 'novo') return;
+    const digits = cleanPhoneDigits(newCliTelefone);
+    if (digits.length < 8) {
+      setNewCliDuplicate(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const { data, error } = await supabase
+        .from('clientes')
+        .select(
+          'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+        );
+      if (cancelled || error || !data) return;
+      const found =
+        ((data || []) as unknown as Cliente[]).find((c) =>
+          phonesMatch(newCliTelefone, c.telefone)
+        ) || null;
+      setNewCliDuplicate(found);
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, isEditing, clientMode, newCliTelefone]);
 
   const selectedClient = useMemo(() => {
     if (clientMode !== 'cadastrado') return null;
@@ -277,12 +331,129 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     return 0;
   };
 
+  const applySelectedClientToOrder = (found: Cliente) => {
+    setClients((prev) => (prev.some((c) => c.id === found.id) ? prev : [found, ...prev]));
+    setClientMode('cadastrado');
+    setSelectedClientId(found.id);
+    const isRev = found.tipo_cliente === 'revenda';
+    setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
+    if (isRev) {
+      setFormaPagamento('fiado');
+      setStatusPagamento('fiado');
+    } else {
+      if (formaPagamento === 'fiado') setFormaPagamento('pix');
+      setStatusPagamento('pago');
+    }
+    setCart((prev) =>
+      prev.map((line) =>
+        line.produto
+          ? {
+              ...line,
+              precoUnitario: String(getDefaultSalePriceForClient(line.produto, found)),
+            }
+          : line
+      )
+    );
+  };
+
+  const handleSaveInlineClient = async () => {
+    if (newCliDuplicate) {
+      applySelectedClientToOrder(newCliDuplicate);
+      setJustSavedClientName(newCliDuplicate.nome);
+      toast.success(`Cliente "${newCliDuplicate.nome}" carregado no pedido sem duplicar!`);
+      return;
+    }
+
+    if (!newCliNome.trim()) {
+      toast.error('Informe o nome do cliente');
+      return;
+    }
+
+    const numericRevendaPrice = Number(String(newCliPrecoRevenda).replace(',', '.'));
+    if (newCliTipo === 'revenda' && (!numericRevendaPrice || numericRevendaPrice <= 0)) {
+      toast.error('Informe o preço padrão de revenda maior que zero');
+      return;
+    }
+
+    setNewCliSaving(true);
+    setModalError(null);
+    try {
+      // Immediate global check by phone before insert (NO vendedor_id filter)
+      if (cleanPhoneDigits(newCliTelefone).length >= 8) {
+        const { data: globalClients, error: globalErr } = await supabase
+          .from('clientes')
+          .select(
+            'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+          );
+
+        if (globalErr) {
+          setModalError(extractSupabaseError(globalErr));
+          return;
+        }
+
+        const existingByPhone =
+          ((globalClients || []) as unknown as Cliente[]).find((c) =>
+            phonesMatch(newCliTelefone, c.telefone)
+          ) || null;
+
+        if (existingByPhone) {
+          setNewCliDuplicate(existingByPhone);
+          applySelectedClientToOrder(existingByPhone);
+          setJustSavedClientName(existingByPhone.nome);
+          toast.success(
+            `Telefone já cadastrado: "${existingByPhone.nome}" carregado no pedido!`
+          );
+          return;
+        }
+      }
+
+      const payload = {
+        nome: newCliNome.trim(),
+        telefone: newCliTelefone.trim() || null,
+        endereco: newCliEndereco.trim() || null,
+        bairro: newCliBairro.trim() || null,
+        taxa_entrega_padrao:
+          newCliTipo === 'revenda'
+            ? 0
+            : Number(String(newCliTaxaEntrega).replace(',', '.')) || 0,
+        observacoes: newCliObs.trim() || null,
+        tipo_cliente: newCliTipo,
+        preco_padrao_revenda: newCliTipo === 'revenda' ? numericRevendaPrice : null,
+        saldo_devedor: 0,
+        vendedor_id: currentUser?.id || null,
+      };
+
+      const { data: createdClient, error } = await supabase
+        .from('clientes')
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error) {
+        setModalError(extractSupabaseError(error));
+        return;
+      }
+
+      if (createdClient) {
+        const saved = createdClient as Cliente;
+        applySelectedClientToOrder(saved);
+        setJustSavedClientName(saved.nome);
+        toast.success('Cliente salvo! Escolha os produtos abaixo para concluir o pedido.');
+      }
+    } catch (err: any) {
+      setModalError(extractSupabaseError(err, 'Erro ao salvar cliente'));
+    } finally {
+      setNewCliSaving(false);
+    }
+  };
+
   const handleSelectClient = (clientId: string) => {
     setSelectedClientId(clientId);
+    setJustSavedClientName(null);
     const found = clients.find((c) => c.id === clientId) || null;
     if (found) {
       const isRev = found.tipo_cliente === 'revenda';
-      setTaxaEntrega(isRev ? '0' : String(found.taxa_entrega_padrao ?? 0));
+      setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
       if (!isRev) {
         if (formaPagamento === 'fiado') setFormaPagamento('pix');
         setStatusPagamento('pago');
@@ -301,9 +472,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     }
   };
 
-  const handleSwitchClientMode = (mode: 'cadastrado' | 'avulso') => {
+  const handleSwitchClientMode = (mode: 'cadastrado' | 'novo' | 'avulso') => {
     setClientMode(mode);
-    if (mode === 'avulso') {
+    setJustSavedClientName(null);
+    if (mode === 'avulso' || mode === 'novo') {
       if (formaPagamento === 'fiado') setFormaPagamento('pix');
       setStatusPagamento('pago');
       setCart((prev) =>
@@ -314,8 +486,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         )
       );
     } else if (selectedClient) {
-      const isRev = selectedClient.tipo_cliente === 'revenda';
-      setTaxaEntrega(isRev ? '0' : String(selectedClient.taxa_entrega_padrao ?? 0));
+      setTaxaEntrega(String(selectedClient.taxa_entrega_padrao ?? 0));
       setCart((prev) =>
         prev.map((line) =>
           line.produto
@@ -530,9 +701,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     let clienteId: string | null = null;
     let clienteNome = '';
 
+    if (clientMode === 'novo') {
+      toast.error('Clique em "Salvar Cliente" antes de confirmar o pedido');
+      return;
+    }
+
     if (clientMode === 'cadastrado') {
       if (!selectedClient) {
-        toast.error('Selecione um cliente cadastrado ou use "Avulso"');
+        toast.error('Selecione um cliente cadastrado, cadastre em "Novo Cliente" ou use "Avulso"');
         return;
       }
       clienteId = selectedClient.id;
@@ -1027,7 +1203,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-5 h-5 text-primary" />
             <h2 className="font-display text-lg font-bold text-ink">
-              {isEditing ? 'Editar Pedido' : 'Novo Pedido'}
+              {isEditing ? 'Editar Pedido' : 'Novo Pedido de Entrega'}
             </h2>
           </div>
           <button
@@ -1048,7 +1224,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
           {/* Cliente */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-semibold text-muted">Cliente</label>
               <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-border">
                 <button
@@ -1060,6 +1236,18 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 >
                   Cadastrado
                 </button>
+                {!isEditing && (
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchClientMode('novo')}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer inline-flex items-center gap-1 ${
+                      clientMode === 'novo' ? 'bg-white text-primary shadow-xs' : 'text-muted'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Novo Cliente
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSwitchClientMode('avulso')}
@@ -1073,21 +1261,173 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             </div>
 
             {clientMode === 'cadastrado' ? (
-              <select
-                value={selectedClientId}
-                onChange={(e) => handleSelectClient(e.target.value)}
-                disabled={loadingData}
-                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-              >
-                <option value="">Selecione um cliente...</option>
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nome}
-                    {c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
-                    {c.bairro ? ` (${c.bairro})` : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="space-y-2">
+                {(justSavedClientName || (!isEditing && preselectedClient && selectedClient?.id === preselectedClient.id)) && selectedClient && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium">
+                    Cliente <strong>{justSavedClientName || selectedClient.nome}</strong> selecionado · o pedido iniciará como <strong>Pendente</strong> para rota de entrega.
+                  </div>
+                )}
+                <select
+                  value={selectedClientId}
+                  onChange={(e) => handleSelectClient(e.target.value)}
+                  disabled={loadingData}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                >
+                  <option value="">Selecione um cliente...</option>
+                  {clients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nome}
+                      {c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
+                      {c.bairro ? ` (${c.bairro})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : clientMode === 'novo' ? (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-border space-y-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-muted">
+                    Telefone / WhatsApp *
+                  </label>
+                  <input
+                    type="tel"
+                    placeholder="(41) 99999-9999"
+                    value={newCliTelefone}
+                    onChange={(e) => setNewCliTelefone(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                {newCliDuplicate && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 text-xs text-amber-950">
+                      <UserCheck className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold">
+                          Cliente já cadastrado: {newCliDuplicate.nome}
+                        </p>
+                        <p className="text-amber-800">
+                          Este telefone já existe no sistema. Carregue-o sem duplicar.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        applySelectedClientToOrder(newCliDuplicate);
+                        setJustSavedClientName(newCliDuplicate.nome);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-950 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Usar Cliente
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 p-1 bg-white rounded-xl border border-border">
+                  <button
+                    type="button"
+                    onClick={() => setNewCliTipo('final')}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer ${
+                      newCliTipo === 'final' ? 'bg-ink text-white' : 'text-muted'
+                    }`}
+                  >
+                    Cliente Final
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewCliTipo('revenda');
+                      setNewCliTaxaEntrega('0');
+                    }}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer ${
+                      newCliTipo === 'revenda' ? 'bg-ink text-white' : 'text-muted'
+                    }`}
+                  >
+                    Cliente Revenda
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-muted">Nome *</label>
+                    <input
+                      type="text"
+                      placeholder="Nome completo..."
+                      value={newCliNome}
+                      onChange={(e) => setNewCliNome(e.target.value)}
+                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+
+                  {newCliTipo === 'revenda' ? (
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-muted">
+                        Preço Revenda (R$) *
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        inputMode="decimal"
+                        placeholder="Ex: 24,00"
+                        value={newCliPrecoRevenda}
+                        onChange={(e) => setNewCliPrecoRevenda(e.target.value)}
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-muted">
+                        Taxa Entrega Padrão (R$)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        value={newCliTaxaEntrega}
+                        onChange={(e) => setNewCliTaxaEntrega(e.target.value)}
+                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    placeholder="Endereço (rua, número...)"
+                    value={newCliEndereco}
+                    onChange={(e) => setNewCliEndereco(e.target.value)}
+                    className="w-full min-h-[40px] px-3.5 py-2 bg-white border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Bairro"
+                    value={newCliBairro}
+                    onChange={(e) => setNewCliBairro(e.target.value)}
+                    className="w-full min-h-[40px] px-3.5 py-2 bg-white border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <input
+                  type="text"
+                  placeholder="Observações do cliente (opcional)..."
+                  value={newCliObs}
+                  onChange={(e) => setNewCliObs(e.target.value)}
+                  className="w-full min-h-[40px] px-3.5 py-2 bg-white border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                />
+
+                <button
+                  type="button"
+                  disabled={newCliSaving}
+                  onClick={handleSaveInlineClient}
+                  className="w-full min-h-[44px] rounded-xl bg-primary text-white text-sm font-semibold hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                >
+                  {newCliSaving ? 'Salvando Cliente...' : 'Salvar Cliente'}
+                </button>
+              </div>
             ) : (
               <input
                 type="text"
