@@ -8,8 +8,14 @@ export type ResellerLedgerType = 'entrega_fiado' | 'pagamento';
 export type MovementType = 'entrada' | 'saida' | 'estorno';
 export type FinancialAccount = 'mercadorias' | 'entregas';
 export type PeriodFilter = 'hoje' | 'semana' | 'mes';
-export type HistoryPeriodFilter = 'hoje' | 'semana' | 'mes' | 'personalizado';
-export type HistoryStatusFilter = 'todos' | 'entregue' | 'cancelado' | 'fiado';
+export type HistoryPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
+export type HistoryStatusFilter =
+  | 'todos'
+  | 'pendente'
+  | 'em_rota'
+  | 'entregue'
+  | 'cancelado'
+  | 'fiado';
 export type TeamRole = 'admin' | 'vendedor' | 'entregador';
 
 export type EquipePermission =
@@ -161,6 +167,11 @@ export interface FinanceiroSaldos {
   total_a_receber: number;
   total_pendente_classificacao: number;
   qtd_pendente_classificacao: number;
+}
+
+export interface FinanceiroValorEstoque {
+  valor_total_venda: number;
+  total_unidades_estoque: number;
 }
 
 export interface FinanceiroSaldoFiado {

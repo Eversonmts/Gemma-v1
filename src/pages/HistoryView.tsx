@@ -7,6 +7,7 @@ import {
   Search,
   Trash2,
   Truck,
+  User,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -70,6 +71,13 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   cancelado: 'Cancelado',
 };
 
+const STATUS_BADGE_CLASSES: Record<OrderStatus, string> = {
+  pendente: 'bg-amber-50 text-amber-800 border-amber-200',
+  em_rota: 'bg-blue-50 text-blue-700 border-blue-200',
+  entregue: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  cancelado: 'bg-red-50 text-red-700 border-red-200',
+};
+
 export const HistoryView: React.FC<HistoryViewProps> = ({
   refreshTrigger,
   currentUser = null,
@@ -78,14 +86,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onBackToOrders,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [sellers, setSellers] = useState<Array<{ id: string; nome: string }>>([]);
   const [deliveryResultsMap, setDeliveryResultsMap] = useState<
     Record<string, FinanceiroResultadoEntrega>
   >({});
   const [loading, setLoading] = useState(true);
-  const [period, setPeriod] = useState<HistoryPeriodFilter>('mes');
+  const [period, setPeriod] = useState<HistoryPeriodFilter>('todos');
   const [customStart, setCustomStart] = useState(todayISO());
   const [customEnd, setCustomEnd] = useState(todayISO());
   const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>('todos');
+  const [sellerFilter, setSellerFilter] = useState<string>('todos');
   const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
@@ -118,18 +128,23 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       let query = supabase
         .from('pedidos')
         .select(orderSelect)
-        .order('data_entrega', { ascending: false })
         .order('created_at', { ascending: false });
 
       if (restrictBySeller && currentUser?.id) {
         query = query.eq('vendedor_id', currentUser.id);
       }
 
-      const [ordersRes, deliveryRes] = await Promise.all([
+      const [ordersRes, deliveryRes, sellersRes] = await Promise.all([
         query,
         canSeeFinance
           ? fetchFinanceiroResultadoEntregas()
           : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
+        !restrictBySeller
+          ? supabase
+              .from('usuarios_equipe')
+              .select('id, nome')
+              .order('nome', { ascending: true })
+          : Promise.resolve({ data: [], error: null }),
       ]);
 
       if (ordersRes.error) {
@@ -139,6 +154,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
       setSupabaseError(null);
       setOrders((ordersRes.data || []) as unknown as Pedido[]);
+
+      if (!sellersRes.error && sellersRes.data) {
+        setSellers(
+          (sellersRes.data as Array<{ id: string; nome: string }>).filter(
+            (s) => s.id && s.nome
+          )
+        );
+      }
+
       if (deliveryRes.ok && deliveryRes.data) {
         const nextMap: Record<string, FinanceiroResultadoEntrega> = {};
         for (const item of deliveryRes.data) {
@@ -254,6 +278,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   };
 
   const activeRange = useMemo(() => {
+    if (period === 'todos') return null;
     if (period === 'personalizado') {
       const start = customStart <= customEnd ? customStart : customEnd;
       const end = customStart <= customEnd ? customEnd : customStart;
@@ -262,32 +287,80 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return getPeriodRange(period);
   }, [period, customStart, customEnd]);
 
-  const filteredOrders = useMemo(() => {
+  const sellerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sellers) {
+      map.set(s.id, s.nome);
+    }
+    for (const o of orders) {
+      if (o.vendedor_id && o.vendedor_nome && !map.has(o.vendedor_id)) {
+        map.set(o.vendedor_id, o.vendedor_nome);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([id, nome]) => ({ id, nome }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [sellers, orders]);
+
+  const baseScopedOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((o) => {
       if (restrictBySeller && currentUser) {
         if (o.vendedor_id !== currentUser.id) return false;
+      } else if (sellerFilter !== 'todos') {
+        if (o.vendedor_id !== sellerFilter) return false;
       }
 
-      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
-      if (d < activeRange.start || d > activeRange.end) return false;
-
-      const isFiado =
-        o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
-      if (statusFilter === 'entregue' && o.status !== 'entregue') return false;
-      if (statusFilter === 'cancelado' && o.status !== 'cancelado') return false;
-      if (statusFilter === 'fiado' && !isFiado) return false;
+      if (activeRange) {
+        const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+        if (d < activeRange.start || d > activeRange.end) return false;
+      }
 
       if (!q) return true;
       const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
       return (
         o.cliente_nome?.toLowerCase().includes(q) ||
+        o.vendedor_nome?.toLowerCase().includes(q) ||
         o.clientes?.bairro?.toLowerCase().includes(q) ||
         o.clientes?.endereco?.toLowerCase().includes(q) ||
         itemsText.toLowerCase().includes(q)
       );
     });
-  }, [orders, activeRange, statusFilter, search, restrictBySeller, currentUser]);
+  }, [orders, activeRange, sellerFilter, search, restrictBySeller, currentUser]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<HistoryStatusFilter, number> = {
+      todos: baseScopedOrders.length,
+      pendente: 0,
+      em_rota: 0,
+      entregue: 0,
+      cancelado: 0,
+      fiado: 0,
+    };
+    for (const o of baseScopedOrders) {
+      if (o.status === 'pendente') counts.pendente += 1;
+      else if (o.status === 'em_rota') counts.em_rota += 1;
+      else if (o.status === 'entregue') counts.entregue += 1;
+      else if (o.status === 'cancelado') counts.cancelado += 1;
+      if (o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado') {
+        counts.fiado += 1;
+      }
+    }
+    return counts;
+  }, [baseScopedOrders]);
+
+  const filteredOrders = useMemo(() => {
+    return baseScopedOrders.filter((o) => {
+      const isFiado =
+        o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
+      if (statusFilter === 'pendente' && o.status !== 'pendente') return false;
+      if (statusFilter === 'em_rota' && o.status !== 'em_rota') return false;
+      if (statusFilter === 'entregue' && o.status !== 'entregue') return false;
+      if (statusFilter === 'cancelado' && o.status !== 'cancelado') return false;
+      if (statusFilter === 'fiado' && !isFiado) return false;
+      return true;
+    });
+  }, [baseScopedOrders, statusFilter]);
 
   const totalFilteredValue = useMemo(
     () =>
@@ -378,10 +451,48 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       )}
 
       <div className="bg-white rounded-2xl border border-border p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          {/* Filtro rápido de Status */}
           <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
             {(
               [
+                { id: 'todos', label: 'Todos' },
+                { id: 'pendente', label: 'Pendentes' },
+                { id: 'em_rota', label: 'Em Rota' },
+                { id: 'entregue', label: 'Entregues' },
+                { id: 'cancelado', label: 'Cancelados' },
+                { id: 'fiado', label: 'Fiado' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setStatusFilter(item.id)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                  statusFilter === item.id
+                    ? 'bg-ink text-white shadow-xs'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                <span>{item.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums ${
+                    statusFilter === item.id
+                      ? 'bg-white/20 text-white'
+                      : 'bg-white text-ink border border-border'
+                  }`}
+                >
+                  {statusCounts[item.id]}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Filtro de Período */}
+          <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
+            {(
+              [
+                { id: 'todos', label: 'Todo Período' },
                 { id: 'hoje', label: 'Hoje' },
                 { id: 'semana', label: 'Esta Semana' },
                 { id: 'mes', label: 'Este Mês' },
@@ -392,33 +503,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setPeriod(item.id)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   period === item.id
                     ? 'bg-white text-ink shadow-xs'
-                    : 'text-muted hover:text-ink'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
-            {(
-              [
-                { id: 'todos', label: 'Todos' },
-                { id: 'entregue', label: 'Entregues' },
-                { id: 'cancelado', label: 'Cancelados' },
-                { id: 'fiado', label: 'Fiado' },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setStatusFilter(item.id)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  statusFilter === item.id
-                    ? 'bg-ink text-white shadow-xs'
                     : 'text-muted hover:text-ink'
                 }`}
               >
@@ -462,10 +549,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por cliente, item, endereço ou bairro..."
+              placeholder="Buscar por cliente, vendedor, item, endereço ou bairro..."
               className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
             />
           </div>
+
+          {!restrictBySeller && (
+            <select
+              aria-label="Filtrar por vendedor"
+              value={sellerFilter}
+              onChange={(e) => setSellerFilter(e.target.value)}
+              className="min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer"
+            >
+              <option value="todos">Todos os Vendedores</option>
+              {sellerOptions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.nome}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="text-xs text-muted tabular-nums whitespace-nowrap shrink-0">
             <strong className="text-ink">{filteredOrders.length}</strong>{' '}
@@ -507,37 +610,34 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               .filter(Boolean)
               .join(' — ');
 
-            const statusColor =
-              order.status === 'entregue'
-                ? 'text-emerald-700'
-                : order.status === 'cancelado'
-                ? 'text-red-600'
-                : order.status === 'em_rota'
-                ? 'text-primary'
-                : 'text-amber-700';
-
             return (
               <article
                 key={order.id}
                 className="bg-white rounded-2xl border border-border p-5 space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <h3 className="font-display text-base font-bold text-ink">
-                      {order.cliente_nome}
-                    </h3>
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-base font-bold text-ink">
+                        {order.cliente_nome}
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${
+                          STATUS_BADGE_CLASSES[order.status] ||
+                          'bg-slate-100 text-ink border-border'
+                        }`}
+                      >
+                        {STATUS_LABEL[order.status] || order.status}
+                      </span>
+                    </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span className="tabular-nums font-semibold text-ink">
-                        {formatShortDate(order.data_entrega)}
+                        Entrega: {formatShortDate(order.data_entrega)}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className={isRevenda ? 'text-primary font-semibold' : ''}>
                         {isRevenda ? 'Cliente Revenda' : 'Cliente Final'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className={`font-semibold ${statusColor}`}>
-                        Entrega: {STATUS_LABEL[order.status]}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span
@@ -547,6 +647,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       >
                         {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento} (
                         {isFiado ? 'Em Fiado' : 'Pago'})
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-ink font-medium">
+                        <User className="w-3.5 h-3.5 text-muted" />
+                        Lançado por: {order.vendedor_nome || 'Administrador / Sistema'}
                       </span>
                     </div>
 

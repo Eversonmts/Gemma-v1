@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  Boxes,
   CheckCircle2,
   Eye,
   Filter,
@@ -21,11 +22,13 @@ import {
   checkFinanceiroPodeOperar,
   classificarLancamentoExtrato,
   EMPTY_FINANCEIRO_SALDOS,
+  EMPTY_FINANCEIRO_VALOR_ESTOQUE,
   estornarLancamentoFinanceiro,
   fetchFinanceiroExtrato,
   fetchFinanceiroResultadoEntregas,
   fetchFinanceiroSaldos,
   fetchFinanceiroSaldosFiado,
+  fetchFinanceiroValorEstoque,
   lancarMovimentacaoManual,
   registrarPagamentoFiado,
 } from '../lib/financeApi';
@@ -35,6 +38,7 @@ import {
   FinanceiroResultadoEntrega,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
+  FinanceiroValorEstoque,
   MovementType,
   Pedido,
   UsuarioEquipe,
@@ -108,6 +112,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   const [canOperateRPC, setCanOperateRPC] = useState(false);
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
+  const [valorEstoque, setValorEstoque] = useState<FinanceiroValorEstoque>(
+    EMPTY_FINANCEIRO_VALOR_ESTOQUE
+  );
   const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
   const [resultadosEntrega, setResultadosEntrega] = useState<
@@ -174,10 +181,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     setLoading(true);
     try {
-      const [podeOpRes, saldosRes, extratoRes, fiadoRes, entregasRes, pedRes] =
+      const [podeOpRes, saldosRes, estoqueRes, extratoRes, fiadoRes, entregasRes, pedRes] =
         await Promise.all([
           checkFinanceiroPodeOperar(currentUser),
           fetchFinanceiroSaldos(),
+          fetchFinanceiroValorEstoque(),
           fetchFinanceiroExtrato({ limit: 400 }),
           fetchFinanceiroSaldosFiado(),
           fetchFinanceiroResultadoEntregas({ limit: 300 }),
@@ -191,6 +199,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       if (!saldosRes.ok && saldosRes.error) {
         setSupabaseError(saldosRes.error);
+        return;
+      }
+      if (!estoqueRes.ok && estoqueRes.error) {
+        setSupabaseError(estoqueRes.error);
         return;
       }
       if (!extratoRes.ok && extratoRes.error) {
@@ -209,6 +221,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setSupabaseError(null);
       setCanOperateRPC(podeOpRes.ok ? Boolean(podeOpRes.data) : false);
       setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
+      setValorEstoque(estoqueRes.data || EMPTY_FINANCEIRO_VALOR_ESTOQUE);
       setExtrato(extratoRes.data || []);
       setSaldosFiado(fiadoRes.data || []);
       setResultadosEntrega(entregasRes.data || []);
@@ -585,97 +598,119 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* Cards de saldo por conta financeira (Mercadorias, Entregas, Resultado e Fiado) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-2xl border border-border">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted">Saldo de Mercadorias</span>
-            <Package className="w-4 h-4 text-primary" />
+      {/* 5 Cards claros e objetivos do Financeiro */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        {/* 1. Mercadoria em Estoque (Preço Final) */}
+        <div className="bg-white p-5 rounded-2xl border border-border flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-muted">
+              Mercadoria em Estoque (Preço Final)
+            </span>
+            <Boxes className="w-4 h-4 text-primary shrink-0" />
+          </div>
+          <p className="font-mono-num text-2xl font-bold text-ink mt-2">
+            {loading ? '—' : formatBRL(valorEstoque.valor_total_venda)}
+          </p>
+          <p className="text-xs text-muted mt-1.5 tabular-nums">
+            Valor potencial de venda ({valorEstoque.total_unidades_estoque} un. em estoque)
+          </p>
+        </div>
+
+        {/* 2. Conta Mercadorias (Caixa Produtos) */}
+        <div className="bg-white p-5 rounded-2xl border border-border flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-muted">
+              Conta Mercadorias (Caixa Produtos)
+            </span>
+            <Package className="w-4 h-4 text-primary shrink-0" />
           </div>
           <p
-            className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
+            className={`font-mono-num text-2xl font-bold mt-2 ${
               saldos.saldo_mercadorias >= 0 ? 'text-primary' : 'text-red-600'
             }`}
           >
             {loading ? '—' : formatBRL(saldos.saldo_mercadorias)}
           </p>
-          <p className="text-xs text-muted mt-1.5 tabular-nums">
-            Receitas: {formatBRL(saldos.receitas_mercadorias)} · Desp:{' '}
-            {formatBRL(saldos.despesas_mercadorias)}
+          <p className="text-xs text-muted mt-1.5">
+            Entradas de vendas pagas − Despesas de mercadorias
           </p>
         </div>
 
+        {/* 3. Conta Entregas (Caixa Frete/Motoboy) */}
         <div
-          className={`p-5 rounded-2xl border ${
+          className={`p-5 rounded-2xl border flex flex-col justify-between ${
             entregasDeficit ? 'bg-red-50/70 border-red-200' : 'bg-white border-border'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted">Saldo de Entregas</span>
+            <span className="text-xs font-semibold text-muted">
+              Conta Entregas (Caixa Frete/Motoboy)
+            </span>
             {entregasDeficit ? (
-              <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold uppercase">
+              <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold uppercase shrink-0">
                 Déficit
               </span>
             ) : (
-              <Truck className="w-4 h-4 text-emerald-600" />
+              <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
             )}
           </div>
           <p
-            className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
+            className={`font-mono-num text-2xl font-bold mt-2 ${
               entregasDeficit ? 'text-red-600' : 'text-ink'
             }`}
           >
             {loading ? '—' : formatBRL(saldos.saldo_entregas)}
           </p>
           <p
-            className={`text-xs mt-1.5 tabular-nums ${
-              entregasDeficit ? 'text-red-700 font-semibold' : 'text-muted'
+            className={`text-xs mt-1.5 ${
+              entregasDeficit ? 'text-red-700 font-medium' : 'text-muted'
             }`}
           >
-            {entregasDeficit
-              ? `Déficit de ${formatBRL(Math.abs(saldos.saldo_entregas))} (sem transferência)`
-              : `Taxas: ${formatBRL(saldos.receitas_entregas)} · Custos: ${formatBRL(saldos.despesas_entregas)}`}
+            Taxas de entrega recebidas − Custos com motoboy/entregas
           </p>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-border">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted">
-              Resultado Total (Caixa)
+        {/* 4. Caixa Total Consolidado */}
+        <div className="bg-white p-5 rounded-2xl border border-border flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-muted">
+              Caixa Total Consolidado
             </span>
-            <ArrowUpRight className="w-4 h-4 text-ink" />
+            <ArrowUpRight className="w-4 h-4 text-ink shrink-0" />
           </div>
           <p
-            className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
-              saldos.resultado_total >= 0 ? 'text-ink' : 'text-red-600'
+            className={`font-mono-num text-2xl font-bold mt-2 ${
+              saldos.saldo_mercadorias + saldos.saldo_entregas >= 0
+                ? 'text-ink'
+                : 'text-red-600'
             }`}
           >
-            {loading ? '—' : formatBRL(saldos.resultado_total)}
+            {loading
+              ? '—'
+              : formatBRL(saldos.saldo_mercadorias + saldos.saldo_entregas)}
           </p>
           <p className="text-xs text-muted mt-1.5">
-            Soma líquida de Mercadorias + Entregas
+            Dinheiro líquido disponível somando as duas contas
           </p>
         </div>
 
+        {/* 5. Total a Receber (Fiado) */}
         <button
           type="button"
           onClick={() => setActiveSubTab('fiado')}
-          className="text-left bg-amber-50/85 border border-amber-200 rounded-2xl p-5 hover:bg-amber-50 transition-colors cursor-pointer"
+          className="text-left bg-amber-50/85 border border-amber-200 rounded-2xl p-5 hover:bg-amber-50 transition-colors cursor-pointer flex flex-col justify-between"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 w-full">
             <span className="text-xs font-bold text-amber-900">
               Total a Receber (Fiado)
             </span>
-            <Wallet className="w-4 h-4 text-amber-800" />
+            <Wallet className="w-4 h-4 text-amber-800 shrink-0" />
           </div>
-          <p className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-950 mt-2">
+          <p className="font-mono-num text-2xl font-bold text-amber-950 mt-2">
             {loading ? '—' : formatBRL(saldos.total_a_receber)}
           </p>
-          <p className="text-xs text-amber-800 mt-1.5 tabular-nums">
-            {openFiadoList.length}{' '}
-            {openFiadoList.length === 1
-              ? 'revendedor com saldo em aberto'
-              : 'revendedores com saldo em aberto'}
+          <p className="text-xs text-amber-800 mt-1.5">
+            Saldo em aberto na carteira de clientes/revenda
           </p>
         </button>
       </div>

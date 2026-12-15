@@ -1182,7 +1182,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       if (createRes.financeWarning) {
         toast.error(createRes.financeWarning);
       } else {
-        toast.success('Pedido criado e estoque raiz atualizado');
+        toast.success('Pedido criado com sucesso');
       }
       onOrderCreated(createRes.summary);
       onClose();

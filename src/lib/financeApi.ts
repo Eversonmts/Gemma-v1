@@ -8,6 +8,7 @@ import {
   FinanceiroResultadoEntrega,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
+  FinanceiroValorEstoque,
   MovementType,
   OrderCompletionMode,
   PaymentMethod,
@@ -35,6 +36,11 @@ export const EMPTY_FINANCEIRO_SALDOS: FinanceiroSaldos = {
   total_a_receber: 0,
   total_pendente_classificacao: 0,
   qtd_pendente_classificacao: 0,
+};
+
+export const EMPTY_FINANCEIRO_VALOR_ESTOQUE: FinanceiroValorEstoque = {
+  valor_total_venda: 0,
+  total_unidades_estoque: 0,
 };
 
 const inFlightOrderCompletions = new Set<string>();
@@ -193,11 +199,74 @@ export function computeFinanceiroSaldos(
   };
 }
 
+export async function fetchFinanceiroValorEstoque(): Promise<
+  FinanceApiResult<FinanceiroValorEstoque>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('financeiro_valor_estoque')
+      .select('valor_total_venda, total_unidades_estoque')
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && data) {
+      return {
+        ok: true,
+        data: {
+          valor_total_venda: roundMoney(Number((data as any).valor_total_venda) || 0),
+          total_unidades_estoque: Math.max(
+            0,
+            Math.round(Number((data as any).total_unidades_estoque) || 0)
+          ),
+        },
+      };
+    }
+
+    const { data: prodsData, error: prodsErr } = await supabase
+      .from('produtos')
+      .select('preco_venda, estoque_atual, tipo_produto, ativo');
+
+    if (prodsErr) {
+      return { ok: false, error: extractSupabaseError(prodsErr) };
+    }
+
+    let valorTotalVenda = 0;
+    let totalUnidades = 0;
+    for (const p of (prodsData || []) as Array<{
+      preco_venda?: number | null;
+      estoque_atual?: number | null;
+      tipo_produto?: string | null;
+      ativo?: boolean | null;
+    }>) {
+      if (p.ativo === false || p.tipo_produto === 'kit') continue;
+      const units = Math.max(0, Number(p.estoque_atual) || 0);
+      const price = Math.max(0, Number(p.preco_venda) || 0);
+      totalUnidades += units;
+      valorTotalVenda = roundMoney(valorTotalVenda + units * price);
+    }
+
+    return {
+      ok: true,
+      data: {
+        valor_total_venda: valorTotalVenda,
+        total_unidades_estoque: Math.round(totalUnidades),
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao consultar valor do estoque'),
+    };
+  }
+}
+
 export async function fetchFinanceiroSaldos(): Promise<
   FinanceApiResult<FinanceiroSaldos>
 > {
   try {
-    const [extratoRes, clientesRes] = await Promise.all([
+    const [saldosViewRes, fiadoViewRes, extratoRes, clientesRes] = await Promise.all([
+      supabase.from('financeiro_saldos').select('*'),
+      supabase.from('financeiro_saldos_fiado').select('saldo_aberto'),
       supabase
         .from('financeiro_extrato')
         .select('id, tipo, conta_financeira, descricao, valor, estornado_de_id'),
@@ -214,12 +283,53 @@ export async function fetchFinanceiroSaldos(): Promise<
       return { ok: false, error: extractSupabaseError(clientesRes.error) };
     }
 
-    const saldos = computeFinanceiroSaldos(
+    const computed = computeFinanceiroSaldos(
       (extratoRes.data || []) as FinanceiroExtratoRow[],
       (clientesRes.data || []) as Array<{ saldo_devedor?: number | null }>
     );
 
-    return { ok: true, data: saldos };
+    let saldoMercadorias = computed.saldo_mercadorias;
+    let saldoEntregas = computed.saldo_entregas;
+
+    if (!saldosViewRes.error && Array.isArray(saldosViewRes.data) && saldosViewRes.data.length > 0) {
+      const rows = saldosViewRes.data as Array<Record<string, any>>;
+      const byAccount = new Map<string, Record<string, any>>();
+      for (const r of rows) {
+        if (r.conta_financeira) {
+          byAccount.set(String(r.conta_financeira), r);
+        }
+      }
+      const mercRow = byAccount.get('mercadorias');
+      const entRow = byAccount.get('entregas');
+      if (mercRow && mercRow.saldo_atual !== undefined && mercRow.saldo_atual !== null) {
+        saldoMercadorias = roundMoney(Number(mercRow.saldo_atual) || 0);
+      }
+      if (entRow && entRow.saldo_atual !== undefined && entRow.saldo_atual !== null) {
+        saldoEntregas = roundMoney(Number(entRow.saldo_atual) || 0);
+      }
+    }
+
+    let totalAReceber = computed.total_a_receber;
+    if (!fiadoViewRes.error && Array.isArray(fiadoViewRes.data)) {
+      const viewSum = roundMoney(
+        (fiadoViewRes.data as Array<{ saldo_aberto?: number | null }>).reduce(
+          (sum, row) => sum + Math.max(0, Number(row.saldo_aberto) || 0),
+          0
+        )
+      );
+      totalAReceber = viewSum;
+    }
+
+    return {
+      ok: true,
+      data: {
+        ...computed,
+        saldo_mercadorias: saldoMercadorias,
+        saldo_entregas: saldoEntregas,
+        resultado_total: roundMoney(saldoMercadorias + saldoEntregas),
+        total_a_receber: totalAReceber,
+      },
+    };
   } catch (err: any) {
     return {
       ok: false,

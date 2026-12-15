@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
-import { resolveRootProductSpec, todayISO } from './format';
+import { formatBRL, resolveRootProductSpec, todayISO } from './format';
+import { recordAuditLog } from './auditLog';
 import { lancarMovimentacaoManual } from './financeApi';
 import {
   Cliente,
@@ -234,21 +235,9 @@ export async function createOrderWithInventoryAndFiado(
       return { ok: false, error: extractSupabaseError(itemsErr) };
     }
 
-    // 4. Deduct Root Product stock
-    for (const [rootId, { root, units }] of newRootUnits.entries()) {
-      const currentStock = Math.max(0, Number(root.estoque_atual) || 0);
-      const nextStock = Math.max(0, currentStock - units);
-      const { error: stockErr } = await supabase
-        .from('produtos')
-        .update({ estoque_atual: nextStock })
-        .eq('id', rootId);
+    // Estoque é abatido automaticamente por trigger no banco de dados ao inserir em pedido_itens
 
-      if (stockErr) {
-        return { ok: false, error: extractSupabaseError(stockErr) };
-      }
-    }
-
-    // 5. If Fiado for reseller, record ledger entry and increment saldo_devedor
+    // 4. If Fiado for reseller, record ledger entry and increment saldo_devedor
     if (effectivePayStatus === 'fiado' && clienteId) {
       const { data: cliFresh, error: cliFetchErr } = await supabase
         .from('clientes')
@@ -316,6 +305,31 @@ export async function createOrderWithInventoryAndFiado(
           costRes.error?.message ||
           'Pedido salvo, mas não foi possível registrar o custo da entrega no financeiro.';
       }
+    }
+
+    const itensDetalhesAudit = resolvedItems
+      .map(
+        (l) =>
+          `${l.quantidade}x ${l.produtoNome} (${formatBRL(l.precoUnitario)})`
+      )
+      .join(', ');
+
+    const auditRes = await recordAuditLog({
+      currentUser,
+      entidade: 'pedido',
+      registroId: orderData.id,
+      registroReferencia: clienteNome,
+      changes: [
+        'Novo pedido criado (Status: Pendente)',
+        `Itens: ${itensDetalhesAudit}`,
+        `Valor Total: ${formatBRL(valorTotal)}`,
+      ],
+    });
+
+    if (!auditRes.ok && auditRes.error && !financeWarning) {
+      financeWarning =
+        auditRes.error.message ||
+        'Pedido salvo, mas não foi possível registrar a criação no histórico de auditoria.';
     }
 
     const itensLista = cartItems

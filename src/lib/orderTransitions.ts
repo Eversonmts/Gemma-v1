@@ -70,9 +70,7 @@ export async function transitionOrderStatus(
     // CAMINHO A: TRANSIÇÃO PARA 'ENTREGUE' -> INTEGRAÇÃO COM FINANCEIRO_EXTRATO
     // ------------------------------------------------------------------------
     if (willBeDelivered) {
-      const deductedRoots: Array<{ rootId: string; previousStock: number }> = [];
-
-      // Se estava cancelado e está sendo reativado direto para entregue, baixa estoque antes
+      // Se estava cancelado e está sendo reativado direto para entregue, valida estoque antes (a trigger do banco cuida da baixa)
       if (wasCanceled) {
         const [prodRes, itensRes] = await Promise.all([
           supabase.from('produtos').select('*'),
@@ -104,22 +102,6 @@ export async function transitionOrderStatus(
             };
           }
         }
-
-        for (const [rootId, units] of unitsByRoot.entries()) {
-          const root = allProducts.find((p) => p.id === rootId);
-          if (!root) continue;
-          const currentStock = Number(root.estoque_atual) || 0;
-          const nextStock = Math.max(0, currentStock - units);
-          const { error: stockErr } = await supabase
-            .from('produtos')
-            .update({ estoque_atual: nextStock })
-            .eq('id', rootId);
-
-          if (stockErr) {
-            return { ok: false, error: extractSupabaseError(stockErr) };
-          }
-          deductedRoots.push({ rootId, previousStock: currentStock });
-        }
       }
 
       const defaultMode: OrderCompletionMode = isFiado ? 'fiado' : 'total';
@@ -136,13 +118,6 @@ export async function transitionOrderStatus(
       );
 
       if (!finRes.ok) {
-        // Restaura estoque caso tenha sido baixado na reativação antes da conclusão falhar
-        for (const reverted of deductedRoots) {
-          await supabase
-            .from('produtos')
-            .update({ estoque_atual: reverted.previousStock })
-            .eq('id', reverted.rootId);
-        }
         return { ok: false, error: finRes.error };
       }
 
@@ -182,8 +157,8 @@ export async function transitionOrderStatus(
       }
     }
 
-    // Ajuste de estoque ao cancelar ou reativar pedido cancelado
-    if (wasCanceled !== willCancel) {
+    // Validação prévia apenas ao reativar pedido cancelado (a devolução/baixa real é feita por trigger no banco)
+    if (wasCanceled && !willCancel) {
       const [prodRes, itensRes] = await Promise.all([
         supabase.from('produtos').select('*'),
         supabase.from('pedido_itens').select('*').eq('pedido_id', order.id),
@@ -200,48 +175,18 @@ export async function transitionOrderStatus(
       const orderItems = (itensRes.data || []) as PedidoItem[];
       const unitsByRoot = aggregateRootUnits(orderItems, allProducts);
 
-      if (!wasCanceled && willCancel) {
-        for (const [rootId, units] of unitsByRoot.entries()) {
-          const root = allProducts.find((p) => p.id === rootId);
-          if (!root) continue;
-          const nextStock = (Number(root.estoque_atual) || 0) + units;
-          const { error: stockErr } = await supabase
-            .from('produtos')
-            .update({ estoque_atual: nextStock })
-            .eq('id', rootId);
-
-          if (stockErr) {
-            return { ok: false, error: extractSupabaseError(stockErr) };
-          }
-        }
-      } else if (wasCanceled && !willCancel) {
-        for (const [rootId, units] of unitsByRoot.entries()) {
-          const root = allProducts.find((p) => p.id === rootId);
-          if (!root) continue;
-          const currentStock = Number(root.estoque_atual) || 0;
-          if (units > currentStock) {
-            return {
-              ok: false,
-              error: {
-                message: `Estoque insuficiente em "${root.nome}" para reativar o pedido.`,
-                details: `Necessário: ${units} un · Disponível: ${currentStock} un`,
-              },
-            };
-          }
-        }
-
-        for (const [rootId, units] of unitsByRoot.entries()) {
-          const root = allProducts.find((p) => p.id === rootId);
-          if (!root) continue;
-          const nextStock = Math.max(0, (Number(root.estoque_atual) || 0) - units);
-          const { error: stockErr } = await supabase
-            .from('produtos')
-            .update({ estoque_atual: nextStock })
-            .eq('id', rootId);
-
-          if (stockErr) {
-            return { ok: false, error: extractSupabaseError(stockErr) };
-          }
+      for (const [rootId, units] of unitsByRoot.entries()) {
+        const root = allProducts.find((p) => p.id === rootId);
+        if (!root) continue;
+        const currentStock = Number(root.estoque_atual) || 0;
+        if (units > currentStock) {
+          return {
+            ok: false,
+            error: {
+              message: `Estoque insuficiente em "${root.nome}" para reativar o pedido.`,
+              details: `Necessário: ${units} un · Disponível: ${currentStock} un`,
+            },
+          };
         }
       }
     }
