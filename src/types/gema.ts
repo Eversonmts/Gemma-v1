@@ -62,6 +62,9 @@ export interface UsuarioEquipe {
   // Produtos & Estoque
   ver_produtos: boolean;
   editar_produtos_estoque: boolean;
+  // Recebimento de Comissões (Pix)
+  tipo_chave_pix?: string | null;
+  chave_pix?: string | null;
 }
 
 export interface Cliente {
@@ -250,16 +253,65 @@ export interface ComissaoFaixa {
 export interface FinanceiroComissaoVendedor {
   vendedor_id: string;
   vendedor_nome: string;
+  vendedor_ativo: boolean;
   ativo: boolean;
   mes_ref: string;
+  total_pedidos: number;
   pedidos_pendentes: number;
   pedidos_em_rota: number;
   pedidos_entregues: number;
   pedidos_cancelados: number;
+  volume_total_vendas: number;
   faixa_id?: string | null;
+  faixa_descricao?: string | null;
   qtd_min?: number | null;
   qtd_max?: number | null;
   valor_por_pedido: number;
   valor_comissao_total: number;
+}
+
+export interface FinanceiroComissaoSemanal {
+  vendedor_id: string;
+  vendedor_nome: string;
+  vendedor_ativo: boolean;
+  ativo: boolean;
+  perfil?: TeamRole | null;
+  tipo_chave_pix?: string | null;
+  chave_pix?: string | null;
+  ciclo_chave: string;
+  ciclo_inicio: string;
+  ciclo_fim: string;
+  ciclo_label: string;
+  total_pedidos: number;
+  pedidos_pendentes: number;
+  pedidos_em_rota: number;
+  pedidos_entregues: number;
+  pedidos_cancelados: number;
+  volume_total_vendas: number;
+  faixa_id?: string | null;
+  faixa_descricao?: string | null;
+  qtd_min?: number | null;
+  qtd_max?: number | null;
+  valor_por_pedido: number;
+  valor_comissao_total: number;
+  valor_ja_pago: number;
+  saldo_a_receber: number;
+  ganho_projetado_total: number;
+}
+
+export interface ComissaoPagamento {
+  id: string;
+  created_at: string;
+  vendedor_id: string;
+  ciclo_chave: string;
+  ciclo_inicio?: string | null;
+  ciclo_fim?: string | null;
+  ciclo_label?: string | null;
+  qtd_pedidos_pagos?: number | null;
+  valor_pago: number;
+  comprovante_url?: string | null;
+  comprovante_nome?: string | null;
+  observacao?: string | null;
+  pago_em?: string | null;
 }
 

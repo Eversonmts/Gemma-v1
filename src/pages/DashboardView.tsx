@@ -21,16 +21,18 @@ import {
   FinanceApiResult,
 } from '../lib/financeApi';
 import {
-  currentMonthISO,
   fetchComissaoFaixas,
-  fetchSellerCommissionSummary,
-  formatMonthLabel,
+  fetchSellerCommissionPayments,
+  fetchSellerWeeklyCommissions,
   formatTierRangeLabel,
+  getThursdayCycleRange,
+  isCurrentWeeklyCycle,
   resolveSellerTier,
 } from '../lib/commissionApi';
 import {
   ComissaoFaixa,
-  FinanceiroComissaoVendedor,
+  ComissaoPagamento,
+  FinanceiroComissaoSemanal,
   FinanceiroExtratoItem,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
@@ -59,6 +61,7 @@ interface DashboardViewProps {
   onOpenResellers: () => void;
   onOpenFinance?: () => void;
   onOpenOrders?: () => void;
+  onOpenEarnings?: () => void;
 }
 
 function getLastNDays(n: number): Array<{ iso: string; shortLabel: string; fullLabel: string }> {
@@ -90,13 +93,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenResellers,
   onOpenFinance,
   onOpenOrders,
+  onOpenEarnings,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
   const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
-  const [sellerCommission, setSellerCommission] =
-    useState<FinanceiroComissaoVendedor | null>(null);
+  const [sellerCycles, setSellerCycles] = useState<FinanceiroComissaoSemanal[]>([]);
+  const [sellerPayments, setSellerPayments] = useState<ComissaoPagamento[]>([]);
   const [commissionFaixas, setCommissionFaixas] = useState<ComissaoFaixa[]>([]);
   const [chartSource, setChartSource] = useState<'pedidos' | 'caixa'>('pedidos');
   const [loading, setLoading] = useState(true);
@@ -124,20 +128,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           setSaldos(EMPTY_FINANCEIRO_SALDOS);
           setSaldosFiado([]);
           setExtrato([]);
-          setSellerCommission(null);
+          setSellerCycles([]);
+          setSellerPayments([]);
           setCommissionFaixas([]);
           return;
         }
-        const currentMesRef = currentMonthISO();
-        const [ordersRes, commRes, faixasRes] = await Promise.all([
+        const [ordersRes, cyclesRes, paymentsRes, faixasRes] = await Promise.all([
           supabase
             .from('pedidos')
             .select('id, status, data_entrega, created_at, vendedor_id')
             .eq('vendedor_id', currentUser.id)
             .order('data_entrega', { ascending: false }),
           isSeller
-            ? fetchSellerCommissionSummary(currentUser.id, currentMesRef)
-            : Promise.resolve({ ok: true, data: null }),
+            ? fetchSellerWeeklyCommissions(currentUser.id)
+            : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
+          isSeller
+            ? fetchSellerCommissionPayments(currentUser.id)
+            : Promise.resolve({ ok: true, data: [] as ComissaoPagamento[] }),
           isSeller
             ? fetchComissaoFaixas()
             : Promise.resolve({ ok: true, data: [] as ComissaoFaixa[] }),
@@ -153,7 +160,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         setSaldos(EMPTY_FINANCEIRO_SALDOS);
         setSaldosFiado([]);
         setExtrato([]);
-        setSellerCommission(commRes.ok ? commRes.data ?? null : null);
+        setSellerCycles(cyclesRes.ok ? cyclesRes.data ?? [] : []);
+        setSellerPayments(paymentsRes.ok ? paymentsRes.data ?? [] : []);
         setCommissionFaixas(faixasRes.ok ? faixasRes.data ?? [] : []);
         return;
       }
@@ -201,7 +209,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
       setSaldosFiado(fiadoRes.data || []);
       setExtrato(extratoRes.ok ? extratoRes.data || [] : []);
-      setSellerCommission(null);
+      setSellerCycles([]);
+      setSellerPayments([]);
       setCommissionFaixas([]);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar visão geral.'));
@@ -253,55 +262,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [orders, currentUser?.id]);
 
   const sellerCommissionSummary = useMemo(() => {
-    const mesRef = currentMonthISO();
-    const entreguesNoMes =
-      sellerCommission !== null
-        ? sellerCommission.pedidos_entregues
-        : sellerMetrics.entreguesMes;
-    const pendentes =
-      sellerCommission !== null
-        ? sellerCommission.pedidos_pendentes
-        : sellerMetrics.pendentes;
-    const emRota =
-      sellerCommission !== null
-        ? sellerCommission.pedidos_em_rota
-        : sellerMetrics.emRota;
+    const fallbackCycle = getThursdayCycleRange();
+    const activeCycle =
+      sellerCycles.find((c) => isCurrentWeeklyCycle(c.ciclo_inicio, c.ciclo_fim)) ||
+      sellerCycles[0] ||
+      null;
+
+    const entreguesNoCiclo = activeCycle
+      ? activeCycle.pedidos_entregues
+      : sellerMetrics.ownOrders.filter((o) => {
+          if (o.status !== 'entregue') return false;
+          const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+          return d >= fallbackCycle.inicio && d <= fallbackCycle.fim;
+        }).length;
+
+    const pendentes = activeCycle
+      ? activeCycle.pedidos_pendentes
+      : sellerMetrics.pendentes;
+    const emRota = activeCycle ? activeCycle.pedidos_em_rota : sellerMetrics.emRota;
 
     const tierInfo = resolveSellerTier(
-      entreguesNoMes,
+      entreguesNoCiclo,
       commissionFaixas,
-      sellerCommission
+      activeCycle
     );
-    const valorPorPedido =
-      sellerCommission !== null
-        ? sellerCommission.valor_por_pedido
-        : tierInfo.currentTier?.valor_por_pedido ?? 0;
-    const comissaoTotal =
-      sellerCommission !== null
-        ? sellerCommission.valor_comissao_total
-        : Number((entreguesNoMes * valorPorPedido).toFixed(2));
+    const valorPorPedido = activeCycle
+      ? activeCycle.valor_por_pedido
+      : tierInfo.currentTier?.valor_por_pedido ?? 0;
+    const comissaoTotal = activeCycle
+      ? activeCycle.valor_comissao_total
+      : Number((entreguesNoCiclo * valorPorPedido).toFixed(2));
+    const saldoAReceber = activeCycle
+      ? activeCycle.saldo_a_receber
+      : comissaoTotal;
+    const ganhoProjetado = activeCycle
+      ? activeCycle.ganho_projetado_total
+      : Math.max(
+          comissaoTotal,
+          Number(((entreguesNoCiclo + pendentes + emRota) * valorPorPedido).toFixed(2))
+        );
+    const totalRecebido = sellerPayments.reduce(
+      (sum, p) => sum + (Number(p.valor_pago) || 0),
+      0
+    );
 
     const progressPercent = tierInfo.nextTier
       ? Math.min(
           100,
-          Math.round((entreguesNoMes / Math.max(1, tierInfo.nextTier.qtd_min)) * 100)
+          Math.round((entreguesNoCiclo / Math.max(1, tierInfo.nextTier.qtd_min)) * 100)
         )
-      : entreguesNoMes > 0
-      ? 100
-      : 0;
+      : entreguesNoCiclo > 0
+        ? 100
+        : 0;
 
     return {
-      mesLabel: formatMonthLabel(mesRef),
-      entreguesNoMes,
+      cicloLabel: activeCycle?.ciclo_label || fallbackCycle.label,
+      entreguesNoCiclo,
       pendentes,
       emRota,
       emAndamento: pendentes + emRota,
       valorPorPedido,
       comissaoTotal,
+      saldoAReceber,
+      ganhoProjetado,
+      totalRecebido,
       tierInfo,
       progressPercent,
     };
-  }, [sellerCommission, commissionFaixas, sellerMetrics]);
+  }, [sellerCycles, sellerPayments, commissionFaixas, sellerMetrics]);
 
   const adminOperationalSummary = useMemo(() => {
     const today = todayISO();
@@ -658,21 +686,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <StatCard
                   gradient
-                  label="Minha Comissão Acumulada (Mês)"
-                  value={formatBRL(sellerCommissionSummary.comissaoTotal)}
-                  helper={`${sellerCommissionSummary.entreguesNoMes} ${
-                    sellerCommissionSummary.entreguesNoMes === 1
-                      ? 'pedido entregue'
-                      : 'pedidos entregues'
-                  } × ${formatBRL(sellerCommissionSummary.valorPorPedido)}`}
+                  label="Saldo a Receber (Ciclo)"
+                  value={formatBRL(sellerCommissionSummary.saldoAReceber)}
+                  helper={`${sellerCommissionSummary.entreguesNoCiclo} ${
+                    sellerCommissionSummary.entreguesNoCiclo === 1
+                      ? 'entrega'
+                      : 'entregas'
+                  } × ${formatBRL(sellerCommissionSummary.valorPorPedido)} · Gerado: ${formatBRL(
+                    sellerCommissionSummary.comissaoTotal
+                  )}`}
                   icon={<Wallet className="w-5 h-5" />}
-                  actionHint={sellerCommissionSummary.mesLabel}
-                  onClick={() => onOpenOrders?.()}
+                  actionHint={sellerCommissionSummary.cicloLabel}
+                  onClick={() => (onOpenEarnings || onOpenOrders)?.()}
                 />
 
                 <StatCard
-                  label="Pedidos Finalizados (Mês)"
-                  value={String(sellerCommissionSummary.entreguesNoMes)}
+                  label="Pedidos Finalizados (Ciclo)"
+                  value={String(sellerCommissionSummary.entreguesNoCiclo)}
                   helper={
                     sellerCommissionSummary.tierInfo.nextTier
                       ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} ${
@@ -681,8 +711,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             : 'pedidos'
                         } para a próxima faixa`
                       : sellerCommissionSummary.tierInfo.currentTier
-                      ? 'Faixa máxima atingida!'
-                      : 'Pedidos entregues contam na comissão'
+                        ? 'Faixa máxima atingida!'
+                        : 'Pedidos entregues no ciclo Qui → Qua'
                   }
                   icon={<CheckCircle2 className="w-5 h-5" />}
                   tone="success"
@@ -690,18 +720,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 />
 
                 <StatCard
-                  label="Valor Atual por Pedido"
-                  value={formatBRL(sellerCommissionSummary.valorPorPedido)}
-                  helper={`Faixa atual: ${sellerCommissionSummary.tierInfo.rangeLabel}`}
+                  label="Previsibilidade do Ciclo"
+                  value={formatBRL(sellerCommissionSummary.ganhoProjetado)}
+                  helper={`Faixa: ${sellerCommissionSummary.tierInfo.rangeLabel} · ${formatBRL(
+                    sellerCommissionSummary.valorPorPedido
+                  )}/ped`}
                   icon={<Award className="w-5 h-5" />}
                   tone="purple"
-                  actionHint={
-                    sellerCommissionSummary.tierInfo.nextTier
-                      ? `Próx: ${formatBRL(
-                          sellerCommissionSummary.tierInfo.nextTier.valor_por_pedido
-                        )}`
-                      : undefined
-                  }
+                  actionHint={onOpenEarnings ? 'Meus Ganhos →' : undefined}
+                  onClick={onOpenEarnings}
                 />
 
                 <StatCard
@@ -719,9 +746,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <GemaCard className="flex flex-col justify-between gap-4">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <Badge tone="purple">Meta de Comissão</Badge>
+                      <Badge tone="purple">Meta Semanal</Badge>
                       <span className="text-xs font-semibold text-muted">
-                        {sellerCommissionSummary.mesLabel}
+                        {sellerCommissionSummary.cicloLabel}
                       </span>
                     </div>
                     <h2 className="font-display text-lg font-bold text-ink">
@@ -732,8 +759,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               : 'entregas'
                           } para subir de faixa!`
                         : sellerCommissionSummary.tierInfo.currentTier
-                        ? 'Você está na faixa máxima!'
-                        : 'Acompanhe sua evolução mensal'}
+                          ? 'Você está na faixa máxima!'
+                          : 'Acompanhe seu ciclo semanal (Qui → Qua)'}
                     </h2>
                     <p className="text-xs text-muted leading-relaxed">
                       {sellerCommissionSummary.tierInfo.nextTier ? (
@@ -752,7 +779,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           .
                         </>
                       ) : (
-                        'Cada pedido confirmado como Entregue soma diretamente na sua comissão do mês.'
+                        'Cada entrega dentro do ciclo Qui → Qua soma no seu pagamento via Pix toda sexta-feira.'
                       )}
                     </p>
                   </div>
@@ -763,8 +790,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <span className="text-muted">Progresso na meta</span>
                       <span className="font-mono-num text-primary">
                         {sellerCommissionSummary.tierInfo.nextTier
-                          ? `${sellerCommissionSummary.entreguesNoMes} / ${sellerCommissionSummary.tierInfo.nextTier.qtd_min}`
-                          : `${sellerCommissionSummary.entreguesNoMes} entregues`}
+                          ? `${sellerCommissionSummary.entreguesNoCiclo} / ${sellerCommissionSummary.tierInfo.nextTier.qtd_min}`
+                          : `${sellerCommissionSummary.entreguesNoCiclo} entregues`}
                       </span>
                     </div>
                     <div className="w-full h-2.5 rounded-full bg-surface-2 overflow-hidden border border-border">
@@ -775,10 +802,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
                   </div>
 
+                  {onOpenEarnings && (
+                    <Button
+                      variant="gradient"
+                      size="sm"
+                      onClick={onOpenEarnings}
+                      leftIcon={<Wallet className="w-4 h-4" />}
+                      className="w-full min-h-[42px]"
+                    >
+                      Ver Meus Ganhos, Pix e Comprovantes
+                    </Button>
+                  )}
+
                   {commissionFaixas.length > 0 && (
                     <div className="pt-2 border-t border-border space-y-1.5">
                       <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Faixas de Remuneração
+                        Faixas de Remuneração Semanal
                       </p>
                       <ul className="space-y-1.5">
                         {commissionFaixas.map((f) => {

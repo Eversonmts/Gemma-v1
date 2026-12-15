@@ -24,6 +24,8 @@ export const EQUIPE_PROFILE_COLUMNS = [
   'ver_historico_geral',
   'ver_produtos',
   'editar_produtos_estoque',
+  'tipo_chave_pix',
+  'chave_pix',
 ].join(', ');
 
 export interface ProfileLookupResult {

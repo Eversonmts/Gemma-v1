@@ -13,6 +13,7 @@ import {
   Settings,
   Truck,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
 import { GemaLogo } from './components/ui/GemaLogo';
@@ -25,6 +26,7 @@ import { OrdersView } from './pages/OrdersView';
 import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
+import { SellerEarningsView } from './pages/SellerEarningsView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -46,7 +48,14 @@ import {
   UsuarioEquipe,
 } from './types/gema';
 
-type AppTab = 'painel' | 'financeiro' | 'pedidos' | 'historico' | 'produtos' | 'clientes';
+type AppTab =
+  | 'painel'
+  | 'financeiro'
+  | 'pedidos'
+  | 'historico'
+  | 'produtos'
+  | 'clientes'
+  | 'ganhos';
 
 const LEGACY_AUTH_USER_KEY = 'gema_auth_user_v2';
 
@@ -151,7 +160,7 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   }
 
   if (user.perfil === 'vendedor') {
-    return ['painel', 'pedidos', 'historico', 'produtos', 'clientes'];
+    return ['painel', 'pedidos', 'historico', 'produtos', 'clientes', 'ganhos'];
   }
 
   const tabs: AppTab[] = [];
@@ -610,6 +619,7 @@ export default function App() {
   const canSeeHistory = allowedTabs.includes('historico');
   const canSeeProducts = allowedTabs.includes('produtos');
   const canSeeClients = allowedTabs.includes('clientes');
+  const canSeeEarnings = isSeller && allowedTabs.includes('ganhos');
 
   const openNewOrder = (client: Cliente | null = null) => {
     if (!canCreateOrders) return;
@@ -643,12 +653,20 @@ export default function App() {
   const allNavDefs: Array<{
     id: AppTab;
     label: string;
+    mobileLabel?: string;
     group: 'Principal' | 'Gestão';
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'painel', label: 'Painel', group: 'Principal', icon: BarChart3 },
     { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: Truck },
     { id: 'historico', label: 'Histórico', group: 'Principal', icon: History },
+    {
+      id: 'ganhos',
+      label: 'Meus Ganhos',
+      mobileLabel: 'Ganhos',
+      group: 'Principal',
+      icon: Wallet,
+    },
     { id: 'financeiro', label: 'Financeiro', group: 'Gestão', icon: DollarSign },
     { id: 'produtos', label: 'Produtos', group: 'Gestão', icon: Package },
     { id: 'clientes', label: 'Clientes', group: 'Gestão', icon: Users },
@@ -987,6 +1005,9 @@ export default function App() {
                 onOpenFinance={
                   canSeeFinance ? () => setActiveTab('financeiro') : undefined
                 }
+                onOpenEarnings={
+                  canSeeEarnings ? () => setActiveTab('ganhos') : undefined
+                }
                 onOpenResellers={() => {
                   if (canSeeClients) {
                     setClientsSubTab('revenda');
@@ -1056,6 +1077,17 @@ export default function App() {
               onClientsChanged={triggerRefresh}
             />
           )}
+
+          {canSeeEarnings && activeTab === 'ganhos' && (
+            <SellerEarningsView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              onProfileUpdated={triggerRefresh}
+              onOpenOrders={() => {
+                if (canSeeOrders) setActiveTab('pedidos');
+              }}
+            />
+          )}
         </main>
       </div>
 
@@ -1066,7 +1098,7 @@ export default function App() {
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 backdrop-blur-md border-t border-border pb-safe"
         >
           {isSeller ? (
-            <div className="flex items-center justify-around h-16 px-1">
+            <div className="flex items-center justify-around h-16 px-1 w-full max-w-full overflow-hidden">
               {desktopNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -1075,13 +1107,14 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer ${
+                    aria-label={item.label}
+                    className={`min-h-[44px] min-w-0 flex-1 px-0.5 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                       active ? 'text-primary' : 'text-muted'
                     }`}
                   >
-                    <Icon className="w-5 h-5" />
-                    <span className="text-[10px] font-semibold tracking-tight">
-                      {item.label}
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <span className="text-[9.5px] sm:text-[10px] font-semibold tracking-tight truncate w-full text-center">
+                      {item.mobileLabel || item.label}
                     </span>
                   </button>
                 );

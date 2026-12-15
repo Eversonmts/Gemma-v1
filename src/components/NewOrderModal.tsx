@@ -886,26 +886,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           }
         }
 
-        const stockMap = new Map<string, number>();
-        for (const p of latestProducts) {
-          stockMap.set(p.id, Math.max(0, Number(p.estoque_atual) || 0));
-        }
-
-        // Step 1: Restore old stock back to Root Product (if old order wasn't canceled)
-        if (editingOrder.status !== 'cancelado') {
-          for (const [rootId, unitsToRestore] of oldRootUnits.entries()) {
-            const restored = (stockMap.get(rootId) || 0) + unitsToRestore;
-            const { error: restoreErr } = await supabase
-              .from('produtos')
-              .update({ estoque_atual: restored })
-              .eq('id', rootId);
-            if (restoreErr) {
-              setModalError(extractSupabaseError(restoreErr));
-              return;
-            }
-            stockMap.set(rootId, restored);
-          }
-        }
+        // Estoque antigo e novo é reconciliado automaticamente pela trigger de pedido_itens no Supabase
 
         // Step 2: If previous order was fiado, subtract old valor_total from old client's saldo_devedor and clean revenda_pagamentos
         const oldIsFiado =
@@ -1066,21 +1047,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           return;
         }
 
-        // Step 5: Deduct new Root Product stock (if order is active)
-        if (editingOrder.status !== 'cancelado') {
-          for (const [rootId, { units }] of newRootUnits.entries()) {
-            const nextStock = Math.max(0, (stockMap.get(rootId) || 0) - units);
-            const { error: deductErr } = await supabase
-              .from('produtos')
-              .update({ estoque_atual: nextStock })
-              .eq('id', rootId);
-
-            if (deductErr) {
-              setModalError(extractSupabaseError(deductErr));
-              return;
-            }
-          }
-        }
+        // Baixa do novo estoque é executada pela trigger automática de pedido_itens no Supabase
 
         // Step 6: If updated order is active & fiado, add new valor_total to client saldo_devedor and record revenda_pagamentos
         if (

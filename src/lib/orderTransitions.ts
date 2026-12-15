@@ -355,37 +355,7 @@ export async function deleteOrderWithReversal(
       };
     }
 
-    if (wasActive) {
-      const [prodRes, itensRes] = await Promise.all([
-        supabase.from('produtos').select('*'),
-        supabase.from('pedido_itens').select('*').eq('pedido_id', order.id),
-      ]);
-
-      if (prodRes.error) {
-        return { ok: false, error: extractSupabaseError(prodRes.error) };
-      }
-      if (itensRes.error) {
-        return { ok: false, error: extractSupabaseError(itensRes.error) };
-      }
-
-      const allProducts = (prodRes.data || []) as Produto[];
-      const orderItems = (itensRes.data || []) as PedidoItem[];
-      const unitsByRoot = aggregateRootUnits(orderItems, allProducts);
-
-      for (const [rootId, units] of unitsByRoot.entries()) {
-        const root = allProducts.find((p) => p.id === rootId);
-        if (!root) continue;
-        const nextStock = (Number(root.estoque_atual) || 0) + units;
-        const { error: stockErr } = await supabase
-          .from('produtos')
-          .update({ estoque_atual: nextStock })
-          .eq('id', rootId);
-
-        if (stockErr) {
-          return { ok: false, error: extractSupabaseError(stockErr) };
-        }
-      }
-    }
+    // Estoque é devolvido automaticamente pela trigger do banco ao excluir pedido_itens
 
     if (isFiado && order.cliente_id) {
       const [cliRes, existingLedRes] = await Promise.all([
