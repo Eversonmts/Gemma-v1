@@ -296,7 +296,7 @@ export async function fetchFinanceiroSaldos(): Promise<
       const byAccount = new Map<string, Record<string, any>>();
       for (const r of rows) {
         if (r.conta_financeira) {
-          byAccount.set(String(r.conta_financeira), r);
+          byAccount.set(String(r.conta_financeira).trim().toLowerCase(), r);
         }
       }
       const mercRow = byAccount.get('mercadorias');

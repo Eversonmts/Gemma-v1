@@ -331,23 +331,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="bg-white p-5 rounded-2xl border border-border">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-muted">
-                  Resultado Total (Caixa)
+                  Resultado Total de Caixa
                 </span>
                 <ArrowUpRight className="w-4 h-4 text-ink" />
               </div>
               <p
                 className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
-                  saldos.resultado_total >= 0 ? 'text-ink' : 'text-red-600'
+                  saldos.saldo_mercadorias + saldos.saldo_entregas >= 0
+                    ? 'text-ink'
+                    : 'text-red-600'
                 }`}
               >
-                {loading ? '—' : formatBRL(saldos.resultado_total)}
+                {loading
+                  ? '—'
+                  : formatBRL(saldos.saldo_mercadorias + saldos.saldo_entregas)}
               </p>
               <button
                 type="button"
                 onClick={() => onOpenOrders?.()}
                 className="text-xs text-muted mt-1.5 hover:text-primary cursor-pointer text-left tabular-nums"
               >
-                Hoje: {formatBRL(adminOperationalSummary.totalVendasHoje)} (
+                Mercadorias + Entregas · Hoje: {formatBRL(adminOperationalSummary.totalVendasHoje)} (
                 {adminOperationalSummary.todayOrdersCount}{' '}
                 {adminOperationalSummary.todayOrdersCount === 1 ? 'pedido' : 'pedidos'})
               </button>

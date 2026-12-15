@@ -1197,9 +1197,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full sm:max-w-xl bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-full sm:max-w-xl bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-5 h-5 text-primary" />
             <h2 className="font-display text-lg font-bold text-ink">
@@ -1216,17 +1216,17 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 p-4 sm:p-6 space-y-5">
           <SupabaseErrorAlert
             error={modalError}
             onDismiss={() => setModalError(null)}
           />
 
           {/* Cliente */}
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-semibold text-muted">Cliente</label>
-              <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-border">
+              <div className="inline-flex flex-wrap p-0.5 bg-slate-100 rounded-lg border border-border max-w-full">
                 <button
                   type="button"
                   onClick={() => handleSwitchClientMode('cadastrado')}
@@ -1299,8 +1299,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </div>
 
                 {newCliDuplicate && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2 text-xs text-amber-950">
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap sm:flex-nowrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 text-xs text-amber-950 min-w-0">
                       <UserCheck className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
                       <div>
                         <p className="font-bold">
@@ -1349,19 +1349,19 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-semibold text-muted">Nome *</label>
                     <input
                       type="text"
                       placeholder="Nome completo..."
                       value={newCliNome}
                       onChange={(e) => setNewCliNome(e.target.value)}
-                      className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      className="w-full min-w-0 min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                     />
                   </div>
 
                   {newCliTipo === 'revenda' ? (
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <label className="block text-xs font-semibold text-muted">
                         Preço Revenda (R$) *
                       </label>
@@ -1373,11 +1373,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                         placeholder="Ex: 24,00"
                         value={newCliPrecoRevenda}
                         onChange={(e) => setNewCliPrecoRevenda(e.target.value)}
-                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                        className="w-full min-w-0 min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                       />
                     </div>
                   ) : (
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <label className="block text-xs font-semibold text-muted">
                         Taxa Entrega Padrão (R$)
                       </label>
@@ -1388,7 +1388,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                         inputMode="decimal"
                         value={newCliTaxaEntrega}
                         onChange={(e) => setNewCliTaxaEntrega(e.target.value)}
-                        className="w-full min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                        className="w-full min-w-0 min-h-[42px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                       />
                     </div>
                   )}
@@ -1598,8 +1598,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           </div>
 
           {/* Delivery fee & date */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5 min-w-0">
               <label className="block text-xs font-semibold text-muted">
                 Taxa de Entrega (R$)
               </label>
@@ -1610,26 +1610,26 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 inputMode="decimal"
                 value={taxaEntrega}
                 onChange={(e) => setTaxaEntrega(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0">
               <label className="block text-xs font-semibold text-muted">Data da Entrega</label>
               <input
                 type="date"
                 value={dataEntrega}
                 onChange={(e) => setDataEntrega(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               />
             </div>
           </div>
 
           {/* Custo real da entrega — EXCLUSIVO para Administrador / Financeiro autorizado */}
           {canManageOrderFinance && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-border space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-border space-y-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
                   <p className="text-xs font-bold text-ink">
                     Custo Real da Entrega (Conta Entregas)
                   </p>
@@ -1638,7 +1638,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   </p>
                 </div>
                 <span
-                  className={`font-mono-num text-xs font-bold px-2 py-1 rounded-lg border ${
+                  className={`font-mono-num text-xs font-bold px-2 py-1 rounded-lg border shrink-0 ${
                     totals.resultadoEntregaPreview >= 0
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                       : 'bg-red-50 text-red-700 border-red-200'
@@ -1693,13 +1693,13 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                             </div>
 
                             {reversingCostId === mov.id && (
-                              <div className="flex items-center gap-1.5 pt-1">
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 <input
                                   type="text"
                                   placeholder="Motivo do estorno..."
                                   value={reverseReason}
                                   onChange={(e) => setReverseReason(e.target.value)}
-                                  className="flex-1 min-h-[34px] px-2.5 bg-slate-50 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                                  className="flex-1 min-w-[140px] min-h-[34px] px-2.5 bg-slate-50 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
                                 />
                                 <button
                                   type="button"
@@ -1725,8 +1725,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-muted">
                     {isEditing && totals.custoRegistrado > 0
                       ? 'Adicionar custo extra (R$)'
@@ -1740,17 +1740,17 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                     placeholder="0,00"
                     value={custoEntregaReal}
                     onChange={(e) => setCustoEntregaReal(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-muted">
                     Categoria do custo
                   </label>
                   <select
                     value={custoEntregaCategoria}
                     onChange={(e) => setCustoEntregaCategoria(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
                   >
                     <option value="Uber / Frete">Uber / Frete</option>
                     <option value="Motoboy">Motoboy</option>
@@ -1850,8 +1850,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         </form>
 
         {/* Sticky Bottom Summary & Confirm CTA */}
-        <div className="px-6 py-4 border-t border-border bg-slate-50 space-y-3 shrink-0">
-          <div className="flex items-center justify-between text-xs text-muted">
+        <div className="px-4 sm:px-6 py-4 border-t border-border bg-slate-50 space-y-3 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
             <span>
               Produtos:{' '}
               <strong className="font-mono-num text-ink">

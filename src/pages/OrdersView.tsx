@@ -87,6 +87,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(
     () => orderFocus?.date || todayISO()
   );
+  const [showAllDates, setShowAllDates] = useState(false);
   const [statusTab, setStatusTab] = useState<OrderStatus>('pendente');
   const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -162,6 +163,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   useEffect(() => {
     if (orderFocus?.date) {
       setSelectedDate(orderFocus.date);
+      setShowAllDates(false);
       setStatusTab('pendente');
     }
   }, [orderFocus?.key, orderFocus?.date]);
@@ -269,10 +271,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   }, [orders, restrictBySeller, currentUser]);
 
   const ordersForDate = useMemo(() => {
+    if (showAllDates) return roleScopedOrders;
     return roleScopedOrders.filter(
       (o) => (o.data_entrega || '').slice(0, 10) === selectedDate
     );
-  }, [roleScopedOrders, selectedDate]);
+  }, [roleScopedOrders, selectedDate, showAllDates]);
 
   const counts = useMemo(() => {
     return ordersForDate.reduce(
@@ -311,7 +314,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     : null;
 
   return (
-    <div className="space-y-4">
+    <div className="w-full max-w-full space-y-4">
       {/* Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -405,13 +408,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       <div className="bg-white rounded-2xl border border-border p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Calendar className="w-4 h-4 text-primary shrink-0" />
-          <span className="text-xs font-semibold text-muted">Data da Rota:</span>
+          <span className="text-xs font-semibold text-muted">
+            {showAllDates ? 'Exibindo todas as datas' : 'Data da Rota:'}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
-            onClick={() => setSelectedDate((d) => shiftISO(d, -1))}
+            onClick={() => {
+              setShowAllDates(false);
+              setSelectedDate((d) => shiftISO(d, -1));
+            }}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
             aria-label="Dia anterior"
           >
@@ -422,29 +430,53 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             type="date"
             value={selectedDate}
             onChange={(e) => {
-              if (e.target.value) setSelectedDate(e.target.value);
+              if (e.target.value) {
+                setShowAllDates(false);
+                setSelectedDate(e.target.value);
+              }
             }}
-            className="min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary tabular-nums"
+            className={`min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary tabular-nums ${
+              showAllDates ? 'opacity-50' : ''
+            }`}
           />
 
           <button
             type="button"
-            onClick={() => setSelectedDate((d) => shiftISO(d, 1))}
+            onClick={() => {
+              setShowAllDates(false);
+              setSelectedDate((d) => shiftISO(d, 1));
+            }}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
             aria-label="Próximo dia"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
 
-          {!isToday && (
+          {(!isToday || showAllDates) && (
             <button
               type="button"
-              onClick={() => setSelectedDate(todayISO())}
+              onClick={() => {
+                setShowAllDates(false);
+                setSelectedDate(todayISO());
+              }}
               className="min-h-[44px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover cursor-pointer whitespace-nowrap"
             >
               Ir para Hoje
             </button>
           )}
+
+          <button
+            type="button"
+            aria-pressed={showAllDates}
+            onClick={() => setShowAllDates((prev) => !prev)}
+            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              showAllDates
+                ? 'bg-ink text-white border-ink shadow-xs'
+                : 'bg-slate-50 text-ink border-border hover:bg-slate-100'
+            }`}
+          >
+            Exibir Todos
+          </button>
         </div>
       </div>
 
@@ -486,7 +518,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar por cliente, bairro ou endereço nesta data..."
+          placeholder={
+            showAllDates
+              ? 'Buscar por cliente, bairro ou endereço em todas as datas...'
+              : 'Buscar por cliente, bairro ou endereço nesta data...'
+          }
           className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
         />
       </div>
@@ -501,19 +537,23 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       ) : filteredOrders.length === 0 ? (
         <div className="bg-white rounded-2xl border border-border px-6 py-10 text-center">
           <p className="text-sm font-semibold text-ink">
-            Nenhum pedido em "{STATUS_LABEL[statusTab]}" para {formatShortDate(selectedDate)}
+            {showAllDates
+              ? `Nenhum pedido em "${STATUS_LABEL[statusTab]}" encontrado`
+              : `Nenhum pedido em "${STATUS_LABEL[statusTab]}" para ${formatShortDate(selectedDate)}`}
           </p>
           <p className="text-xs text-muted mt-1">
-            Altere a data acima ou troque o filtro de status.
+            {showAllDates
+              ? 'Troque o filtro de status acima para consultar outros pedidos.'
+              : 'Altere a data acima, clique em "Exibir Todos" ou troque o filtro de status.'}
           </p>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-border overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="w-full max-w-full bg-white rounded-2xl border border-border overflow-hidden">
+          <div className="w-full max-w-full overflow-x-auto">
             <div className="min-w-[680px] divide-y divide-border">
               {/* Compact Table Header */}
               <div className="px-4 py-2 bg-slate-50 border-b border-border flex items-center gap-3 text-[11px] font-bold text-muted uppercase tracking-wide">
-                <span className="w-44 shrink-0">Cliente</span>
+                <span className="w-48 shrink-0">Cliente</span>
                 <span className="flex-1 min-w-[180px]">Endereço / Bairro</span>
                 <span className="w-[84px] shrink-0 text-center">Contato</span>
                 <span className="w-32 shrink-0">Status</span>
@@ -542,28 +582,36 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     className="px-4 py-2 flex items-center gap-3 hover:bg-slate-50/70 transition-colors"
                   >
                     {/* 1. Nome do Cliente */}
-                    <div className="w-44 shrink-0 min-w-0">
+                    <div className="w-48 shrink-0 min-w-0 space-y-0.5">
                       <p className="text-sm font-semibold text-ink truncate">
                         {order.cliente_nome}
                       </p>
-                      <p className="text-[11px] font-mono-num text-muted truncate">
-                        {formatBRL(order.valor_total)}
-                        {isAdmin &&
-                          deliveryResultsMap[order.id] &&
-                          deliveryResultsMap[order.id].custo_real_entrega > 0 && (
-                            <span
-                              className={
-                                deliveryResultsMap[order.id].resultado_entrega >= 0
-                                  ? 'text-emerald-700'
-                                  : 'text-red-600'
-                              }
-                            >
-                              {' '}
-                              · Ent.:{' '}
-                              {formatBRL(deliveryResultsMap[order.id].resultado_entrega)}
-                            </span>
-                          )}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {showAllDates && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-bold tabular-nums shrink-0">
+                            <Calendar className="w-3 h-3" />
+                            {formatShortDate(order.data_entrega)}
+                          </span>
+                        )}
+                        <p className="text-[11px] font-mono-num text-muted truncate">
+                          {formatBRL(order.valor_total)}
+                          {isAdmin &&
+                            deliveryResultsMap[order.id] &&
+                            deliveryResultsMap[order.id].custo_real_entrega > 0 && (
+                              <span
+                                className={
+                                  deliveryResultsMap[order.id].resultado_entrega >= 0
+                                    ? 'text-emerald-700'
+                                    : 'text-red-600'
+                                }
+                              >
+                                {' '}
+                                · Ent.:{' '}
+                                {formatBRL(deliveryResultsMap[order.id].resultado_entrega)}
+                              </span>
+                            )}
+                        </p>
+                      </div>
                     </div>
 
                     {/* 2. Endereço / Bairro */}

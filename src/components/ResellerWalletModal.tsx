@@ -174,9 +174,9 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Wallet className="w-5 h-5 text-primary shrink-0" />
             <div className="min-w-0">
@@ -196,7 +196,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 p-4 sm:p-6 space-y-5">
           <SupabaseErrorAlert
             error={modalError}
             onDismiss={() => setModalError(null)}
@@ -281,8 +281,8 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                 Mercadorias do financeiro.
               </p>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-semibold text-muted">
                     Valor Recebido (R$) *
                   </label>
@@ -295,16 +295,16 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                     placeholder="0,00"
                     value={payValue}
                     onChange={(e) => setPayValue(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-semibold text-muted">Data</label>
                   <input
                     type="date"
                     value={payDate}
                     onChange={(e) => setPayDate(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                   />
                 </div>
               </div>

@@ -461,9 +461,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   }, [roleScopedClients, subTab, search]);
 
   return (
-    <div className="space-y-4">
+    <div className="w-full max-w-full space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
             Clientes
           </h1>
@@ -490,8 +490,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       />
 
       {/* Sub-tabs: Clientes Finais vs Clientes Revenda */}
-      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-        <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border self-start">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
+        <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border self-start max-w-full overflow-x-auto">
           <button
             type="button"
             onClick={() => onSubTabChange('final')}
@@ -549,7 +549,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-border divide-y divide-border overflow-hidden">
+        <div className="w-full max-w-full bg-white rounded-2xl border border-border divide-y divide-border overflow-hidden">
           {filtered.map((c) => {
             const isRevenda = c.tipo_cliente === 'revenda';
             const waUrl = buildWhatsAppUrl(c.telefone);
@@ -576,11 +576,16 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                         · {c.bairro}
                       </span>
                     )}
-                    {c.vendedor?.nome && (
-                      <span className="hidden md:inline text-xs text-muted truncate">
-                        · Vend.: {c.vendedor.nome}
-                      </span>
-                    )}
+                    {c.vendedor?.nome && (() => {
+                      const cleanSellerName = c.vendedor.nome
+                        .replace(/^(vende\s*[:=]\s*|vendedor[a]?\s*[:=-]?\s*|vend\.\s*[:=]?\s*)/i, '')
+                        .trim();
+                      return cleanSellerName ? (
+                        <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-ink border border-border truncate max-w-[140px] shrink-0">
+                          {cleanSellerName}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 text-xs">
@@ -720,9 +725,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       {/* Modal: Confirm Delete Client */}
       {deletingClient && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden">
+          <div className="w-full max-w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden">
             <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3" />
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between">
+            <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2">
               <h3 className="font-display text-lg font-bold text-ink">Excluir Cliente</h3>
               <button
                 type="button"
@@ -766,10 +771,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       {/* Modal: Create/Edit Client */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+          <div className="w-full max-w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
-              <h3 className="font-display text-lg font-bold text-ink">
+            <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
+              <h3 className="font-display text-lg font-bold text-ink truncate">
                 {editing ? 'Editar Cliente' : 'Novo Cliente'}
               </h3>
               <button
@@ -778,14 +783,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                   setIsModalOpen(false);
                   setDuplicateClient(null);
                 }}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer shrink-0"
                 aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 p-4 sm:p-6 space-y-4">
               <SupabaseErrorAlert
                 error={modalError}
                 onDismiss={() => setModalError(null)}
@@ -919,7 +924,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <label className="block text-xs font-semibold text-muted">
                       Endereço
                     </label>
@@ -928,17 +933,17 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                       placeholder="Rua, número..."
                       value={endereco}
                       onChange={(e) => setEndereco(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                     />
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <label className="block text-xs font-semibold text-muted">Bairro</label>
                     <input
                       type="text"
                       placeholder="Ex: Centro, Batel..."
                       value={bairro}
                       onChange={(e) => setBairro(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                     />
                   </div>
                 </div>

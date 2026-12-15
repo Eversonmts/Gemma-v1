@@ -626,13 +626,13 @@ export default function App() {
   ).filter((item) => allowedTabs.includes(item.id));
 
   return (
-    <div className="min-h-screen bg-canvas text-ink flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-canvas text-ink flex flex-col">
       <Toaster position="top-center" />
       <OfflineIndicator />
 
       {/* Top Bar */}
-      <header className="bg-white border-b border-border">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+      <header className="w-full max-w-full bg-white border-b border-border">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
@@ -695,7 +695,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
+      <main className="flex-1 w-full max-w-6xl min-w-0 mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
         {canSeeDashboard && (
           <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
             <DashboardView

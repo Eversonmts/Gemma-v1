@@ -127,10 +127,10 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
 
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
               <CheckCircle2 className="w-5 h-5" />
@@ -157,7 +157,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 p-4 sm:p-6 space-y-5">
           <SupabaseErrorAlert error={error} onDismiss={onDismissError} />
 
           {localValidationError && (
@@ -304,8 +304,8 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-muted">
                     Valor do custo (R$)
                   </label>
@@ -317,17 +317,17 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
                     placeholder="0,00"
                     value={custoEntregaInput}
                     onChange={(e) => setCustoEntregaInput(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-muted">
                     Categoria
                   </label>
                   <select
                     value={custoCategoria}
                     onChange={(e) => setCustoCategoria(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
                   >
                     <option value="Uber / Frete">Uber / Frete</option>
                     <option value="Motoboy">Motoboy</option>

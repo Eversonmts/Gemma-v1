@@ -517,10 +517,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const entregasDeficit = saldos.saldo_entregas < 0;
 
   return (
-    <div className="space-y-6">
+    <div className="w-full max-w-full space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
             Financeiro — Contas Separadas
           </h1>
@@ -670,11 +670,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           </p>
         </div>
 
-        {/* 4. Caixa Total Consolidado */}
+        {/* 4. Resultado Total de Caixa */}
         <div className="bg-white p-5 rounded-2xl border border-border flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-muted">
-              Caixa Total Consolidado
+              Resultado Total de Caixa
             </span>
             <ArrowUpRight className="w-4 h-4 text-ink shrink-0" />
           </div>
@@ -716,7 +716,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1">
         {(
           [
             { id: 'extrato', label: 'Extrato Financeiro', count: extrato.length },
@@ -760,9 +760,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       {/* TAB 1: EXTRATO FINANCEIRO */}
       {activeSubTab === 'extrato' && (
-        <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-border p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
+        <div className="w-full max-w-full space-y-4">
+          <div className="w-full max-w-full bg-white rounded-2xl border border-border p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <Filter className="w-4 h-4 text-primary shrink-0" />
               <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
                 {(
@@ -815,7 +815,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <select
                 value={periodFilter}
                 onChange={(e) => setPeriodFilter(e.target.value as ExtractPeriodFilter)}
-                className="min-h-[40px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary"
+                className="w-full sm:w-auto max-w-full min-w-0 min-h-[40px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary"
               >
                 <option value="hoje">Hoje</option>
                 <option value="semana">Esta Semana</option>
@@ -827,7 +827,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="min-h-[40px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary"
+                className="w-full sm:w-auto max-w-full min-w-0 min-h-[40px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary"
               >
                 <option value="todas">Todas categorias</option>
                 {availableCategories.map((cat) => (
@@ -839,8 +839,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             </div>
 
             {periodFilter === 'personalizado' && (
-              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-border">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-muted">
                     Data inicial
                   </label>
@@ -848,10 +848,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     type="date"
                     value={customStart}
                     onChange={(e) => e.target.value && setCustomStart(e.target.value)}
-                    className="w-full min-h-[40px] px-3 bg-slate-50 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 bg-slate-50 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-muted">
                     Data final
                   </label>
@@ -859,7 +859,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     type="date"
                     value={customEnd}
                     onChange={(e) => e.target.value && setCustomEnd(e.target.value)}
-                    className="w-full min-h-[40px] px-3 bg-slate-50 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 bg-slate-50 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
                   />
                 </div>
               </div>
@@ -877,8 +877,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             </div>
           </div>
 
-          <section className="bg-white rounded-2xl border border-border overflow-hidden">
-            <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+          <section className="w-full max-w-full bg-white rounded-2xl border border-border overflow-hidden">
+            <div className="px-4 sm:px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-base font-bold text-ink">
                   Extrato Oficial (financeiro_extrato)
@@ -924,7 +924,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   return (
                     <li
                       key={mov.id}
-                      className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                      className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 hover:bg-slate-50/70 transition-colors"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1025,8 +1025,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       {/* TAB 2: CONTAS A RECEBER / FIADO */}
       {activeSubTab === 'fiado' && (
-        <section className="bg-white rounded-2xl border border-border overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <section className="w-full max-w-full bg-white rounded-2xl border border-border overflow-hidden">
+          <div className="px-4 sm:px-5 py-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-ink">
                 Contas a Receber — Fiado Revenda
@@ -1141,9 +1141,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             </div>
           </div>
 
-          <section className="bg-white rounded-2xl border border-border overflow-hidden">
-            <div className="px-5 py-4 border-b border-border flex items-center justify-between">
-              <div>
+          <section className="w-full max-w-full bg-white rounded-2xl border border-border overflow-hidden">
+            <div className="px-4 sm:px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
                 <h2 className="font-display text-base font-bold text-ink">
                   Resultado por Entrega
                 </h2>
@@ -1152,7 +1152,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   pedido.
                 </p>
               </div>
-              <span className="text-xs text-muted tabular-nums">
+              <span className="text-xs text-muted tabular-nums shrink-0">
                 {resultadosEntrega.length} pedidos
               </span>
             </div>
@@ -1166,10 +1166,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 {resultadosEntrega.map((row) => (
                   <li
                     key={row.pedido_id}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-bold text-ink truncate">
                           {row.cliente_nome}
                         </p>
@@ -1187,8 +1187,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-4 text-right shrink-0">
-                      <div>
+                    <div className="grid grid-cols-3 gap-2 sm:gap-4 text-left sm:text-right w-full sm:w-auto shrink-0">
+                      <div className="min-w-0">
                         <span className="text-[10px] text-muted block">Taxa cobrada</span>
                         <strong className="font-mono-num text-xs text-ink">
                           {formatBRL(row.taxa_entrega_cobrada)}
@@ -1223,8 +1223,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       {/* TAB 4: AGUARDANDO CLASSIFICAÇÃO */}
       {activeSubTab === 'classificacao' && (
-        <section className="bg-white rounded-2xl border border-border overflow-hidden">
-          <div className="px-5 py-4 border-b border-border">
+        <section className="w-full max-w-full bg-white rounded-2xl border border-border overflow-hidden">
+          <div className="px-4 sm:px-5 py-4 border-b border-border">
             <h2 className="font-display text-base font-bold text-ink">
               Lançamentos Aguardando Classificação (conta_financeira NULL)
             </h2>
@@ -1307,23 +1307,23 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* MODAL: NOVO LANÇAMENTO (DESPESA / ENTRADA VIA RPC) */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+          <div className="w-full max-w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
-              <h3 className="font-display text-lg font-bold text-ink">
+            <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
+              <h3 className="font-display text-lg font-bold text-ink truncate">
                 {movTipo === 'saida' ? 'Lançar Despesa' : 'Lançar Entrada Avulsa'}
               </h3>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer shrink-0"
                 aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveMovement} className="p-6 space-y-4 overflow-y-auto">
+            <form onSubmit={handleSaveMovement} className="p-4 sm:p-6 space-y-4 overflow-y-auto overflow-x-hidden min-w-0">
               <SupabaseErrorAlert
                 error={modalError}
                 onDismiss={() => setModalError(null)}
@@ -1462,8 +1462,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5 min-w-0">
                   <label className="block text-xs font-semibold text-muted">
                     Valor (R$) *
                   </label>
@@ -1476,16 +1476,16 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     placeholder="0,00"
                     value={movValor}
                     onChange={(e) => setMovValor(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 min-w-0">
                   <label className="block text-xs font-semibold text-muted">Data</label>
                   <input
                     type="date"
                     value={movData}
                     onChange={(e) => setMovData(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                   />
                 </div>
               </div>
@@ -1529,23 +1529,23 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* MODAL: DETALHES DO LANÇAMENTO + ESTORNO COMPENSATÓRIO */}
       {selectedMov && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+          <div className="w-full max-w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
-              <h3 className="font-display text-lg font-bold text-ink">
+            <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
+              <h3 className="font-display text-lg font-bold text-ink truncate">
                 Detalhes do Lançamento
               </h3>
               <button
                 type="button"
                 onClick={() => setSelectedMov(null)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer shrink-0"
                 aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4 overflow-y-auto">
+            <div className="p-4 sm:p-6 space-y-4 overflow-y-auto overflow-x-hidden min-w-0">
               <SupabaseErrorAlert
                 error={detailError}
                 onDismiss={() => setDetailError(null)}
@@ -1683,26 +1683,26 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* MODAL: RECEBER PAGAMENTO FIADO (VIA FINANCEIRO_RECEBER_FIADO) */}
       {fiadoTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden">
-            <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3" />
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-lg font-bold text-ink">
+          <div className="w-full max-w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
+            <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-ink truncate">
                   Receber Fiado (Baixa FIFO)
                 </h3>
-                <p className="text-xs text-muted">{fiadoTarget.cliente_nome}</p>
+                <p className="text-xs text-muted truncate">{fiadoTarget.cliente_nome}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setFiadoTarget(null)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer shrink-0"
                 aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmReceiveFiado} className="p-6 space-y-4">
+            <form onSubmit={handleConfirmReceiveFiado} className="p-4 sm:p-6 space-y-4 overflow-y-auto overflow-x-hidden min-w-0">
               <SupabaseErrorAlert
                 error={fiadoModalError}
                 onDismiss={() => setFiadoModalError(null)}
@@ -1718,8 +1718,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5 min-w-0">
                   <label className="block text-xs font-semibold text-muted">
                     Valor Recebido (R$) *
                   </label>
@@ -1731,16 +1731,16 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     inputMode="decimal"
                     value={fiadoValor}
                     onChange={(e) => setFiadoValor(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 min-w-0">
                   <label className="block text-xs font-semibold text-muted">Data</label>
                   <input
                     type="date"
                     value={fiadoData}
                     onChange={(e) => setFiadoData(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                   />
                 </div>
               </div>
