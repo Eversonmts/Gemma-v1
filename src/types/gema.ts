@@ -238,3 +238,28 @@ export interface HistoricoAuditoria {
   registro_referencia: string;
   detalhes_alteracao: string;
 }
+
+export interface ComissaoFaixa {
+  id: string;
+  qtd_min: number;
+  qtd_max: number | null;
+  valor_por_pedido: number;
+  created_at?: string;
+}
+
+export interface FinanceiroComissaoVendedor {
+  vendedor_id: string;
+  vendedor_nome: string;
+  ativo: boolean;
+  mes_ref: string;
+  pedidos_pendentes: number;
+  pedidos_em_rota: number;
+  pedidos_entregues: number;
+  pedidos_cancelados: number;
+  faixa_id?: string | null;
+  qtd_min?: number | null;
+  qtd_max?: number | null;
+  valor_por_pedido: number;
+  valor_comissao_total: number;
+}
+

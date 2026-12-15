@@ -87,9 +87,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
   // Global anti-duplicate lookup by phone
   const [duplicateClient, setDuplicateClient] = useState<Cliente | null>(null);
+  const [duplicateBlockedRevenda, setDuplicateBlockedRevenda] = useState(false);
 
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
+  const activeSubTab: ClientType = isSeller ? 'final' : subTab;
   const restrictBySeller =
     isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes);
   const canCreateClients = !currentUser || isSeller || Boolean(currentUser.cadastrar_clientes);
@@ -108,6 +110,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
       if (restrictBySeller && currentUser?.id) {
         query = query.eq('vendedor_id', currentUser.id);
+      }
+      if (isSeller) {
+        query = query.or('tipo_cliente.eq.final,tipo_cliente.is.null');
       }
 
       const { data, error } = await query;
@@ -161,7 +166,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [restrictBySeller, currentUser?.id, currentUser?.nome]);
+  }, [restrictBySeller, isSeller, currentUser?.id, currentUser?.nome]);
 
   useEffect(() => {
     loadClients();
@@ -173,6 +178,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     const digits = cleanPhoneDigits(telefone);
     if (digits.length < 8) {
       setDuplicateClient(null);
+      setDuplicateBlockedRevenda(false);
       return;
     }
 
@@ -187,21 +193,28 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       const allGlobalClients = data as unknown as Cliente[];
       const found = allGlobalClients.find((c) => phonesMatch(telefone, c.telefone)) || null;
       if (found) {
-        setDuplicateClient(found);
         const isRev = found.tipo_cliente === 'revenda';
-        setTipoCliente(isRev ? 'revenda' : 'final');
+        if (isSeller && isRev) {
+          setDuplicateClient(null);
+          setDuplicateBlockedRevenda(true);
+          return;
+        }
+        setDuplicateBlockedRevenda(false);
+        setDuplicateClient(found);
+        setTipoCliente(!isSeller && isRev ? 'revenda' : 'final');
         setNome(found.nome);
         setEndereco(found.endereco || '');
         setBairro(found.bairro || '');
         setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
         setPrecoRevenda(
-          found.preco_padrao_revenda !== null && found.preco_padrao_revenda !== undefined
+          !isSeller && found.preco_padrao_revenda !== null && found.preco_padrao_revenda !== undefined
             ? String(found.preco_padrao_revenda)
             : ''
         );
         setObservacoes(found.observacoes || '');
       } else {
         setDuplicateClient(null);
+        setDuplicateBlockedRevenda(false);
       }
     }, 200);
 
@@ -209,12 +222,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [telefone, isModalOpen, editing]);
+  }, [telefone, isModalOpen, editing, isSeller]);
 
   const openCreate = () => {
     setEditing(null);
     setDuplicateClient(null);
-    setTipoCliente(subTab);
+    setDuplicateBlockedRevenda(false);
+    setTipoCliente(isSeller ? 'final' : activeSubTab);
     setTelefone('');
     setNome('');
     setEndereco('');
@@ -231,9 +245,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       toast.error('Você só pode editar clientes cadastrados por você.');
       return;
     }
-    const isRevenda = c.tipo_cliente === 'revenda';
+    if (isSeller && c.tipo_cliente === 'revenda') {
+      toast.error('Clientes de revenda são gerenciados exclusivamente pelo Administrador.');
+      return;
+    }
+    const isRevenda = !isSeller && c.tipo_cliente === 'revenda';
     setEditing(c);
     setDuplicateClient(null);
+    setDuplicateBlockedRevenda(false);
     setTipoCliente(isRevenda ? 'revenda' : 'final');
     setTelefone(c.telefone || '');
     setNome(c.nome);
@@ -241,7 +260,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setBairro(c.bairro || '');
     setTaxaEntrega(String(c.taxa_entrega_padrao ?? 0));
     setPrecoRevenda(
-      c.preco_padrao_revenda !== null && c.preco_padrao_revenda !== undefined
+      isRevenda && c.preco_padrao_revenda !== null && c.preco_padrao_revenda !== undefined
         ? String(c.preco_padrao_revenda)
         : ''
     );
@@ -252,7 +271,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (duplicateBlockedRevenda) {
+      toast.error('Este telefone já está cadastrado em uma conta exclusiva do Administrador.');
+      return;
+    }
     if (duplicateClient) {
+      if (isSeller && duplicateClient.tipo_cliente === 'revenda') {
+        toast.error('Clientes de revenda são exclusivos do Administrador.');
+        return;
+      }
       setIsModalOpen(false);
       if (canCreateOrders) {
         toast.success(`Cliente "${duplicateClient.nome}" carregado para novo pedido de entrega.`);
@@ -268,8 +295,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       return;
     }
 
+    const effectiveTipoCliente: ClientType = isSeller ? 'final' : tipoCliente;
     const numericRevendaPrice = Number(String(precoRevenda).replace(',', '.'));
-    if (tipoCliente === 'revenda' && (!numericRevendaPrice || numericRevendaPrice <= 0)) {
+    if (effectiveTipoCliente === 'revenda' && (!numericRevendaPrice || numericRevendaPrice <= 0)) {
       toast.error('Informe o preço padrão de revenda maior que zero');
       return;
     }
@@ -298,6 +326,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           ) || null;
 
         if (existingByPhone) {
+          if (isSeller && existingByPhone.tipo_cliente === 'revenda') {
+            setDuplicateBlockedRevenda(true);
+            toast.error('Este telefone já pertence a uma conta exclusiva do Administrador.');
+            return;
+          }
           setDuplicateClient(existingByPhone);
           setIsModalOpen(false);
           if (canCreateOrders) {
@@ -319,8 +352,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         bairro: bairro.trim() || null,
         taxa_entrega_padrao: Number(String(taxaEntrega).replace(',', '.')) || 0,
         observacoes: observacoes.trim() || null,
-        tipo_cliente: tipoCliente,
-        preco_padrao_revenda: tipoCliente === 'revenda' ? numericRevendaPrice : null,
+        tipo_cliente: effectiveTipoCliente,
+        preco_padrao_revenda: effectiveTipoCliente === 'revenda' ? numericRevendaPrice : null,
         ...(editing
           ? {}
           : {
@@ -371,7 +404,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
         toast.success('Cliente atualizado');
         setIsModalOpen(false);
-        onSubTabChange(tipoCliente);
+        onSubTabChange(effectiveTipoCliente);
         await loadClients();
         onClientsChanged();
         return;
@@ -391,7 +424,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         return;
       }
 
-      onSubTabChange(tipoCliente);
+      onSubTabChange(effectiveTipoCliente);
       await loadClients();
       onClientsChanged();
       setIsModalOpen(false);
@@ -435,11 +468,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   };
 
   const roleScopedClients = useMemo(() => {
+    let base = clients;
     if (restrictBySeller && currentUser) {
-      return clients.filter((c) => c.vendedor_id === currentUser.id);
+      base = base.filter((c) => c.vendedor_id === currentUser.id);
     }
-    return clients;
-  }, [clients, restrictBySeller, currentUser]);
+    if (isSeller) {
+      base = base.filter((c) => c.tipo_cliente !== 'revenda');
+    }
+    return base;
+  }, [clients, restrictBySeller, isSeller, currentUser]);
 
   const counts = useMemo(() => {
     let final = 0;
@@ -455,8 +492,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     const q = search.trim().toLowerCase();
     return roleScopedClients.filter((c) => {
       const isRevenda = c.tipo_cliente === 'revenda';
-      if (subTab === 'revenda' && !isRevenda) return false;
-      if (subTab === 'final' && isRevenda) return false;
+      if (activeSubTab === 'revenda' && !isRevenda) return false;
+      if (activeSubTab === 'final' && isRevenda) return false;
       if (!q) return true;
       return (
         c.nome.toLowerCase().includes(q) ||
@@ -465,7 +502,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         (c.endereco || '').toLowerCase().includes(q)
       );
     });
-  }, [roleScopedClients, subTab, search]);
+  }, [roleScopedClients, activeSubTab, search]);
 
   return (
     <div className="w-full max-w-full space-y-5">
@@ -475,7 +512,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
               Clientes
             </h1>
-            <Badge tone="purple">{counts.final + counts.revenda} cadastrados</Badge>
+            <Badge tone="purple">
+              {isSeller ? counts.final : counts.final + counts.revenda} cadastrados
+            </Badge>
           </div>
           <p className="text-sm text-muted mt-0.5">
             Cadastro rápido com abertura direta do pedido de entrega para rota.
@@ -490,7 +529,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             leftIcon={<Plus className="w-4 h-4" />}
             className="self-start sm:self-auto"
           >
-            {subTab === 'revenda' ? 'Novo Revendedor' : 'Novo Cliente'}
+            {activeSubTab === 'revenda' ? 'Novo Revendedor' : 'Novo Cliente'}
           </Button>
         )}
       </div>
@@ -500,38 +539,40 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* Sub-tabs: Clientes Finais vs Clientes Revenda */}
+      {/* Sub-tabs: Clientes Finais vs Clientes Revenda (Admin only) */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
-        <div className="inline-flex p-1 bg-surface-2 rounded-2xl border border-border self-start max-w-full overflow-x-auto gap-1">
-          <button
-            type="button"
-            onClick={() => onSubTabChange('final')}
-            className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
-              subTab === 'final'
-                ? 'bg-surface text-ink shadow-xs border border-border'
-                : 'text-muted hover:text-ink border border-transparent'
-            }`}
-          >
-            <span>Clientes Finais</span>
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-primary-soft text-primary tabular-nums">
-              {counts.final}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubTabChange('revenda')}
-            className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
-              subTab === 'revenda'
-                ? 'bg-surface text-ink shadow-xs border border-border'
-                : 'text-muted hover:text-ink border border-transparent'
-            }`}
-          >
-            <span>Clientes Revenda</span>
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-primary-soft text-primary tabular-nums">
-              {counts.revenda}
-            </span>
-          </button>
-        </div>
+        {!isSeller && (
+          <div className="inline-flex p-1 bg-surface-2 rounded-2xl border border-border self-start max-w-full overflow-x-auto gap-1">
+            <button
+              type="button"
+              onClick={() => onSubTabChange('final')}
+              className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
+                activeSubTab === 'final'
+                  ? 'bg-surface text-ink shadow-xs border border-border'
+                  : 'text-muted hover:text-ink border border-transparent'
+              }`}
+            >
+              <span>Clientes Finais</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-primary-soft text-primary tabular-nums">
+                {counts.final}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSubTabChange('revenda')}
+              className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
+                activeSubTab === 'revenda'
+                  ? 'bg-surface text-ink shadow-xs border border-border'
+                  : 'text-muted hover:text-ink border border-transparent'
+              }`}
+            >
+              <span>Clientes Revenda</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-primary-soft text-primary tabular-nums">
+                {counts.revenda}
+              </span>
+            </button>
+          </div>
+        )}
 
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -540,9 +581,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
-              subTab === 'revenda'
+              activeSubTab === 'revenda'
                 ? 'Buscar revendedor por nome, telefone ou bairro...'
-                : 'Buscar cliente final por nome, telefone ou bairro...'
+                : 'Buscar cliente por nome, telefone ou bairro...'
             }
             className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-surface border border-border rounded-2xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary gema-card-shadow"
           />
@@ -560,16 +601,16 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         <EmptyState
           icon={<Users className="w-6 h-6" />}
           title={
-            subTab === 'revenda'
+            activeSubTab === 'revenda'
               ? 'Nenhum cliente revenda encontrado'
-              : 'Nenhum cliente final encontrado'
+              : 'Nenhum cliente encontrado'
           }
-          description={`Toque em "${subTab === 'revenda' ? 'Novo Revendedor' : 'Novo Cliente'}" para cadastrar.`}
+          description={`Toque em "${activeSubTab === 'revenda' ? 'Novo Revendedor' : 'Novo Cliente'}" para cadastrar.`}
         />
       ) : (
         <GemaCard padding="none" className="w-full max-w-full divide-y divide-border overflow-hidden">
           {filtered.map((c) => {
-            const isRevenda = c.tipo_cliente === 'revenda';
+            const isRevenda = !isSeller && c.tipo_cliente === 'revenda';
             const waUrl = buildWhatsAppUrl(c.telefone);
             const mapsUrl = buildMapsUrl(c.endereco, c.bairro);
             const saldoDevedor = Number(c.saldo_devedor) || 0;
@@ -784,10 +825,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         onClose={() => {
           setIsModalOpen(false);
           setDuplicateClient(null);
+          setDuplicateBlockedRevenda(false);
         }}
         title={editing ? 'Editar Cliente' : 'Novo Cliente'}
         subtitle={
-          tipoCliente === 'revenda'
+          !isSeller && tipoCliente === 'revenda'
             ? 'Cadastro para tabela e carteira de revenda'
             : 'Cadastro rápido para entrega'
         }
@@ -815,6 +857,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               />
             </div>
+
+            {duplicateBlockedRevenda && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200">
+                <p className="font-bold">Telefone já cadastrado no sistema</p>
+                <p className="mt-0.5">
+                  Este número já pertence a um cadastro gerenciado exclusivamente pelo Administrador.
+                </p>
+              </div>
+            )}
 
             {/* Anti-duplicate alert */}
             {duplicateClient && (
@@ -845,38 +896,40 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-muted">
-                Tipo de Cliente
-              </label>
-              <div className="grid grid-cols-2 gap-2 p-1 bg-surface-2 rounded-2xl border border-border">
-                <button
-                  type="button"
-                  onClick={() => setTipoCliente('final')}
-                  className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
-                    tipoCliente === 'final'
-                      ? 'bg-surface text-ink shadow-xs border border-border'
-                      : 'text-muted border border-transparent'
-                  }`}
-                >
-                  Cliente Final
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTipoCliente('revenda');
-                    setTaxaEntrega('0');
-                  }}
-                  className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
-                    tipoCliente === 'revenda'
-                      ? 'bg-surface text-ink shadow-xs border border-border'
-                      : 'text-muted border border-transparent'
-                  }`}
-                >
-                  Cliente Revenda
-                </button>
+            {!isSeller && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-muted">
+                  Tipo de Cliente
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-1 bg-surface-2 rounded-2xl border border-border">
+                  <button
+                    type="button"
+                    onClick={() => setTipoCliente('final')}
+                    className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
+                      tipoCliente === 'final'
+                        ? 'bg-surface text-ink shadow-xs border border-border'
+                        : 'text-muted border border-transparent'
+                    }`}
+                  >
+                    Cliente Final
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTipoCliente('revenda');
+                      setTaxaEntrega('0');
+                    }}
+                    className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
+                      tipoCliente === 'revenda'
+                        ? 'bg-surface text-ink shadow-xs border border-border'
+                        : 'text-muted border border-transparent'
+                    }`}
+                  >
+                    Cliente Revenda
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-muted">Nome *</label>
@@ -884,7 +937,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 required
                 type="text"
                 placeholder={
-                  tipoCliente === 'revenda'
+                  !isSeller && tipoCliente === 'revenda'
                     ? 'Ex: Padaria Pão Quente, Mercadinho...'
                     : 'Nome completo'
                 }
@@ -894,7 +947,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               />
             </div>
 
-            {tipoCliente === 'revenda' ? (
+            {!isSeller && tipoCliente === 'revenda' ? (
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-muted">
                   Preço Padrão Revenda (R$) *
@@ -972,6 +1025,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 onClick={() => {
                   setIsModalOpen(false);
                   setDuplicateClient(null);
+                  setDuplicateBlockedRevenda(false);
                 }}
                 className="flex-1"
               >
@@ -981,6 +1035,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 type="submit"
                 variant="gradient"
                 loading={saving}
+                disabled={duplicateBlockedRevenda}
                 className="flex-[2]"
               >
                 {duplicateClient

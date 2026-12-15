@@ -21,6 +21,16 @@ import {
   FinanceApiResult,
 } from '../lib/financeApi';
 import {
+  currentMonthISO,
+  fetchComissaoFaixas,
+  fetchSellerCommissionSummary,
+  formatMonthLabel,
+  formatTierRangeLabel,
+  resolveSellerTier,
+} from '../lib/commissionApi';
+import {
+  ComissaoFaixa,
+  FinanceiroComissaoVendedor,
   FinanceiroExtratoItem,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
@@ -85,6 +95,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
   const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
+  const [sellerCommission, setSellerCommission] =
+    useState<FinanceiroComissaoVendedor | null>(null);
+  const [commissionFaixas, setCommissionFaixas] = useState<ComissaoFaixa[]>([]);
   const [chartSource, setChartSource] = useState<'pedidos' | 'caixa'>('pedidos');
   const [loading, setLoading] = useState(true);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
@@ -111,24 +124,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           setSaldos(EMPTY_FINANCEIRO_SALDOS);
           setSaldosFiado([]);
           setExtrato([]);
+          setSellerCommission(null);
+          setCommissionFaixas([]);
           return;
         }
-        const { data, error } = await supabase
-          .from('pedidos')
-          .select('id, status, data_entrega, created_at, vendedor_id')
-          .eq('vendedor_id', currentUser.id)
-          .order('data_entrega', { ascending: false });
+        const currentMesRef = currentMonthISO();
+        const [ordersRes, commRes, faixasRes] = await Promise.all([
+          supabase
+            .from('pedidos')
+            .select('id, status, data_entrega, created_at, vendedor_id')
+            .eq('vendedor_id', currentUser.id)
+            .order('data_entrega', { ascending: false }),
+          isSeller
+            ? fetchSellerCommissionSummary(currentUser.id, currentMesRef)
+            : Promise.resolve({ ok: true, data: null }),
+          isSeller
+            ? fetchComissaoFaixas()
+            : Promise.resolve({ ok: true, data: [] as ComissaoFaixa[] }),
+        ]);
 
-        if (error) {
-          setSupabaseError(extractSupabaseError(error));
+        if (ordersRes.error) {
+          setSupabaseError(extractSupabaseError(ordersRes.error));
           return;
         }
 
         setSupabaseError(null);
-        setOrders((data || []) as Pedido[]);
+        setOrders((ordersRes.data || []) as Pedido[]);
         setSaldos(EMPTY_FINANCEIRO_SALDOS);
         setSaldosFiado([]);
         setExtrato([]);
+        setSellerCommission(commRes.ok ? commRes.data ?? null : null);
+        setCommissionFaixas(faixasRes.ok ? faixasRes.data ?? [] : []);
         return;
       }
 
@@ -175,12 +201,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
       setSaldosFiado(fiadoRes.data || []);
       setExtrato(extratoRes.ok ? extratoRes.data || [] : []);
+      setSellerCommission(null);
+      setCommissionFaixas([]);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar visão geral.'));
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, canSeeFinance, canOpenClientsOrFiado, currentUser?.id]);
+  }, [isAdmin, isSeller, canSeeFinance, canOpenClientsOrFiado, currentUser?.id]);
 
   useEffect(() => {
     loadData();
@@ -223,6 +251,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       deliveryRate,
     };
   }, [orders, currentUser?.id]);
+
+  const sellerCommissionSummary = useMemo(() => {
+    const mesRef = currentMonthISO();
+    const entreguesNoMes =
+      sellerCommission !== null
+        ? sellerCommission.pedidos_entregues
+        : sellerMetrics.entreguesMes;
+    const pendentes =
+      sellerCommission !== null
+        ? sellerCommission.pedidos_pendentes
+        : sellerMetrics.pendentes;
+    const emRota =
+      sellerCommission !== null
+        ? sellerCommission.pedidos_em_rota
+        : sellerMetrics.emRota;
+
+    const tierInfo = resolveSellerTier(
+      entreguesNoMes,
+      commissionFaixas,
+      sellerCommission
+    );
+    const valorPorPedido =
+      sellerCommission !== null
+        ? sellerCommission.valor_por_pedido
+        : tierInfo.currentTier?.valor_por_pedido ?? 0;
+    const comissaoTotal =
+      sellerCommission !== null
+        ? sellerCommission.valor_comissao_total
+        : Number((entreguesNoMes * valorPorPedido).toFixed(2));
+
+    const progressPercent = tierInfo.nextTier
+      ? Math.min(
+          100,
+          Math.round((entreguesNoMes / Math.max(1, tierInfo.nextTier.qtd_min)) * 100)
+        )
+      : entreguesNoMes > 0
+      ? 100
+      : 0;
+
+    return {
+      mesLabel: formatMonthLabel(mesRef),
+      entreguesNoMes,
+      pendentes,
+      emRota,
+      emAndamento: pendentes + emRota,
+      valorPorPedido,
+      comissaoTotal,
+      tierInfo,
+      progressPercent,
+    };
+  }, [sellerCommission, commissionFaixas, sellerMetrics]);
 
   const adminOperationalSummary = useMemo(() => {
     const today = todayISO();
@@ -572,108 +651,223 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       ) : (
-        /* Seller / Driver View: Strictly own order counts + Delivered Orders (Goal / Commission base) — ZERO company financials */
+        /* Seller / Driver View: Strictly own order counts + Progressive Commission Summary — ZERO company financials */
         <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard
-              gradient
-              label="Pedidos Entregues (Mês)"
-              value={String(sellerMetrics.entreguesMes)}
-              helper={`${sellerMetrics.pedidosMes} ${
-                sellerMetrics.pedidosMes === 1 ? 'pedido no mês' : 'pedidos no mês'
-              }`}
-              icon={<Award className="w-5 h-5" />}
-              actionHint="Meta / Comissão"
-              onClick={() => onOpenOrders?.()}
-            />
+          {isSeller ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <StatCard
+                  gradient
+                  label="Minha Comissão Acumulada (Mês)"
+                  value={formatBRL(sellerCommissionSummary.comissaoTotal)}
+                  helper={`${sellerCommissionSummary.entreguesNoMes} ${
+                    sellerCommissionSummary.entreguesNoMes === 1
+                      ? 'pedido entregue'
+                      : 'pedidos entregues'
+                  } × ${formatBRL(sellerCommissionSummary.valorPorPedido)}`}
+                  icon={<Wallet className="w-5 h-5" />}
+                  actionHint={sellerCommissionSummary.mesLabel}
+                  onClick={() => onOpenOrders?.()}
+                />
 
-            <StatCard
-              label="Pendentes"
-              value={String(sellerMetrics.pendentes)}
-              helper="Seus pedidos aguardando saída"
-              icon={<Clock className="w-5 h-5" />}
-              tone="warning"
-              onClick={() => onOpenOrders?.()}
-            />
+                <StatCard
+                  label="Pedidos Finalizados (Mês)"
+                  value={String(sellerCommissionSummary.entreguesNoMes)}
+                  helper={
+                    sellerCommissionSummary.tierInfo.nextTier
+                      ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} ${
+                          sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa === 1
+                            ? 'pedido'
+                            : 'pedidos'
+                        } para a próxima faixa`
+                      : sellerCommissionSummary.tierInfo.currentTier
+                      ? 'Faixa máxima atingida!'
+                      : 'Pedidos entregues contam na comissão'
+                  }
+                  icon={<CheckCircle2 className="w-5 h-5" />}
+                  tone="success"
+                  onClick={() => onOpenOrders?.()}
+                />
 
-            <StatCard
-              label="Em Rota"
-              value={String(sellerMetrics.emRota)}
-              helper="Em entrega no momento"
-              icon={<Truck className="w-5 h-5" />}
-              tone="purple"
-              onClick={() => onOpenOrders?.()}
-            />
+                <StatCard
+                  label="Valor Atual por Pedido"
+                  value={formatBRL(sellerCommissionSummary.valorPorPedido)}
+                  helper={`Faixa atual: ${sellerCommissionSummary.tierInfo.rangeLabel}`}
+                  icon={<Award className="w-5 h-5" />}
+                  tone="purple"
+                  actionHint={
+                    sellerCommissionSummary.tierInfo.nextTier
+                      ? `Próx: ${formatBRL(
+                          sellerCommissionSummary.tierInfo.nextTier.valor_por_pedido
+                        )}`
+                      : undefined
+                  }
+                />
 
-            <StatCard
-              label="Total Histórico Entregue"
-              value={String(sellerMetrics.entreguesTotal)}
-              helper="Pedidos vinculados a você"
-              icon={<CheckCircle2 className="w-5 h-5" />}
-              tone="success"
-              onClick={() => onOpenOrders?.()}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            <GemaCard className="lg:col-span-2">
-              <div className="mb-4">
-                <h2 className="font-display text-lg font-bold text-ink">
-                  Seus Pedidos — Últimos 7 dias
-                </h2>
-                <p className="text-xs text-muted mt-0.5">
-                  Quantidade diária de pedidos vinculados ao seu perfil
-                </p>
-              </div>
-              <CapsuleBarChart
-                data={sellerChartData}
-                formatValue={(v) => `${v} ${v === 1 ? 'pedido' : 'pedidos'}`}
-                height={185}
-              />
-            </GemaCard>
-
-            <GemaCard className="flex flex-col justify-between gap-4">
-              <div>
-                <Badge tone="purple">Base de Produtividade</Badge>
-                <h2 className="font-display text-lg font-bold text-ink mt-2">
-                  Taxa de Conclusão
-                </h2>
-                <p className="text-xs text-muted mt-0.5">
-                  Entregas concluídas sobre pedidos ativos
-                </p>
-              </div>
-
-              <div className="flex justify-center py-1">
-                <DonutRingChart
-                  centerValue={`${sellerMetrics.deliveryRate}%`}
-                  centerLabel="Concluídos"
-                  segments={[
-                    {
-                      label: 'Entregues',
-                      value: sellerMetrics.entreguesTotal,
-                      color: 'var(--gema-primary)',
-                    },
-                    {
-                      label: 'Em Rota',
-                      value: sellerMetrics.emRota,
-                      color: 'var(--gema-success)',
-                    },
-                    {
-                      label: 'Pendentes',
-                      value: sellerMetrics.pendentes,
-                      color: 'var(--gema-warning)',
-                    },
-                  ]}
+                <StatCard
+                  label="Pedidos em Andamento"
+                  value={String(sellerCommissionSummary.emAndamento)}
+                  helper={`${sellerCommissionSummary.pendentes} pendentes · ${sellerCommissionSummary.emRota} em rota`}
+                  icon={<Truck className="w-5 h-5" />}
+                  tone="warning"
+                  onClick={() => onOpenOrders?.()}
                 />
               </div>
 
-              <p className="text-xs text-muted leading-relaxed border-t border-border pt-3">
-                A contagem oficial de pedidos com status{' '}
-                <strong className="text-ink">Entregue</strong> serve de base para
-                acompanhamento de metas e cálculo futuro de comissões.
-              </p>
-            </GemaCard>
-          </div>
+              {/* Next-Tier Motivational Card + 7-day Volume */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                <GemaCard className="flex flex-col justify-between gap-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge tone="purple">Meta de Comissão</Badge>
+                      <span className="text-xs font-semibold text-muted">
+                        {sellerCommissionSummary.mesLabel}
+                      </span>
+                    </div>
+                    <h2 className="font-display text-lg font-bold text-ink">
+                      {sellerCommissionSummary.tierInfo.nextTier
+                        ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} ${
+                            sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa === 1
+                              ? 'entrega'
+                              : 'entregas'
+                          } para subir de faixa!`
+                        : sellerCommissionSummary.tierInfo.currentTier
+                        ? 'Você está na faixa máxima!'
+                        : 'Acompanhe sua evolução mensal'}
+                    </h2>
+                    <p className="text-xs text-muted leading-relaxed">
+                      {sellerCommissionSummary.tierInfo.nextTier ? (
+                        <>
+                          Ao atingir{' '}
+                          <strong className="text-ink">
+                            {sellerCommissionSummary.tierInfo.nextTier.qtd_min} pedidos entregues
+                          </strong>
+                          , sua comissão sobe para{' '}
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            {formatBRL(
+                              sellerCommissionSummary.tierInfo.nextTier.valor_por_pedido
+                            )}{' '}
+                            por pedido
+                          </strong>
+                          .
+                        </>
+                      ) : (
+                        'Cada pedido confirmado como Entregue soma diretamente na sua comissão do mês.'
+                      )}
+                    </p>
+                  </div>
+
+                  {/* Progress bar */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span className="text-muted">Progresso na meta</span>
+                      <span className="font-mono-num text-primary">
+                        {sellerCommissionSummary.tierInfo.nextTier
+                          ? `${sellerCommissionSummary.entreguesNoMes} / ${sellerCommissionSummary.tierInfo.nextTier.qtd_min}`
+                          : `${sellerCommissionSummary.entreguesNoMes} entregues`}
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-surface-2 overflow-hidden border border-border">
+                      <div
+                        className="h-full rounded-full gema-gradient transition-all duration-500"
+                        style={{ width: `${sellerCommissionSummary.progressPercent}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {commissionFaixas.length > 0 && (
+                    <div className="pt-2 border-t border-border space-y-1.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        Faixas de Remuneração
+                      </p>
+                      <ul className="space-y-1.5">
+                        {commissionFaixas.map((f) => {
+                          const isCurrent =
+                            sellerCommissionSummary.tierInfo.currentTier?.id === f.id;
+                          return (
+                            <li
+                              key={f.id}
+                              className={`px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 border ${
+                                isCurrent
+                                  ? 'bg-primary-soft border-primary/40 text-primary font-bold'
+                                  : 'bg-surface-2/60 border-border text-ink'
+                              }`}
+                            >
+                              <span>{formatTierRangeLabel(f)}</span>
+                              <span className="font-mono-num font-bold">
+                                {formatBRL(f.valor_por_pedido)}/ped.
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </GemaCard>
+
+                <GemaCard className="lg:col-span-2 flex flex-col justify-between gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-ink">
+                        Seus Pedidos — Últimos 7 dias
+                      </h2>
+                      <p className="text-xs text-muted mt-0.5">
+                        Quantidade diária de pedidos vinculados ao seu perfil
+                      </p>
+                    </div>
+                    <Badge tone="success">
+                      Taxa de entrega: {sellerMetrics.deliveryRate}%
+                    </Badge>
+                  </div>
+                  <CapsuleBarChart
+                    data={sellerChartData}
+                    formatValue={(v) => `${v} ${v === 1 ? 'pedido' : 'pedidos'}`}
+                    height={200}
+                  />
+                </GemaCard>
+              </div>
+            </>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <StatCard
+                gradient
+                label="Pedidos Entregues (Mês)"
+                value={String(sellerMetrics.entreguesMes)}
+                helper={`${sellerMetrics.pedidosMes} ${
+                  sellerMetrics.pedidosMes === 1 ? 'pedido no mês' : 'pedidos no mês'
+                }`}
+                icon={<Award className="w-5 h-5" />}
+                onClick={() => onOpenOrders?.()}
+              />
+
+              <StatCard
+                label="Pendentes"
+                value={String(sellerMetrics.pendentes)}
+                helper="Aguardando saída"
+                icon={<Clock className="w-5 h-5" />}
+                tone="warning"
+                onClick={() => onOpenOrders?.()}
+              />
+
+              <StatCard
+                label="Em Rota"
+                value={String(sellerMetrics.emRota)}
+                helper="Em entrega no momento"
+                icon={<Truck className="w-5 h-5" />}
+                tone="purple"
+                onClick={() => onOpenOrders?.()}
+              />
+
+              <StatCard
+                label="Total Histórico Entregue"
+                value={String(sellerMetrics.entreguesTotal)}
+                helper="Pedidos finalizados"
+                icon={<CheckCircle2 className="w-5 h-5" />}
+                tone="success"
+                onClick={() => onOpenOrders?.()}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

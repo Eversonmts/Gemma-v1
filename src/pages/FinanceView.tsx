@@ -59,6 +59,7 @@ import { Badge } from '../components/ui/Badge';
 import { ModalShell } from '../components/ui/Modal';
 import { SparklineBars } from '../components/ui/Charts';
 import { EmptyState } from '../components/ui/EmptyState';
+import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
 
 interface FinanceViewProps {
   refreshTrigger: number;
@@ -68,7 +69,12 @@ interface FinanceViewProps {
   onOpenResellers: () => void;
 }
 
-type FinanceSubTab = 'extrato' | 'fiado' | 'entregas' | 'classificacao';
+type FinanceSubTab =
+  | 'extrato'
+  | 'fiado'
+  | 'entregas'
+  | 'classificacao'
+  | 'vendedores';
 type AccountFilter = 'todas' | 'mercadorias' | 'entregas' | 'pendente';
 type TypeFilter = 'todos' | 'entrada' | 'saida' | 'estorno';
 type ExtractPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
@@ -898,7 +904,16 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               label: 'Aguardando Classificação',
               count: pendingClassificationRows.length,
             },
-          ] as const
+            ...(isAdmin
+              ? ([
+                  {
+                    id: 'vendedores',
+                    label: 'Vendedores',
+                    count: null,
+                  },
+                ] as const)
+              : []),
+          ] as ReadonlyArray<{ id: FinanceSubTab; label: string; count: number | null }>
         ).map((tab) => {
           const active = activeSubTab === tab.id;
           return (
@@ -913,13 +928,15 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               }`}
             >
               <span>{tab.label}</span>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[11px] font-mono-num ${
-                  active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink'
-                }`}
-              >
-                {tab.count}
-              </span>
+              {tab.count !== null && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono-num ${
+                    active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1478,6 +1495,14 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             </ul>
           )}
         </GemaCard>
+      )}
+
+      {/* TAB 5: VENDEDORES & COMISSÕES (ADMIN ONLY) */}
+      {isAdmin && activeSubTab === 'vendedores' && (
+        <FinanceCommissionsTab
+          refreshTrigger={refreshTrigger}
+          onCommissionChanged={onDataChanged}
+        />
       )}
 
       {/* MODAL: NOVO LANÇAMENTO (DESPESA / ENTRADA VIA RPC) */}

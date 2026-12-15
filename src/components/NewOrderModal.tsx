@@ -80,6 +80,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [newCliObs, setNewCliObs] = useState('');
   const [newCliSaving, setNewCliSaving] = useState(false);
   const [newCliDuplicate, setNewCliDuplicate] = useState<Cliente | null>(null);
+  const [newCliDuplicateBlockedRevenda, setNewCliDuplicateBlockedRevenda] = useState(false);
   const [justSavedClientName, setJustSavedClientName] = useState<string | null>(null);
 
   const [taxaEntrega, setTaxaEntrega] = useState('0');
@@ -130,6 +131,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         if (restrictBySeller && currentUser?.id) {
           clientQuery = clientQuery.eq('vendedor_id', currentUser.id);
         }
+        if (isSeller) {
+          clientQuery = clientQuery.or('tipo_cliente.eq.final,tipo_cliente.is.null');
+        }
 
         const productCols = isAdmin
           ? '*'
@@ -167,9 +171,13 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           return;
         }
 
-        const loadedClients = [...((cRes.data || []) as unknown as Cliente[])];
+        let loadedClients = [...((cRes.data || []) as unknown as Cliente[])];
+        if (isSeller) {
+          loadedClients = loadedClients.filter((c) => c.tipo_cliente !== 'revenda');
+        }
         if (
           preselectedClient &&
+          !(isSeller && preselectedClient.tipo_cliente === 'revenda') &&
           !loadedClients.some((c) => c.id === preselectedClient.id)
         ) {
           loadedClients.unshift(preselectedClient);
@@ -243,8 +251,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           setOrderCostMovements([]);
           setCustoEntregaReal('0');
           setCustoEntregaCategoria('Uber / Frete');
-          if (preselectedClient) {
-            const isRev = preselectedClient.tipo_cliente === 'revenda';
+          if (
+            preselectedClient &&
+            !(isSeller && preselectedClient.tipo_cliente === 'revenda')
+          ) {
+            const isRev = !isSeller && preselectedClient.tipo_cliente === 'revenda';
             setClientMode('cadastrado');
             setSelectedClientId(preselectedClient.id);
             setTaxaEntrega(String(preselectedClient.taxa_entrega_padrao ?? 0));
@@ -283,10 +294,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setNewCliBairro('');
     setNewCliObs('');
     setNewCliDuplicate(null);
+    setNewCliDuplicateBlockedRevenda(false);
     setJustSavedClientName(null);
     costAppliedRef.current = false;
     load();
-  }, [isOpen, preselectedClient, editingOrder, canManageOrderFinance]);
+  }, [isOpen, preselectedClient, editingOrder, canManageOrderFinance, isSeller]);
 
   // Global silent phone anti-duplicate check when creating a new client inside NewOrderModal (NO vendedor_id filter)
   useEffect(() => {
@@ -294,6 +306,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     const digits = cleanPhoneDigits(newCliTelefone);
     if (digits.length < 8) {
       setNewCliDuplicate(null);
+      setNewCliDuplicateBlockedRevenda(false);
       return;
     }
 
@@ -309,6 +322,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         ((data || []) as unknown as Cliente[]).find((c) =>
           phonesMatch(newCliTelefone, c.telefone)
         ) || null;
+      if (found && isSeller && found.tipo_cliente === 'revenda') {
+        setNewCliDuplicate(null);
+        setNewCliDuplicateBlockedRevenda(true);
+        return;
+      }
+      setNewCliDuplicateBlockedRevenda(false);
       setNewCliDuplicate(found);
     }, 200);
 
@@ -316,20 +335,21 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, isEditing, clientMode, newCliTelefone]);
+  }, [isOpen, isEditing, clientMode, newCliTelefone, isSeller]);
 
   const selectedClient = useMemo(() => {
     if (clientMode !== 'cadastrado') return null;
     return clients.find((c) => c.id === selectedClientId) || null;
   }, [clientMode, clients, selectedClientId]);
 
-  const isReseller = selectedClient?.tipo_cliente === 'revenda';
+  const isReseller = !isSeller && selectedClient?.tipo_cliente === 'revenda';
 
   const getDefaultSalePriceForClient = (
     p: Produto,
     clientObj: Cliente | null
   ): number => {
     if (
+      !isSeller &&
       clientObj?.tipo_cliente === 'revenda' &&
       Number(clientObj.preco_padrao_revenda) > 0
     ) {
@@ -351,10 +371,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   };
 
   const applySelectedClientToOrder = (found: Cliente) => {
+    if (isSeller && found.tipo_cliente === 'revenda') {
+      toast.error('Clientes de revenda são exclusivos do Administrador.');
+      return;
+    }
     setClients((prev) => (prev.some((c) => c.id === found.id) ? prev : [found, ...prev]));
     setClientMode('cadastrado');
     setSelectedClientId(found.id);
-    const isRev = found.tipo_cliente === 'revenda';
+    const isRev = !isSeller && found.tipo_cliente === 'revenda';
     setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
     if (isRev) {
       setFormaPagamento('fiado');
@@ -376,7 +400,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   };
 
   const handleSaveInlineClient = async () => {
+    if (newCliDuplicateBlockedRevenda) {
+      toast.error('Este telefone já está cadastrado em uma conta exclusiva do Administrador.');
+      return;
+    }
     if (newCliDuplicate) {
+      if (isSeller && newCliDuplicate.tipo_cliente === 'revenda') {
+        toast.error('Clientes de revenda são exclusivos do Administrador.');
+        return;
+      }
       applySelectedClientToOrder(newCliDuplicate);
       setJustSavedClientName(newCliDuplicate.nome);
       toast.success(`Cliente "${newCliDuplicate.nome}" carregado no pedido sem duplicar!`);
@@ -388,8 +420,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
 
+    const effectiveNewCliTipo: 'final' | 'revenda' = isSeller ? 'final' : newCliTipo;
     const numericRevendaPrice = Number(String(newCliPrecoRevenda).replace(',', '.'));
-    if (newCliTipo === 'revenda' && (!numericRevendaPrice || numericRevendaPrice <= 0)) {
+    if (
+      effectiveNewCliTipo === 'revenda' &&
+      (!numericRevendaPrice || numericRevendaPrice <= 0)
+    ) {
       toast.error('Informe o preço padrão de revenda maior que zero');
       return;
     }
@@ -416,6 +452,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           ) || null;
 
         if (existingByPhone) {
+          if (isSeller && existingByPhone.tipo_cliente === 'revenda') {
+            setNewCliDuplicateBlockedRevenda(true);
+            toast.error('Este telefone já pertence a uma conta exclusiva do Administrador.');
+            return;
+          }
           setNewCliDuplicate(existingByPhone);
           applySelectedClientToOrder(existingByPhone);
           setJustSavedClientName(existingByPhone.nome);
@@ -432,12 +473,13 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         endereco: newCliEndereco.trim() || null,
         bairro: newCliBairro.trim() || null,
         taxa_entrega_padrao:
-          newCliTipo === 'revenda'
+          effectiveNewCliTipo === 'revenda'
             ? 0
             : Number(String(newCliTaxaEntrega).replace(',', '.')) || 0,
         observacoes: newCliObs.trim() || null,
-        tipo_cliente: newCliTipo,
-        preco_padrao_revenda: newCliTipo === 'revenda' ? numericRevendaPrice : null,
+        tipo_cliente: effectiveNewCliTipo,
+        preco_padrao_revenda:
+          effectiveNewCliTipo === 'revenda' ? numericRevendaPrice : null,
         saldo_devedor: 0,
         vendedor_id: currentUser?.id || null,
       };
@@ -1370,7 +1412,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 {clients.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.nome}
-                    {c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
+                    {!isSeller && c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
                     {c.bairro ? ` (${c.bairro})` : ''}
                   </option>
                 ))}
@@ -1390,6 +1432,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   className="w-full min-h-[42px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                 />
               </div>
+
+              {newCliDuplicateBlockedRevenda && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200">
+                  <p className="font-bold">Telefone já cadastrado no sistema</p>
+                  <p className="mt-0.5">
+                    Este número pertence a uma conta gerenciada exclusivamente pelo Administrador.
+                  </p>
+                </div>
+              )}
 
               {newCliDuplicate && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 flex flex-wrap sm:flex-nowrap items-start justify-between gap-2">
@@ -1417,29 +1468,31 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface rounded-xl border border-border">
-                <button
-                  type="button"
-                  onClick={() => setNewCliTipo('final')}
-                  className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                    newCliTipo === 'final' ? 'bg-primary text-white shadow-xs' : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  Cliente Final
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewCliTipo('revenda');
-                    setNewCliTaxaEntrega('0');
-                  }}
-                  className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                    newCliTipo === 'revenda' ? 'bg-primary text-white shadow-xs' : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  Cliente Revenda
-                </button>
-              </div>
+              {!isSeller && (
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface rounded-xl border border-border">
+                  <button
+                    type="button"
+                    onClick={() => setNewCliTipo('final')}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      newCliTipo === 'final' ? 'bg-primary text-white shadow-xs' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    Cliente Final
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewCliTipo('revenda');
+                      setNewCliTaxaEntrega('0');
+                    }}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      newCliTipo === 'revenda' ? 'bg-primary text-white shadow-xs' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    Cliente Revenda
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1 min-w-0">
@@ -1453,7 +1506,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   />
                 </div>
 
-                {newCliTipo === 'revenda' ? (
+                {!isSeller && newCliTipo === 'revenda' ? (
                   <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-semibold text-muted">
                       Preço Revenda (R$) *
@@ -1516,6 +1569,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 type="button"
                 variant="gradient"
                 loading={newCliSaving}
+                disabled={newCliDuplicateBlockedRevenda}
                 onClick={handleSaveInlineClient}
                 className="w-full"
               >
@@ -1894,7 +1948,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         {/* Forma de Pagamento */}
         <div className="space-y-1.5">
           <label className="block text-xs font-semibold text-muted">Forma de Pagamento</label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className={`grid gap-2 ${isSeller ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
             {(
               [
                 { id: 'pix', label: 'PIX', resellerOnly: false },
@@ -1902,29 +1956,31 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 { id: 'cartao', label: 'Cartão', resellerOnly: false },
                 { id: 'fiado', label: 'Fiado (Revenda)', resellerOnly: true },
               ] as const
-            ).map((pm) => {
-              const disabled = pm.resellerOnly && !isReseller;
-              return (
-                <button
-                  key={pm.id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setFormaPagamento(pm.id);
-                    setStatusPagamento(pm.id === 'fiado' ? 'fiado' : 'pago');
-                  }}
-                  className={`min-h-[44px] px-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
-                    disabled
-                      ? 'bg-surface-2 text-muted border-border opacity-45 cursor-not-allowed'
-                      : formaPagamento === pm.id
-                      ? 'bg-primary text-white border-primary shadow-sm cursor-pointer'
-                      : 'bg-surface text-muted border-border hover:text-ink hover:bg-surface-2 cursor-pointer'
-                  }`}
-                >
-                  {pm.label}
-                </button>
-              );
-            })}
+            )
+              .filter((pm) => !(isSeller && pm.resellerOnly))
+              .map((pm) => {
+                const disabled = pm.resellerOnly && !isReseller;
+                return (
+                  <button
+                    key={pm.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      setFormaPagamento(pm.id);
+                      setStatusPagamento(pm.id === 'fiado' ? 'fiado' : 'pago');
+                    }}
+                    className={`min-h-[44px] px-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                      disabled
+                        ? 'bg-surface-2 text-muted border-border opacity-45 cursor-not-allowed'
+                        : formaPagamento === pm.id
+                        ? 'bg-primary text-white border-primary shadow-sm cursor-pointer'
+                        : 'bg-surface text-muted border-border hover:text-ink hover:bg-surface-2 cursor-pointer'
+                    }`}
+                  >
+                    {pm.label}
+                  </button>
+                );
+              })}
           </div>
         </div>
 
