@@ -7,11 +7,16 @@ import {
   History,
   LogOut,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings,
   Truck,
   Users,
 } from 'lucide-react';
+import { useTheme } from './hooks/useTheme';
+import { GemaLogo } from './components/ui/GemaLogo';
+import { ThemeToggle } from './components/ui/ThemeToggle';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
 import { DashboardView } from './pages/DashboardView';
@@ -175,6 +180,26 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
 }
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('gema_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('gema_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   const [currentUser, setCurrentUser] = useState<UsuarioEquipe | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authErrorMsg, setAuthErrorMsg] = useState<string | null>(null);
@@ -496,16 +521,28 @@ export default function App() {
     }
   }, [currentUser, allowedTabs, activeTab]);
 
+  const toasterOptions = {
+    style: {
+      background: 'var(--gema-surface)',
+      color: 'var(--gema-ink)',
+      border: '1px solid var(--gema-border)',
+      borderRadius: '16px',
+      fontSize: '13px',
+      fontWeight: 600,
+    },
+  };
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center p-4">
-        <Toaster position="top-center" />
+        <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
-        <div className="bg-white border border-border rounded-2xl px-6 py-5 shadow-sm flex items-center gap-3">
-          <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin shrink-0" />
-          <span className="text-sm font-semibold text-ink">
-            Verificando sessão...
-          </span>
+        <div className="bg-surface border border-border rounded-3xl px-7 py-6 gema-card-shadow flex flex-col items-center gap-4">
+          <GemaLogo size="md" subtitle="Carregando ambiente" />
+          <div className="flex items-center gap-2.5 text-sm font-semibold text-muted">
+            <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin shrink-0" />
+            <span>Verificando sessão...</span>
+          </div>
         </div>
       </div>
     );
@@ -514,7 +551,7 @@ export default function App() {
   if (recoveryMode !== 'none') {
     return (
       <>
-        <Toaster position="top-center" />
+        <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
         <PasswordResetView
           mode={recoveryMode}
@@ -536,7 +573,7 @@ export default function App() {
   if (!currentUser) {
     return (
       <>
-        <Toaster position="top-center" />
+        <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
         <TeamLoginGate
           externalError={authErrorMsg}
@@ -601,17 +638,21 @@ export default function App() {
   const allNavDefs: Array<{
     id: AppTab;
     label: string;
+    group: 'Principal' | 'Gestão';
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'painel', label: 'Painel', icon: BarChart3 },
-    { id: 'financeiro', label: 'Financeiro', icon: DollarSign },
-    { id: 'pedidos', label: 'Pedidos', icon: Truck },
-    { id: 'historico', label: 'Histórico', icon: History },
-    { id: 'produtos', label: 'Produtos', icon: Package },
-    { id: 'clientes', label: 'Clientes', icon: Users },
+    { id: 'painel', label: 'Painel', group: 'Principal', icon: BarChart3 },
+    { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: Truck },
+    { id: 'historico', label: 'Histórico', group: 'Principal', icon: History },
+    { id: 'financeiro', label: 'Financeiro', group: 'Gestão', icon: DollarSign },
+    { id: 'produtos', label: 'Produtos', group: 'Gestão', icon: Package },
+    { id: 'clientes', label: 'Clientes', group: 'Gestão', icon: Users },
   ];
 
   const desktopNavItems = allNavDefs.filter((item) => allowedTabs.includes(item.id));
+  const principalNavItems = desktopNavItems.filter((i) => i.group === 'Principal');
+  const gestaoNavItems = desktopNavItems.filter((i) => i.group === 'Gestão');
+
   const mobileNavItems = (
     [
       { id: 'painel', label: 'Painel', icon: BarChart3 },
@@ -625,89 +666,334 @@ export default function App() {
     }>
   ).filter((item) => allowedTabs.includes(item.id));
 
+  const roleLabel =
+    currentUser.perfil === 'admin'
+      ? 'Administrador'
+      : currentUser.perfil === 'vendedor'
+        ? 'Vendedor'
+        : 'Entregador';
+
+  const currentTabMeta =
+    desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+
+  const formattedHeaderDate = new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+  }).format(new Date());
+
+  const userInitials = (currentUser.nome || 'G')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('');
+
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-canvas text-ink flex flex-col">
-      <Toaster position="top-center" />
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-canvas text-ink flex">
+      <Toaster position="top-center" toastOptions={toasterOptions} />
       <OfflineIndicator />
 
-      {/* Top Bar */}
-      <header className="w-full max-w-full bg-white border-b border-border">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
-          <div className="flex items-center gap-2.5 shrink-0">
+      {/* Desktop Collapsible Purple Gradient Sidebar */}
+      <aside
+        aria-label="Menu lateral"
+        className={`hidden md:flex md:flex-col md:sticky md:top-0 md:h-screen shrink-0 gema-gradient text-white transition-all duration-200 z-30 border-r border-white/10 ${
+          sidebarCollapsed ? 'w-[84px]' : 'w-64'
+        }`}
+      >
+        {/* Sidebar Brand + Collapse Button */}
+        <div
+          className={`flex items-center ${
+            sidebarCollapsed ? 'justify-center px-3' : 'justify-between px-5'
+          } h-18 border-b border-white/10 shrink-0`}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
+            className="text-left cursor-pointer focus:outline-none min-w-0"
+            title="GEMA"
+          >
+            <GemaLogo
+              variant="on-dark"
+              collapsed={sidebarCollapsed}
+              subtitle="Gestão Comercial"
+            />
+          </button>
+
+          {!sidebarCollapsed && (
             <button
               type="button"
-              onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
-              className="font-display text-xl font-extrabold tracking-tight text-primary whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={toggleSidebar}
+              aria-label="Recolher menu lateral"
+              title="Recolher menu"
+              className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/12 transition-colors cursor-pointer shrink-0"
             >
-              Gema
+              <PanelLeftClose className="w-4 h-4" />
             </button>
+          )}
+        </div>
 
-            <span className="px-2 py-0.5 rounded-lg bg-slate-100 border border-border text-[11px] font-semibold text-ink truncate max-w-[140px]">
-              {currentUser.nome}
-            </span>
+        {sidebarCollapsed && (
+          <div className="flex justify-center pt-3">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label="Expandir menu lateral"
+              title="Expandir menu"
+              className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
           </div>
+        )}
 
-          <nav className="hidden md:flex items-center gap-5" aria-label="Navegação principal">
-            {desktopNavItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[40px] px-1 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
-                    active
-                      ? 'text-primary border-primary'
-                      : 'text-muted border-transparent hover:text-ink'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+        {/* Navigation Groups */}
+        <nav
+          aria-label="Navegação principal"
+          className="flex-1 overflow-y-auto px-3 py-5 space-y-5"
+        >
+          {principalNavItems.length > 0 && (
+            <div className="space-y-1.5">
+              {!sidebarCollapsed && (
+                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/55">
+                  Principal
+                </p>
+              )}
+              {principalNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+                    } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                        : 'text-white/80 hover:text-white hover:bg-white/12'
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    {!sidebarCollapsed && <span>{item.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton />
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              title="Sair / Trocar Conta"
-              aria-label="Sair / Trocar Conta"
-              className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-xs font-semibold text-muted hover:text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">Sair / Trocar Conta</span>
-            </button>
-            {isAdmin && (
+          {gestaoNavItems.length > 0 && (
+            <div className="space-y-1.5">
+              {!sidebarCollapsed && (
+                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/55">
+                  Gestão
+                </p>
+              )}
+              {gestaoNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+                    } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                        : 'text-white/80 hover:text-white hover:bg-white/12'
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    {!sidebarCollapsed && <span>{item.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {isAdmin && (
+            <div className="space-y-1.5">
+              {!sidebarCollapsed && (
+                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/55">
+                  Sistema
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                aria-label="Configurações"
+                title={sidebarCollapsed ? 'Equipe & Auditoria' : undefined}
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+                } py-2.5 rounded-2xl text-sm font-semibold text-white/80 hover:text-white hover:bg-white/12 transition-all cursor-pointer whitespace-nowrap`}
               >
-                <Settings className="w-4 h-4 text-muted" />
-                <span className="hidden sm:inline">Equipe & Auditoria</span>
+                <Settings className="w-[18px] h-[18px] shrink-0" />
+                {!sidebarCollapsed && <span>Equipe & Auditoria</span>}
               </button>
-            )}
-          </div>
-        </div>
-      </header>
+            </div>
+          )}
+        </nav>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl min-w-0 mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
-        {canSeeDashboard && (
-          <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
-            <DashboardView
+        {/* Bottom Workspace / Quick Action Card */}
+        <div className="p-3 border-t border-white/10 space-y-2.5 shrink-0">
+          {!sidebarCollapsed ? (
+            <div className="rounded-2xl bg-white/12 border border-white/15 p-3.5 backdrop-blur-xs space-y-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-white text-[#4B0BDB] font-display font-bold text-xs flex items-center justify-center shrink-0">
+                  {userInitials}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">
+                    {currentUser.nome}
+                  </p>
+                  <p className="text-[11px] text-white/70 truncate">{roleLabel}</p>
+                </div>
+              </div>
+
+              {canCreateOrders && (
+                <button
+                  type="button"
+                  onClick={() => openNewOrder(null)}
+                  className="w-full h-9 rounded-xl bg-white text-[#4B0BDB] hover:bg-white/95 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Novo Pedido
+                </button>
+              )}
+            </div>
+          ) : (
+            canCreateOrders && (
+              <button
+                type="button"
+                onClick={() => openNewOrder(null)}
+                title="Novo Pedido"
+                aria-label="Novo Pedido"
+                className="w-full h-11 rounded-2xl bg-white text-[#4B0BDB] hover:bg-white/95 flex items-center justify-center shadow-md cursor-pointer"
+              >
+                <Plus className="w-5 h-5" />
+              </button>
+            )
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            title="Sair / Trocar Conta"
+            className={`w-full flex items-center ${
+              sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3.5'
+            } py-2 rounded-xl text-xs font-semibold text-white/80 hover:text-white hover:bg-white/12 transition-colors cursor-pointer`}
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!sidebarCollapsed && <span>Sair da conta</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 w-full max-w-full bg-surface/85 backdrop-blur-md border-b border-border">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 min-w-0">
+            {/* Mobile Brand */}
+            <div className="flex md:hidden items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
+                className="cursor-pointer shrink-0"
+              >
+                <GemaLogo size="sm" />
+              </button>
+              <span className="px-2.5 py-1 rounded-xl bg-surface-2 border border-border text-[11px] font-semibold text-ink truncate max-w-[130px]">
+                {currentUser.nome}
+              </span>
+            </div>
+
+            {/* Desktop Context Title */}
+            <div className="hidden md:flex items-center gap-3 min-w-0">
+              <span className="px-3 py-1 rounded-full bg-primary-soft text-primary text-xs font-bold">
+                {currentTabMeta}
+              </span>
+              <span className="text-xs font-medium text-muted capitalize truncate">
+                {formattedHeaderDate}
+              </span>
+            </div>
+
+            {/* Right Controls */}
+            <div className="flex items-center gap-2 shrink-0">
+              <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
+              <PWAInstallButton />
+
+              {/* Desktop User Pill */}
+              <div className="hidden lg:flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-2xl bg-surface-2 border border-border">
+                <div className="w-7 h-7 rounded-xl gema-gradient text-white font-display font-bold text-[11px] flex items-center justify-center shrink-0">
+                  {userInitials}
+                </div>
+                <div className="leading-tight">
+                  <p className="text-xs font-bold text-ink truncate max-w-[130px]">
+                    {currentUser.nome}
+                  </p>
+                  <p className="text-[10px] font-medium text-muted">{roleLabel}</p>
+                </div>
+              </div>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setIsSettingsOpen(true)}
+                  className="md:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-border bg-surface text-xs font-semibold text-ink hover:bg-surface-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  aria-label="Configurações"
+                >
+                  <Settings className="w-4 h-4 text-muted" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="Sair / Trocar Conta"
+                aria-label="Sair / Trocar Conta"
+                className="md:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-border bg-surface text-xs font-semibold text-muted hover:text-ink hover:bg-surface-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="flex-1 w-full max-w-7xl min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-10">
+          {canSeeDashboard && (
+            <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
+              <DashboardView
+                refreshTrigger={refreshTrigger}
+                currentUser={currentUser}
+                onOpenNewOrder={() => openNewOrder(null)}
+                onOpenOrders={() => {
+                  if (canSeeOrders) setActiveTab('pedidos');
+                }}
+                onOpenFinance={
+                  canSeeFinance ? () => setActiveTab('financeiro') : undefined
+                }
+                onOpenResellers={() => {
+                  if (canSeeClients) {
+                    setClientsSubTab('revenda');
+                    setActiveTab('clientes');
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          {canSeeFinance && activeTab === 'financeiro' && (
+            <FinanceView
               refreshTrigger={refreshTrigger}
               currentUser={currentUser}
               onOpenNewOrder={() => openNewOrder(null)}
-              onOpenOrders={() => {
-                if (canSeeOrders) setActiveTab('pedidos');
-              }}
-              onOpenFinance={
-                canSeeFinance ? () => setActiveTab('financeiro') : undefined
-              }
+              onDataChanged={triggerRefresh}
               onOpenResellers={() => {
                 if (canSeeClients) {
                   setClientsSubTab('revenda');
@@ -715,75 +1001,60 @@ export default function App() {
                 }
               }}
             />
-          </div>
-        )}
+          )}
 
-        {canSeeFinance && activeTab === 'financeiro' && (
-          <FinanceView
-            refreshTrigger={refreshTrigger}
-            currentUser={currentUser}
-            onOpenNewOrder={() => openNewOrder(null)}
-            onDataChanged={triggerRefresh}
-            onOpenResellers={() => {
-              if (canSeeClients) {
-                setClientsSubTab('revenda');
-                setActiveTab('clientes');
-              }
-            }}
-          />
-        )}
+          {canSeeOrders && activeTab === 'pedidos' && (
+            <OrdersView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              orderFocus={orderFocus}
+              onOpenNewOrder={() => openNewOrder(null)}
+              onEditOrder={openEditOrder}
+              onOrderUpdated={triggerRefresh}
+              onOpenHistory={() => {
+                if (canSeeHistory) setActiveTab('historico');
+              }}
+            />
+          )}
 
-        {canSeeOrders && activeTab === 'pedidos' && (
-          <OrdersView
-            refreshTrigger={refreshTrigger}
-            currentUser={currentUser}
-            orderFocus={orderFocus}
-            onOpenNewOrder={() => openNewOrder(null)}
-            onEditOrder={openEditOrder}
-            onOrderUpdated={triggerRefresh}
-            onOpenHistory={() => {
-              if (canSeeHistory) setActiveTab('historico');
-            }}
-          />
-        )}
+          {canSeeHistory && activeTab === 'historico' && (
+            <HistoryView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              onEditOrder={openEditOrder}
+              onOrderUpdated={triggerRefresh}
+              onBackToOrders={() => {
+                if (canSeeOrders) setActiveTab('pedidos');
+              }}
+            />
+          )}
 
-        {canSeeHistory && activeTab === 'historico' && (
-          <HistoryView
-            refreshTrigger={refreshTrigger}
-            currentUser={currentUser}
-            onEditOrder={openEditOrder}
-            onOrderUpdated={triggerRefresh}
-            onBackToOrders={() => {
-              if (canSeeOrders) setActiveTab('pedidos');
-            }}
-          />
-        )}
+          {canSeeProducts && activeTab === 'produtos' && (
+            <ProductsView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              onProductsChanged={triggerRefresh}
+            />
+          )}
 
-        {canSeeProducts && activeTab === 'produtos' && (
-          <ProductsView
-            refreshTrigger={refreshTrigger}
-            currentUser={currentUser}
-            onProductsChanged={triggerRefresh}
-          />
-        )}
-
-        {canSeeClients && activeTab === 'clientes' && (
-          <ClientsView
-            refreshTrigger={refreshTrigger}
-            subTab={clientsSubTab}
-            currentUser={currentUser}
-            onSubTabChange={setClientsSubTab}
-            onStartOrderForClient={(client) => openNewOrder(client)}
-            onClientsChanged={triggerRefresh}
-          />
-        )}
-      </main>
+          {canSeeClients && activeTab === 'clientes' && (
+            <ClientsView
+              refreshTrigger={refreshTrigger}
+              subTab={clientsSubTab}
+              currentUser={currentUser}
+              onSubTabChange={setClientsSubTab}
+              onStartOrderForClient={(client) => openNewOrder(client)}
+              onClientsChanged={triggerRefresh}
+            />
+          )}
+        </main>
+      </div>
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       {(mobileNavItems.length > 1 || canCreateOrders) && (
         <nav
           aria-label="Navegação inferior"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-border pb-safe"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 backdrop-blur-md border-t border-border pb-safe"
         >
           {isSeller ? (
             <div className="flex items-center justify-around h-16 px-1">
@@ -833,11 +1104,11 @@ export default function App() {
               })}
 
               {canCreateOrders && (
-                <div className="flex items-center justify-center px-1">
+                <div className="flex items-center justify-center px-1 -mt-3">
                   <button
                     type="button"
                     onClick={() => openNewOrder(null)}
-                    className="min-h-[48px] min-w-[48px] px-3 rounded-2xl bg-primary text-white shadow-md flex flex-col items-center justify-center active:scale-95 transition-transform cursor-pointer"
+                    className="min-h-[50px] min-w-[54px] px-3.5 rounded-2xl gema-gradient text-white shadow-lg shadow-[#4B0BDB]/30 flex flex-col items-center justify-center active:scale-95 transition-transform cursor-pointer"
                     aria-label="Novo Pedido"
                   >
                     <Plus className="w-5 h-5" />

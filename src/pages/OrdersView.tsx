@@ -43,6 +43,11 @@ import {
   OrderCompletionModal,
   OrderCompletionSubmission,
 } from '../components/OrderCompletionModal';
+import { GemaCard } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
+import { EmptyState } from '../components/ui/EmptyState';
+import { SkeletonBlock } from '../components/ui/Skeleton';
 
 interface OrdersViewProps {
   refreshTrigger: number;
@@ -314,13 +319,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     : null;
 
   return (
-    <div className="w-full max-w-full space-y-4">
+    <div className="w-full max-w-full space-y-5">
       {/* Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            {isDriver ? 'Rota de Entregas' : 'Pedidos e Entregas'}
-          </h1>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+              {isDriver ? 'Rota de Entregas' : 'Pedidos e Entregas'}
+            </h1>
+            <Badge tone="purple">
+              {showAllDates ? 'Todas as datas' : isToday ? 'Hoje' : formatShortDate(selectedDate)}
+            </Badge>
+          </div>
           <p className="text-sm text-muted mt-0.5">
             {isDriver
               ? 'Lista diária com endereço, rota no mapa, WhatsApp e status de entrega.'
@@ -329,27 +339,27 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         </div>
 
         {(canViewHistory || canCreateOrder) && (
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
             {canViewHistory && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="md"
                 onClick={onOpenHistory}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                leftIcon={<History className="w-4 h-4 text-primary" />}
               >
-                <History className="w-4 h-4 text-primary" />
-                Histórico de Pedidos
-              </button>
+                Histórico
+              </Button>
             )}
 
             {canCreateOrder && (
-              <button
-                type="button"
+              <Button
+                variant="gradient"
+                size="md"
                 onClick={onOpenNewOrder}
-                className="inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                leftIcon={<Plus className="w-4 h-4" />}
               >
-                <Plus className="w-4 h-4" />
                 Novo Pedido
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -362,14 +372,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
       {/* Automatic "Em Rota" WhatsApp Action Banner */}
       {inRouteBanner && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Truck className="w-5 h-5 text-emerald-700 shrink-0" />
+        <div className="p-4 rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 gema-card-shadow">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Truck className="w-5 h-5" />
+            </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-emerald-950 truncate">
+              <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 truncate">
                 {inRouteBanner.clienteNome} saiu para entrega!
               </p>
-              <p className="text-[11px] text-emerald-800 truncate">
+              <p className="text-[11px] text-emerald-800 dark:text-emerald-300 truncate">
                 {inRouteBanner.enderecoCompleto || 'Endereço não cadastrado'} ·{' '}
                 {formatBRL(inRouteBanner.valorTotal)} ({inRouteBanner.formaPagamentoLabel})
               </p>
@@ -385,17 +397,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap"
               >
                 <MessageCircle className="w-4 h-4" />
-                Avisar Cliente (Em Rota) via WhatsApp
+                Avisar Cliente (Em Rota)
               </a>
             ) : (
-              <span className="text-xs font-medium text-emerald-800">
+              <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
                 Cliente sem telefone cadastrado
               </span>
             )}
             <button
               type="button"
               onClick={() => setInRouteBanner(null)}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
               aria-label="Fechar aviso"
             >
               <X className="w-4 h-4" />
@@ -405,9 +417,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       )}
 
       {/* Operational Date Filter */}
-      <div className="bg-white rounded-2xl border border-border p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Calendar className="w-4 h-4 text-primary shrink-0" />
+      <GemaCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+            <Calendar className="w-4 h-4" />
+          </div>
           <span className="text-xs font-semibold text-muted">
             {showAllDates ? 'Exibindo todas as datas' : 'Data da Rota:'}
           </span>
@@ -420,7 +434,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               setShowAllDates(false);
               setSelectedDate((d) => shiftISO(d, -1));
             }}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+            className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:bg-primary-soft hover:text-primary transition-colors cursor-pointer"
             aria-label="Dia anterior"
           >
             <ChevronLeft className="w-4 h-4" />
@@ -435,7 +449,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 setSelectedDate(e.target.value);
               }
             }}
-            className={`min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary tabular-nums ${
+            className={`min-h-[42px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary tabular-nums ${
               showAllDates ? 'opacity-50' : ''
             }`}
           />
@@ -446,7 +460,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               setShowAllDates(false);
               setSelectedDate((d) => shiftISO(d, 1));
             }}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+            className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:bg-primary-soft hover:text-primary transition-colors cursor-pointer"
             aria-label="Próximo dia"
           >
             <ChevronRight className="w-4 h-4" />
@@ -459,7 +473,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 setShowAllDates(false);
                 setSelectedDate(todayISO());
               }}
-              className="min-h-[44px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover cursor-pointer whitespace-nowrap"
+              className="min-h-[42px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap"
             >
               Ir para Hoje
             </button>
@@ -469,19 +483,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             type="button"
             aria-pressed={showAllDates}
             onClick={() => setShowAllDates((prev) => !prev)}
-            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               showAllDates
-                ? 'bg-ink text-white border-ink shadow-xs'
-                : 'bg-slate-50 text-ink border-border hover:bg-slate-100'
+                ? 'gema-gradient text-white border-transparent shadow-sm'
+                : 'bg-surface-2 text-ink border-border hover:border-primary/40'
             }`}
           >
             Exibir Todos
           </button>
         </div>
-      </div>
+      </GemaCard>
 
       {/* Status Filter Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {(
           [
             { id: 'pendente', label: 'Pendentes' },
@@ -496,14 +510,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setStatusTab(tab.id)}
-              className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+              className={`min-h-[40px] px-4 py-1.5 rounded-2xl text-xs font-semibold border transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
                 active
-                  ? 'bg-ink text-white border-ink'
-                  : 'bg-white text-muted border-border hover:text-ink'
+                  ? 'gema-gradient text-white border-transparent shadow-sm shadow-[#4B0BDB]/20'
+                  : 'bg-surface text-muted border-border hover:text-ink hover:border-primary/30'
               }`}
             >
               <span>{tab.label}</span>
-              <span className={`tabular-nums ${active ? 'text-white/80' : 'text-muted'}`}>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                  active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink'
+                }`}
+              >
                 {counts[tab.id]}
               </span>
             </button>
@@ -523,36 +541,37 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               ? 'Buscar por cliente, bairro ou endereço em todas as datas...'
               : 'Buscar por cliente, bairro ou endereço nesta data...'
           }
-          className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+          className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-surface border border-border rounded-2xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary gema-card-shadow"
         />
       </div>
 
       {/* Compact High-Density 1-Line Orders List */}
       {loading ? (
-        <div className="bg-white rounded-2xl border border-border p-3 space-y-2">
+        <GemaCard padding="sm" className="space-y-2.5">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-12 rounded-xl bg-slate-100 animate-pulse" />
+            <SkeletonBlock key={i} className="h-12 w-full rounded-2xl" />
           ))}
-        </div>
+        </GemaCard>
       ) : filteredOrders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-border px-6 py-10 text-center">
-          <p className="text-sm font-semibold text-ink">
-            {showAllDates
+        <EmptyState
+          icon={<Truck className="w-6 h-6" />}
+          title={
+            showAllDates
               ? `Nenhum pedido em "${STATUS_LABEL[statusTab]}" encontrado`
-              : `Nenhum pedido em "${STATUS_LABEL[statusTab]}" para ${formatShortDate(selectedDate)}`}
-          </p>
-          <p className="text-xs text-muted mt-1">
-            {showAllDates
+              : `Nenhum pedido em "${STATUS_LABEL[statusTab]}" para ${formatShortDate(selectedDate)}`
+          }
+          description={
+            showAllDates
               ? 'Troque o filtro de status acima para consultar outros pedidos.'
-              : 'Altere a data acima, clique em "Exibir Todos" ou troque o filtro de status.'}
-          </p>
-        </div>
+              : 'Altere a data acima, clique em "Exibir Todos" ou troque o filtro de status.'
+          }
+        />
       ) : (
-        <div className="w-full max-w-full bg-white rounded-2xl border border-border overflow-hidden">
+        <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
           <div className="w-full max-w-full overflow-x-auto">
             <div className="min-w-[680px] divide-y divide-border">
               {/* Compact Table Header */}
-              <div className="px-4 py-2 bg-slate-50 border-b border-border flex items-center gap-3 text-[11px] font-bold text-muted uppercase tracking-wide">
+              <div className="px-4 py-2.5 bg-surface-2/80 border-b border-border flex items-center gap-3 text-[11px] font-bold text-muted uppercase tracking-wider">
                 <span className="w-48 shrink-0">Cliente</span>
                 <span className="flex-1 min-w-[180px]">Endereço / Bairro</span>
                 <span className="w-[84px] shrink-0 text-center">Contato</span>
@@ -579,7 +598,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 return (
                   <div
                     key={order.id}
-                    className="px-4 py-2 flex items-center gap-3 hover:bg-slate-50/70 transition-colors"
+                    className="px-4 py-2.5 flex items-center gap-3 hover:bg-surface-2/50 transition-colors"
                   >
                     {/* 1. Nome do Cliente */}
                     <div className="w-48 shrink-0 min-w-0 space-y-0.5">
@@ -588,10 +607,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {showAllDates && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-bold tabular-nums shrink-0">
+                          <Badge tone="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
                             <Calendar className="w-3 h-3" />
                             {formatShortDate(order.data_entrega)}
-                          </span>
+                          </Badge>
                         )}
                         <p className="text-[11px] font-mono-num text-muted truncate">
                           {formatBRL(order.valor_total)}
@@ -601,8 +620,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                               <span
                                 className={
                                   deliveryResultsMap[order.id].resultado_entrega >= 0
-                                    ? 'text-emerald-700'
-                                    : 'text-red-600'
+                                    ? 'text-success'
+                                    : 'text-danger'
                                 }
                               >
                                 {' '}
@@ -633,14 +652,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           rel="noopener noreferrer"
                           title="Abrir WhatsApp"
                           aria-label={`WhatsApp de ${order.cliente_nome}`}
-                          className="h-9 w-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center hover:bg-emerald-700 transition-colors shrink-0"
+                          className="h-9 w-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center hover:bg-emerald-700 transition-colors shrink-0 shadow-xs"
                         >
                           <MessageCircle className="w-4 h-4" />
                         </a>
                       ) : (
                         <span
                           title="Sem telefone"
-                          className="h-9 w-9 rounded-lg bg-emerald-100 text-emerald-400 flex items-center justify-center opacity-50 shrink-0"
+                          className="h-9 w-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-500 flex items-center justify-center opacity-50 shrink-0"
                         >
                           <MessageCircle className="w-4 h-4" />
                         </span>
@@ -653,14 +672,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           rel="noopener noreferrer"
                           title="Abrir no Google Maps"
                           aria-label={`Google Maps de ${order.cliente_nome}`}
-                          className="h-9 w-9 rounded-lg bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 transition-colors shrink-0"
+                          className="h-9 w-9 rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 transition-colors shrink-0 shadow-xs"
                         >
                           <MapPin className="w-4 h-4" />
                         </a>
                       ) : (
                         <span
                           title="Sem endereço"
-                          className="h-9 w-9 rounded-lg bg-blue-100 text-blue-400 flex items-center justify-center opacity-50 shrink-0"
+                          className="h-9 w-9 rounded-xl bg-blue-100 dark:bg-blue-950/50 text-blue-500 flex items-center justify-center opacity-50 shrink-0"
                         >
                           <MapPin className="w-4 h-4" />
                         </span>
@@ -677,7 +696,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           onChange={(e) =>
                             handleStatusChange(order, e.target.value as OrderStatus)
                           }
-                          className="w-full h-9 px-2 rounded-lg border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50"
+                          className="w-full h-9 px-2 rounded-xl border border-border bg-surface-2 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50"
                         >
                           <option value="pendente">Pendente</option>
                           <option value="em_rota">Em Rota</option>
@@ -700,7 +719,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             onClick={() => onEditOrder(order)}
                             title="Editar pedido"
                             aria-label={`Editar pedido de ${order.cliente_nome}`}
-                            className="h-9 w-9 rounded-lg border border-border bg-white text-ink hover:bg-slate-100 flex items-center justify-center cursor-pointer transition-colors"
+                            className="h-9 w-9 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 flex items-center justify-center cursor-pointer transition-colors"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
@@ -712,7 +731,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             onClick={() => setDeletingOrder(order)}
                             title="Excluir pedido"
                             aria-label={`Excluir pedido de ${order.cliente_nome}`}
-                            className="h-9 w-9 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 flex items-center justify-center cursor-pointer transition-colors"
+                            className="h-9 w-9 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 flex items-center justify-center cursor-pointer transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -724,7 +743,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               })}
             </div>
           </div>
-        </div>
+        </GemaCard>
       )}
 
       <DeleteOrderConfirmModal

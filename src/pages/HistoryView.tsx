@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Edit2,
+  History as HistoryIcon,
   MapPin,
   MessageCircle,
   Search,
@@ -40,6 +41,11 @@ import {
   OrderCompletionModal,
   OrderCompletionSubmission,
 } from '../components/OrderCompletionModal';
+import { GemaCard } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import { Badge, BadgeTone } from '../components/ui/Badge';
+import { EmptyState } from '../components/ui/EmptyState';
+import { SkeletonBlock } from '../components/ui/Skeleton';
 
 interface HistoryViewProps {
   refreshTrigger: number;
@@ -71,11 +77,11 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   cancelado: 'Cancelado',
 };
 
-const STATUS_BADGE_CLASSES: Record<OrderStatus, string> = {
-  pendente: 'bg-amber-50 text-amber-800 border-amber-200',
-  em_rota: 'bg-blue-50 text-blue-700 border-blue-200',
-  entregue: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  cancelado: 'bg-red-50 text-red-700 border-red-200',
+const STATUS_BADGE_TONE: Record<OrderStatus, BadgeTone> = {
+  pendente: 'warning',
+  em_rota: 'info',
+  entregue: 'success',
+  cancelado: 'danger',
 };
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
@@ -384,22 +390,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     <div className="w-full max-w-full space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            Histórico de Pedidos
-          </h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+              Histórico de Pedidos
+            </h1>
+            <Badge tone="purple">{filteredOrders.length} registros</Badge>
+          </div>
           <p className="text-sm text-muted mt-0.5">
             Consulta completa com edição, exclusão e controle de status e pagamentos.
           </p>
         </div>
 
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          size="md"
           onClick={onBackToOrders}
-          className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+          leftIcon={<ArrowLeft className="w-4 h-4" />}
+          className="self-start sm:self-auto"
         >
-          <ArrowLeft className="w-4 h-4" />
           Voltar para Rota do Dia
-        </button>
+        </Button>
       </div>
 
       <SupabaseErrorAlert
@@ -408,14 +418,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       />
 
       {inRouteBanner && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Truck className="w-5 h-5 text-emerald-700 shrink-0" />
+        <div className="p-4 rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 gema-card-shadow">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Truck className="w-5 h-5" />
+            </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-emerald-950 truncate">
+              <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 truncate">
                 {inRouteBanner.clienteNome} saiu para entrega!
               </p>
-              <p className="text-[11px] text-emerald-800 truncate">
+              <p className="text-[11px] text-emerald-800 dark:text-emerald-300 truncate">
                 {inRouteBanner.enderecoCompleto || 'Endereço não cadastrado'} ·{' '}
                 {formatBRL(inRouteBanner.valorTotal)} ({inRouteBanner.formaPagamentoLabel})
               </p>
@@ -431,17 +443,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap"
               >
                 <MessageCircle className="w-4 h-4" />
-                Avisar Cliente (Em Rota) via WhatsApp
+                Avisar Cliente (Em Rota)
               </a>
             ) : (
-              <span className="text-xs font-medium text-emerald-800">
+              <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
                 Cliente sem telefone cadastrado
               </span>
             )}
             <button
               type="button"
               onClick={() => setInRouteBanner(null)}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
               aria-label="Fechar aviso"
             >
               <X className="w-4 h-4" />
@@ -450,10 +462,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
       )}
 
-      <div className="w-full max-w-full bg-white rounded-2xl border border-border p-4 space-y-3">
+      <GemaCard padding="sm" className="w-full max-w-full space-y-3">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
           {/* Filtro rápido de Status */}
-          <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto w-full xl:w-auto max-w-full">
+          <div className="inline-flex p-1 bg-surface-2 rounded-2xl border border-border overflow-x-auto w-full xl:w-auto max-w-full gap-1">
             {(
               [
                 { id: 'todos', label: 'Todos' },
@@ -468,18 +480,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setStatusFilter(item.id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
                   statusFilter === item.id
-                    ? 'bg-ink text-white shadow-xs'
+                    ? 'gema-gradient text-white shadow-xs'
                     : 'text-muted hover:text-ink'
                 }`}
               >
                 <span>{item.label}</span>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums ${
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
                     statusFilter === item.id
                       ? 'bg-white/20 text-white'
-                      : 'bg-white text-ink border border-border'
+                      : 'bg-surface text-ink border border-border'
                   }`}
                 >
                   {statusCounts[item.id]}
@@ -489,7 +501,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </div>
 
           {/* Filtro de Período */}
-          <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto w-full xl:w-auto max-w-full">
+          <div className="inline-flex p-1 bg-surface-2 rounded-2xl border border-border overflow-x-auto w-full xl:w-auto max-w-full gap-1">
             {(
               [
                 { id: 'todos', label: 'Todo Período' },
@@ -503,10 +515,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setPeriod(item.id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   period === item.id
-                    ? 'bg-white text-ink shadow-xs'
-                    : 'text-muted hover:text-ink'
+                    ? 'bg-surface text-ink shadow-xs border border-border'
+                    : 'text-muted hover:text-ink border border-transparent'
                 }`}
               >
                 {item.label}
@@ -525,7 +537,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 onChange={(e) => {
                   if (e.target.value) setCustomStart(e.target.value);
                 }}
-                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               />
             </div>
             <div className="space-y-1 min-w-0">
@@ -536,7 +548,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 onChange={(e) => {
                   if (e.target.value) setCustomEnd(e.target.value);
                 }}
-                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               />
             </div>
           </div>
@@ -550,7 +562,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Buscar por cliente, vendedor, item, endereço ou bairro..."
-              className="w-full min-w-0 min-h-[44px] pl-10 pr-4 py-2 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+              className="w-full min-w-0 min-h-[44px] pl-10 pr-4 py-2 bg-surface-2 border border-border rounded-xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
             />
           </div>
 
@@ -559,7 +571,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               aria-label="Filtrar por vendedor"
               value={sellerFilter}
               onChange={(e) => setSellerFilter(e.target.value)}
-              className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-slate-50 border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer"
+              className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer"
             >
               <option value="todos">Todos os Vendedores</option>
               {sellerOptions.map((s) => (
@@ -570,7 +582,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </select>
           )}
 
-          <div className="text-xs text-muted tabular-nums whitespace-nowrap shrink-0">
+          <div className="text-xs text-muted tabular-nums whitespace-nowrap shrink-0 px-1">
             <strong className="text-ink">{filteredOrders.length}</strong>{' '}
             {filteredOrders.length === 1 ? 'pedido' : 'pedidos'}
             {!isSeller && (
@@ -583,23 +595,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             )}
           </div>
         </div>
-      </div>
+      </GemaCard>
 
       {loading ? (
         <div className="space-y-3">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-32 rounded-2xl bg-white border border-border animate-pulse" />
+            <GemaCard key={i} padding="md">
+              <SkeletonBlock className="h-24 w-full rounded-2xl" />
+            </GemaCard>
           ))}
         </div>
       ) : filteredOrders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-border px-6 py-12 text-center">
-          <p className="text-sm font-semibold text-ink">
-            Nenhum pedido encontrado neste filtro
-          </p>
-          <p className="text-xs text-muted mt-1">
-            Ajuste o período ou o filtro de status acima para consultar outros registros.
-          </p>
-        </div>
+        <EmptyState
+          icon={<HistoryIcon className="w-6 h-6" />}
+          title="Nenhum pedido encontrado neste filtro"
+          description="Ajuste o período ou o filtro de status acima para consultar outros registros."
+        />
       ) : (
         <div className="space-y-3">
           {filteredOrders.map((order) => {
@@ -611,9 +622,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               .join(' — ');
 
             return (
-              <article
+              <GemaCard
                 key={order.id}
-                className="w-full max-w-full overflow-hidden bg-white rounded-2xl border border-border p-4 sm:p-5 space-y-3"
+                padding="md"
+                className="w-full max-w-full overflow-hidden space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1.5">
@@ -621,14 +633,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <h3 className="font-display text-base font-bold text-ink">
                         {order.cliente_nome}
                       </h3>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${
-                          STATUS_BADGE_CLASSES[order.status] ||
-                          'bg-slate-100 text-ink border-border'
-                        }`}
-                      >
+                      <Badge tone={STATUS_BADGE_TONE[order.status] || 'neutral'}>
                         {STATUS_LABEL[order.status] || order.status}
-                      </span>
+                      </Badge>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
@@ -642,7 +649,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span
                         className={
-                          isFiado ? 'text-amber-700 font-semibold' : 'text-ink'
+                          isFiado ? 'text-warning font-semibold' : 'text-ink'
                         }
                       >
                         {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento} (
@@ -722,7 +729,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       : taxaCobrada - custoEntrega;
 
                     return (
-                      <div className="pt-2.5 border-t border-border grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-50/70 rounded-xl p-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-surface-2/80 border border-border rounded-2xl p-3">
                         <div>
                           <span className="text-[11px] text-muted block">Mercadorias</span>
                           <strong className="font-mono-num text-ink">
@@ -737,7 +744,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </div>
                         <div>
                           <span className="text-[11px] text-muted block">Custo entrega</span>
-                          <strong className="font-mono-num text-red-600">
+                          <strong className="font-mono-num text-danger">
                             {formatBRL(custoEntrega)}
                           </strong>
                         </div>
@@ -745,7 +752,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           <span className="text-[11px] text-muted block">Resultado entrega</span>
                           <strong
                             className={`font-mono-num ${
-                              resultadoEntrega >= 0 ? 'text-emerald-700' : 'text-red-600'
+                              resultadoEntrega >= 0 ? 'text-success' : 'text-danger'
                             }`}
                           >
                             {formatBRL(resultadoEntrega)}
@@ -762,7 +769,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditOrder(order)}
-                        className="min-h-[44px] px-3 rounded-xl border border-border bg-white text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        className="min-h-[42px] px-3.5 rounded-xl border border-border bg-surface text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-surface-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Edit2 className="w-3.5 h-3.5 text-muted" />
                         Editar Pedido
@@ -773,7 +780,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setDeletingOrder(order)}
-                        className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50/70 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        className="min-h-[42px] px-3.5 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Excluir
@@ -788,7 +795,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         onChange={(e) =>
                           handleStatusChange(order, e.target.value as OrderStatus)
                         }
-                        className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50 sm:ml-auto"
+                        className="w-full sm:w-auto max-w-full min-w-0 min-h-[42px] px-3 rounded-xl border border-border bg-surface-2 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer disabled:opacity-50 sm:ml-auto"
                       >
                         <option value="pendente">Pendente</option>
                         <option value="em_rota">Em Rota</option>
@@ -798,7 +805,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     )}
                   </div>
                 )}
-              </article>
+              </GemaCard>
             );
           })}
         </div>

@@ -25,16 +25,16 @@ export const SupabaseErrorAlert: React.FC<SupabaseErrorAlertProps> = ({ error, o
   return (
     <div
       role="alert"
-      className="rounded-2xl bg-red-600 text-white p-4 shadow-lg border border-red-700 flex items-start gap-3"
+      className="rounded-2xl bg-danger text-white p-4 gema-elevated-shadow border border-rose-700/60 dark:border-rose-500/40 flex items-start gap-3"
     >
       <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-white" />
       <div className="flex-1 min-w-0 space-y-1">
         <p className="text-sm font-bold leading-snug">Erro no Supabase</p>
-        <p className="text-xs font-medium text-red-50 break-words">
+        <p className="text-xs font-medium text-rose-50 break-words">
           Mensagem: {error.message}
         </p>
         {error.details && (
-          <p className="text-xs text-red-100 break-words">
+          <p className="text-xs text-rose-100 break-words">
             Detalhes: {error.details}
           </p>
         )}
@@ -43,7 +43,7 @@ export const SupabaseErrorAlert: React.FC<SupabaseErrorAlertProps> = ({ error, o
         <button
           type="button"
           onClick={onDismiss}
-          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-red-100 hover:bg-red-700 hover:text-white transition-colors shrink-0 cursor-pointer"
+          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-rose-100 hover:bg-rose-700/80 hover:text-white transition-colors shrink-0 cursor-pointer"
           aria-label="Fechar alerta de erro"
         >
           <X className="w-4 h-4" />

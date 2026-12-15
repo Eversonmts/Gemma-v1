@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Edit2, Layers, Minus, Package, Plus, Search, Trash2, X } from 'lucide-react';
+import { Edit2, Layers, Minus, Package, Plus, Search, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
@@ -9,6 +9,12 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
+import { GemaCard } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
+import { ModalShell } from '../components/ui/Modal';
+import { EmptyState } from '../components/ui/EmptyState';
+import { SkeletonBlock } from '../components/ui/Skeleton';
 
 interface ProductsViewProps {
   refreshTrigger: number;
@@ -260,9 +266,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            {isAdmin ? 'Produtos & Estoque' : 'Catálogo de Produtos'}
-          </h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+              {isAdmin ? 'Produtos & Estoque' : 'Catálogo de Produtos'}
+            </h1>
+            <Badge tone="purple">{filtered.length} itens</Badge>
+          </div>
           <p className="text-sm text-muted mt-0.5">
             {isAdmin
               ? 'Produtos Raiz controlam o estoque físico; Kits calculam disponibilidade em tempo real.'
@@ -271,14 +280,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
 
         {canEditProducts && (
-          <button
-            type="button"
+          <Button
+            variant="gradient"
+            size="md"
             onClick={openCreate}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            leftIcon={<Plus className="w-4 h-4" />}
+            className="self-start sm:self-auto"
           >
-            <Plus className="w-4 h-4" />
             Novo Produto
-          </button>
+          </Button>
         )}
       </div>
 
@@ -296,11 +306,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Buscar produto, kit ou variação..."
-            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-surface border border-border rounded-2xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary gema-card-shadow"
           />
         </div>
 
-        <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border self-start overflow-x-auto max-w-full">
+        <div className="inline-flex p-1 bg-surface-2 rounded-2xl border border-border self-start overflow-x-auto max-w-full gap-1">
           {(isAdmin
             ? ([
                 { id: 'ativos', label: 'Ativos' },
@@ -318,8 +328,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilterMode(tab.id)}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                filterMode === tab.id ? 'bg-white text-ink shadow-xs' : 'text-muted hover:text-ink'
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                filterMode === tab.id
+                  ? 'bg-surface text-ink shadow-xs border border-border'
+                  : 'text-muted hover:text-ink border border-transparent'
               }`}
             >
               {tab.label}
@@ -332,18 +344,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-40 rounded-2xl bg-white border border-border animate-pulse" />
+            <GemaCard key={i} padding="md">
+              <SkeletonBlock className="h-32 w-full rounded-2xl" />
+            </GemaCard>
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-border px-6 py-12 text-center">
-          <p className="text-sm font-semibold text-ink">Nenhum produto encontrado</p>
-          <p className="text-xs text-muted mt-1">
-            {canEditProducts
+        <EmptyState
+          icon={<Package className="w-6 h-6" />}
+          title="Nenhum produto encontrado"
+          description={
+            canEditProducts
               ? 'Toque em "Novo Produto" para cadastrar um Produto Raiz ou Kit.'
-              : 'Nenhum produto correspondente ao filtro selecionado.'}
-          </p>
-        </div>
+              : 'Nenhum produto correspondente ao filtro selecionado.'
+          }
+        />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((p) => {
@@ -360,19 +375,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
             if (!isAdmin) {
               return (
-                <article
+                <GemaCard
                   key={p.id}
-                  className={`bg-white rounded-2xl border border-border p-5 flex flex-col justify-between gap-4 ${
+                  padding="md"
+                  className={`flex flex-col justify-between gap-4 ${
                     p.ativo === false || availableStock === 0 ? 'opacity-70' : ''
                   }`}
                 >
-                  <div className="min-w-0 space-y-1">
-                    <h3 className="font-display text-base font-bold text-ink truncate">
-                      {p.nome}
-                    </h3>
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="font-display text-base font-bold text-ink truncate">
+                        {p.nome}
+                      </h3>
+                      {isKit && <Badge tone="purple">Kit {qtyPerKit}un</Badge>}
+                    </div>
                     <p className="text-xs text-muted">
                       Variação: <strong className="text-ink">{p.variacao || 'Padrão'}</strong>
-                      {isKit ? ` · Kit (${qtyPerKit} un)` : ''}
                     </p>
                   </div>
 
@@ -388,50 +406,44 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       <Package className="w-3.5 h-3.5 text-muted shrink-0" />
                       Disponível / Em Estoque
                     </span>
-                    <span
-                      className={`font-mono-num text-sm font-bold whitespace-nowrap ${
+                    <Badge
+                      tone={
                         availableStock === 0
-                          ? 'text-red-600'
+                          ? 'danger'
                           : lowStock
-                          ? 'text-amber-700'
-                          : 'text-emerald-700'
-                      }`}
+                          ? 'warning'
+                          : 'success'
+                      }
                     >
                       {availableStock === 0
                         ? 'Sem estoque'
                         : `${availableStock} ${availableStock === 1 ? 'unidade' : 'unidades'}`}
-                    </span>
+                    </Badge>
                   </div>
-                </article>
+                </GemaCard>
               );
             }
 
             return (
-              <article
+              <GemaCard
                 key={p.id}
-                className={`bg-white rounded-2xl border border-border p-5 flex flex-col justify-between gap-4 ${
+                padding="md"
+                className={`flex flex-col justify-between gap-4 ${
                   p.ativo === false ? 'opacity-65' : ''
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-1.5">
                     <h3 className="font-display text-base font-bold text-ink truncate">
                       {p.nome}
                     </h3>
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted mt-0.5">
-                      <span className={isKit ? 'text-primary font-semibold' : 'font-semibold text-ink/80'}>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                      <Badge tone={isKit ? 'purple' : 'neutral'}>
                         {isKit ? `Kit · ${qtyPerKit} un` : 'Produto Raiz'}
-                      </span>
-                      <span aria-hidden="true">·</span>
+                      </Badge>
                       <span>{p.variacao || 'Padrão'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{p.ativo ? 'Ativo' : 'Inativo'}</span>
-                      {lowStock && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-amber-700 font-semibold">Estoque baixo</span>
-                        </>
-                      )}
+                      {!p.ativo && <Badge tone="danger">Inativo</Badge>}
+                      {lowStock && <Badge tone="warning">Estoque baixo</Badge>}
                     </div>
                   </div>
 
@@ -440,7 +452,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => openEdit(p)}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-ink hover:bg-slate-100 cursor-pointer"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-muted hover:text-ink hover:bg-surface-2 cursor-pointer transition-colors"
                         aria-label={`Editar ${p.nome}`}
                       >
                         <Edit2 className="w-4 h-4" />
@@ -448,7 +460,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDelete(p)}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-muted hover:text-danger hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer transition-colors"
                         aria-label={`Excluir ${p.nome}`}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -458,7 +470,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
 
                 {/* Prices & Margin (Cost & Profit strictly Admin-only) */}
-                <div className="grid grid-cols-3 gap-2 pt-3 border-t border-border">
+                <div className="grid grid-cols-3 gap-2 p-3 rounded-2xl bg-surface-2/80 border border-border">
                   <div>
                     <p className="text-[11px] text-muted">Venda</p>
                     <p className="font-mono-num text-sm font-bold text-ink">
@@ -475,7 +487,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     <p className="text-[11px] text-muted">Lucro/un</p>
                     <p
                       className={`font-mono-num text-sm font-bold ${
-                        margin >= 0 ? 'text-primary' : 'text-red-600'
+                        margin >= 0 ? 'text-primary' : 'text-danger'
                       }`}
                     >
                       {formatBRL(margin)}
@@ -485,7 +497,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                 {/* Physical Root Stock vs Virtual Kit Stock */}
                 {isKit ? (
-                  <div className="pt-3 border-t border-border flex items-center justify-between gap-2">
+                  <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-muted flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -499,20 +511,20 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           : 'Vincule um produto raiz'}
                       </p>
                     </div>
-                    <span
-                      className={`font-mono-num text-sm font-bold whitespace-nowrap shrink-0 ${
+                    <Badge
+                      tone={
                         availableStock === 0
-                          ? 'text-red-600'
+                          ? 'danger'
                           : lowStock
-                          ? 'text-amber-700'
-                          : 'text-primary'
-                      }`}
+                          ? 'warning'
+                          : 'purple'
+                      }
                     >
                       {availableStock} {availableStock === 1 ? 'disponível' : 'disponíveis'}
-                    </span>
+                    </Badge>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between pt-3 border-t border-border">
+                  <div className="flex items-center justify-between pt-2 border-t border-border">
                     <span className="text-xs font-semibold text-muted flex items-center gap-1.5">
                       <Package className="w-3.5 h-3.5 text-muted shrink-0" />
                       Estoque físico
@@ -522,7 +534,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => adjustStock(p, -1)}
-                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:bg-primary-soft hover:text-primary transition-colors cursor-pointer"
                           aria-label="Diminuir estoque"
                         >
                           <Minus className="w-4 h-4" />
@@ -530,7 +542,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       )}
                       <span
                         className={`font-mono-num min-w-[36px] text-center text-base font-bold ${
-                          lowStock ? 'text-amber-700' : 'text-ink'
+                          lowStock ? 'text-warning' : 'text-ink'
                         }`}
                       >
                         {p.estoque_atual}
@@ -539,7 +551,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => adjustStock(p, 1)}
-                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-border bg-slate-50 text-ink hover:bg-slate-100 cursor-pointer"
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:bg-primary-soft hover:text-primary transition-colors cursor-pointer"
                           aria-label="Aumentar estoque"
                         >
                           <Plus className="w-4 h-4" />
@@ -548,225 +560,223 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </div>
                   </div>
                 )}
-              </article>
+              </GemaCard>
             );
           })}
         </div>
       )}
 
       {/* Create/Edit Modal (Admin only) */}
-      {canEditProducts && isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between shrink-0">
-              <h3 className="font-display text-lg font-bold text-ink">
-                {editing ? 'Editar Produto' : 'Novo Produto'}
-              </h3>
+      <ModalShell
+        open={canEditProducts && isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editing ? 'Editar Produto' : 'Novo Produto'}
+        subtitle={
+          tipoProduto === 'kit'
+            ? 'Kit vinculado ao estoque físico de um Produto Raiz'
+            : 'Produto Raiz com controle direto de estoque'
+        }
+        icon={<Package className="w-5 h-5" />}
+        headerTone="gradient"
+        maxWidth="md"
+      >
+        <form onSubmit={handleSave} className="p-5 sm:p-6 space-y-4">
+          <SupabaseErrorAlert
+            error={modalError}
+            onDismiss={() => setModalError(null)}
+          />
+
+          {/* Tipo de Produto */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">Tipo de Produto</label>
+            <div className="grid grid-cols-2 gap-2 p-1 bg-surface-2 rounded-2xl border border-border">
               <button
                 type="button"
-                onClick={() => setIsModalOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer"
-                aria-label="Fechar"
+                onClick={() => setTipoProduto('raiz')}
+                className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
+                  tipoProduto === 'raiz'
+                    ? 'bg-surface text-ink shadow-xs border border-border'
+                    : 'text-muted border border-transparent'
+                }`}
               >
-                <X className="w-5 h-5" />
+                Produto Raiz
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTipoProduto('kit');
+                  if (!produtoRaizId) {
+                    const firstRoot = rootProducts.find((r) => r.id !== editing?.id);
+                    if (firstRoot) setProdutoRaizId(firstRoot.id);
+                  }
+                }}
+                className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
+                  tipoProduto === 'kit'
+                    ? 'bg-surface text-ink shadow-xs border border-border'
+                    : 'text-muted border border-transparent'
+                }`}
+              >
+                Kit / Venda Avulsa
               </button>
             </div>
+          </div>
 
-            <form onSubmit={handleSave} className="p-6 space-y-4 overflow-y-auto">
-              <SupabaseErrorAlert
-                error={modalError}
-                onDismiss={() => setModalError(null)}
-              />
-
-              {/* Tipo de Produto */}
+          {tipoProduto === 'kit' && (
+            <div className="p-3.5 rounded-2xl bg-surface-2 border border-border space-y-3">
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-muted">Tipo de Produto</label>
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl border border-border">
-                  <button
-                    type="button"
-                    onClick={() => setTipoProduto('raiz')}
-                    className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${
-                      tipoProduto === 'raiz' ? 'bg-white text-ink shadow-xs' : 'text-muted'
-                    }`}
-                  >
-                    Produto Raiz
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTipoProduto('kit');
-                      if (!produtoRaizId) {
-                        const firstRoot = rootProducts.find((r) => r.id !== editing?.id);
-                        if (firstRoot) setProdutoRaizId(firstRoot.id);
-                      }
-                    }}
-                    className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${
-                      tipoProduto === 'kit' ? 'bg-white text-ink shadow-xs' : 'text-muted'
-                    }`}
-                  >
-                    Kit / Venda Avulsa
-                  </button>
-                </div>
+                <label className="block text-xs font-semibold text-muted">
+                  Produto Raiz Vinculado *
+                </label>
+                <select
+                  required
+                  value={produtoRaizId}
+                  onChange={(e) => setProdutoRaizId(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                >
+                  <option value="">Selecione o Produto Raiz...</option>
+                  {rootProducts
+                    .filter((r) => r.id !== editing?.id)
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.nome} ({r.estoque_atual} un no estoque)
+                      </option>
+                    ))}
+                </select>
               </div>
 
-              {tipoProduto === 'kit' && (
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-border space-y-3">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-muted">
-                      Produto Raiz Vinculado *
-                    </label>
-                    <select
-                      required
-                      value={produtoRaizId}
-                      onChange={(e) => setProdutoRaizId(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-                    >
-                      <option value="">Selecione o Produto Raiz...</option>
-                      {rootProducts
-                        .filter((r) => r.id !== editing?.id)
-                        .map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.nome} ({r.estoque_atual} un no estoque)
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-muted">
-                      Unidades do Raiz por Kit *
-                    </label>
-                    <input
-                      required
-                      type="number"
-                      min="1"
-                      step="1"
-                      inputMode="numeric"
-                      value={quantidadePorKit}
-                      onChange={(e) => setQuantidadePorKit(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-
-                  {previewVirtualStock && (
-                    <p className="text-xs text-muted tabular-nums">
-                      Estoque virtual calculado:{' '}
-                      <strong className="text-primary">
-                        {previewVirtualStock.availableKits}{' '}
-                        {previewVirtualStock.availableKits === 1 ? 'disponível' : 'disponíveis'}
-                      </strong>{' '}
-                      ({previewVirtualStock.rootStock} un em {previewVirtualStock.rootName})
-                    </p>
-                  )}
-                </div>
-              )}
-
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-muted">Nome *</label>
+                <label className="block text-xs font-semibold text-muted">
+                  Unidades do Raiz por Kit *
+                </label>
                 <input
                   required
-                  type="text"
-                  placeholder={
-                    tipoProduto === 'kit'
-                      ? 'Ex: Kit 4 Galinhas ou Avulsa 1 Galinha'
-                      : 'Ex: Galinha Caipira'
-                  }
-                  value={nome}
-                  onChange={(e) => setNome(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputMode="numeric"
+                  value={quantidadePorKit}
+                  onChange={(e) => setQuantidadePorKit(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-muted">Variação</label>
-                <input
-                  type="text"
-                  placeholder="Ex: Bandeja 30 un, Pacote 4 un..."
-                  value={variacao}
-                  onChange={(e) => setVariacao(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-                />
-              </div>
-
-              <div className={isAdmin ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
-                {isAdmin && (
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-muted">Preço Custo (R$)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      inputMode="decimal"
-                      placeholder="0,00"
-                      value={precoCusto}
-                      onChange={(e) => setPrecoCusto(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-                )}
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-muted">Preço Venda (R$) *</label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    inputMode="decimal"
-                    placeholder="0,00"
-                    value={precoVenda}
-                    onChange={(e) => setPrecoVenda(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                  />
-                </div>
-              </div>
-
-              {tipoProduto === 'raiz' && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-muted">
-                    Estoque Físico Atual
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    value={estoqueAtual}
-                    onChange={(e) => setEstoqueAtual(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                  />
-                </div>
+              {previewVirtualStock && (
+                <p className="text-xs text-muted tabular-nums">
+                  Estoque virtual calculado:{' '}
+                  <strong className="text-primary">
+                    {previewVirtualStock.availableKits}{' '}
+                    {previewVirtualStock.availableKits === 1 ? 'disponível' : 'disponíveis'}
+                  </strong>{' '}
+                  ({previewVirtualStock.rootStock} un em {previewVirtualStock.rootName})
+                </p>
               )}
+            </div>
+          )}
 
-              <label className="flex items-center gap-3 min-h-[44px] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ativo}
-                  onChange={(e) => setAtivo(e.target.checked)}
-                  className="w-5 h-5 accent-primary rounded"
-                />
-                <span className="text-sm font-medium text-ink">Produto ativo para vendas</span>
-              </label>
-
-              <div className="flex gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="flex-1 min-h-[44px] rounded-xl border border-border text-sm font-semibold text-muted hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="flex-[2] min-h-[44px] rounded-xl bg-primary text-white text-sm font-semibold hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
-                >
-                  {saving ? 'Salvando...' : 'Salvar Produto'}
-                </button>
-              </div>
-            </form>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">Nome *</label>
+            <input
+              required
+              type="text"
+              placeholder={
+                tipoProduto === 'kit'
+                  ? 'Ex: Kit 4 Galinhas ou Avulsa 1 Galinha'
+                  : 'Ex: Galinha Caipira'
+              }
+              value={nome}
+              onChange={(e) => setNome(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+            />
           </div>
-        </div>
-      )}
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">Variação</label>
+            <input
+              type="text"
+              placeholder="Ex: Bandeja 30 un, Pacote 4 un..."
+              value={variacao}
+              onChange={(e) => setVariacao(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className={isAdmin ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
+            {isAdmin && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-muted">Preço Custo (R$)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  value={precoCusto}
+                  onChange={(e) => setPrecoCusto(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                />
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-muted">Preço Venda (R$) *</label>
+              <input
+                required
+                type="number"
+                step="0.01"
+                min="0"
+                inputMode="decimal"
+                placeholder="0,00"
+                value={precoVenda}
+                onChange={(e) => setPrecoVenda(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          {tipoProduto === 'raiz' && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-muted">
+                Estoque Físico Atual
+              </label>
+              <input
+                type="number"
+                min="0"
+                inputMode="numeric"
+                value={estoqueAtual}
+                onChange={(e) => setEstoqueAtual(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+              />
+            </div>
+          )}
+
+          <label className="flex items-center gap-3 min-h-[44px] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ativo}
+              onChange={(e) => setAtivo(e.target.checked)}
+              className="w-5 h-5 accent-primary rounded"
+            />
+            <span className="text-sm font-medium text-ink">Produto ativo para vendas</span>
+          </label>
+
+          <div className="flex gap-3 pt-2">
+            <Button
+              variant="outline"
+              onClick={() => setIsModalOpen(false)}
+              className="flex-1"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="gradient"
+              loading={saving}
+              className="flex-[2]"
+            >
+              Salvar Produto
+            </Button>
+          </div>
+        </form>
+      </ModalShell>
     </div>
   );
 };

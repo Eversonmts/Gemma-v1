@@ -15,11 +15,13 @@ import { supabase } from '../lib/supabase';
 import { formatBRL, getPeriodRange, todayISO } from '../lib/format';
 import {
   EMPTY_FINANCEIRO_SALDOS,
+  fetchFinanceiroExtrato,
   fetchFinanceiroSaldos,
   fetchFinanceiroSaldosFiado,
   FinanceApiResult,
 } from '../lib/financeApi';
 import {
+  FinanceiroExtratoItem,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
   Pedido,
@@ -30,6 +32,15 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
+import { GemaCard, StatCard } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
+import { DashboardSkeleton } from '../components/ui/Skeleton';
+import {
+  BarDatum,
+  CapsuleBarChart,
+  DonutRingChart,
+} from '../components/ui/Charts';
 
 interface DashboardViewProps {
   refreshTrigger: number;
@@ -38,6 +49,28 @@ interface DashboardViewProps {
   onOpenResellers: () => void;
   onOpenFinance?: () => void;
   onOpenOrders?: () => void;
+}
+
+function getLastNDays(n: number): Array<{ iso: string; shortLabel: string; fullLabel: string }> {
+  const days: Array<{ iso: string; shortLabel: string; fullLabel: string }> = [];
+  const weekdayFmt = new Intl.DateTimeFormat('pt-BR', { weekday: 'short' });
+  const fullFmt = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short' });
+
+  const now = new Date();
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const iso = `${yyyy}-${mm}-${dd}`;
+    const wk = weekdayFmt.format(d).replace('.', '');
+    days.push({
+      iso,
+      shortLabel: wk.charAt(0).toUpperCase() + wk.slice(1, 3),
+      fullLabel: fullFmt.format(d),
+    });
+  }
+  return days;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -51,6 +84,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [orders, setOrders] = useState<Pedido[]>([]);
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
+  const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
+  const [chartSource, setChartSource] = useState<'pedidos' | 'caixa'>('pedidos');
   const [loading, setLoading] = useState(true);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
 
@@ -75,6 +110,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           setOrders([]);
           setSaldos(EMPTY_FINANCEIRO_SALDOS);
           setSaldosFiado([]);
+          setExtrato([]);
           return;
         }
         const { data, error } = await supabase
@@ -92,10 +128,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         setOrders((data || []) as Pedido[]);
         setSaldos(EMPTY_FINANCEIRO_SALDOS);
         setSaldosFiado([]);
+        setExtrato([]);
         return;
       }
 
-      const [ordersRes, saldosRes, fiadoRes] = await Promise.all([
+      const [ordersRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
         supabase
           .from('pedidos')
           .select('id, status, valor_total, data_entrega, created_at')
@@ -109,6 +146,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         canSeeFinance || canOpenClientsOrFiado
           ? fetchFinanceiroSaldosFiado()
           : Promise.resolve<FinanceApiResult<FinanceiroSaldoFiado[]>>({
+              ok: true,
+              data: [],
+            }),
+        canSeeFinance
+          ? fetchFinanceiroExtrato({ limit: 150 })
+          : Promise.resolve<FinanceApiResult<FinanceiroExtratoItem[]>>({
               ok: true,
               data: [],
             }),
@@ -131,6 +174,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setOrders((ordersRes.data || []) as Pedido[]);
       setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
       setSaldosFiado(fiadoRes.data || []);
+      setExtrato(extratoRes.ok ? extratoRes.data || [] : []);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar visão geral.'));
     } finally {
@@ -165,12 +209,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return d >= monthRange.start && d <= monthRange.end;
     }).length;
 
+    const activeTotal = pendentes + emRota + entreguesTotal;
+    const deliveryRate =
+      activeTotal > 0 ? Math.round((entreguesTotal / activeTotal) * 100) : 0;
+
     return {
+      ownOrders,
       pendentes,
       emRota,
       entreguesMes,
       entreguesTotal,
       pedidosMes,
+      deliveryRate,
     };
   }, [orders, currentUser?.id]);
 
@@ -190,49 +240,122 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       (c) => (Number(c.saldo_aberto) || 0) > 0
     ).length;
 
+    const pendentesCount = orders.filter((o) => o.status === 'pendente').length;
+    const emRotaCount = orders.filter((o) => o.status === 'em_rota').length;
+    const entreguesCount = orders.filter((o) => o.status === 'entregue').length;
+    const activeCount = pendentesCount + emRotaCount + entreguesCount;
+    const deliveryRate =
+      activeCount > 0 ? Math.round((entreguesCount / activeCount) * 100) : 0;
+
     return {
       totalVendasHoje,
       todayOrdersCount: todaySalesOrders.length,
       resellersWithDebt,
+      pendentesCount,
+      emRotaCount,
+      entreguesCount,
+      deliveryRate,
     };
   }, [orders, saldosFiado]);
 
+  const sevenDays = useMemo(() => getLastNDays(7), []);
+
+  const adminChartData: BarDatum[] = useMemo(() => {
+    return sevenDays.map((day) => {
+      if (chartSource === 'caixa' && canSeeFinance) {
+        const dayEntries = extrato.filter(
+          (item) =>
+            !item.ja_estornado &&
+            !item.eh_estorno &&
+            item.tipo === 'entrada' &&
+            Boolean(item.conta_financeira) &&
+            (item.data_movimentacao || item.created_at || '').slice(0, 10) === day.iso
+        );
+        const total = dayEntries.reduce((s, item) => s + (Number(item.valor) || 0), 0);
+        return {
+          label: day.shortLabel,
+          value: total,
+          tooltipTitle: `${day.fullLabel} · ${dayEntries.length} entrada(s)`,
+          tooltipValue: formatBRL(total),
+        };
+      }
+
+      const dayOrders = orders.filter(
+        (o) =>
+          o.status !== 'cancelado' &&
+          (o.data_entrega || o.created_at || '').slice(0, 10) === day.iso
+      );
+      const total = dayOrders.reduce((s, o) => s + (Number(o.valor_total) || 0), 0);
+      return {
+        label: day.shortLabel,
+        value: total,
+        tooltipTitle: `${day.fullLabel} · ${dayOrders.length} ${
+          dayOrders.length === 1 ? 'pedido' : 'pedidos'
+        }`,
+        tooltipValue: formatBRL(total),
+      };
+    });
+  }, [sevenDays, chartSource, canSeeFinance, extrato, orders]);
+
+  const sellerChartData: BarDatum[] = useMemo(() => {
+    return sevenDays.map((day) => {
+      const count = sellerMetrics.ownOrders.filter(
+        (o) =>
+          o.status !== 'cancelado' &&
+          (o.data_entrega || o.created_at || '').slice(0, 10) === day.iso
+      ).length;
+      return {
+        label: day.shortLabel,
+        value: count,
+        tooltipTitle: `${day.fullLabel}`,
+        tooltipValue: `${count} ${count === 1 ? 'pedido' : 'pedidos'}`,
+      };
+    });
+  }, [sevenDays, sellerMetrics.ownOrders]);
+
   const entregasDeficit = saldos.saldo_entregas < 0;
+  const resultadoTotalCaixa = saldos.saldo_mercadorias + saldos.saldo_entregas;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            {isAdmin ? 'Visão de Negócio' : 'Meu Painel de Pedidos'}
+          <div className="inline-flex items-center gap-2 mb-1">
+            <Badge tone="purple">
+              {isAdmin ? 'Visão Executiva' : 'Painel Comercial'}
+            </Badge>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-ink">
+            {isAdmin
+              ? `Olá, ${currentUser?.nome || 'Admin'}`
+              : `Olá, ${currentUser?.nome || 'Vendedor'}`}
           </h1>
           <p className="text-sm text-muted mt-0.5">
             {isAdmin
-              ? `Olá, ${currentUser?.nome || 'Admin'} · Saldos oficiais separados por conta e recebíveis.`
-              : `Olá, ${currentUser?.nome || 'Vendedor'} · Acompanhamento exclusivo das suas entregas e pedidos.`}
+              ? 'Saldos separados por conta, volume de pedidos e recebíveis em tempo real.'
+              : 'Acompanhamento exclusivo dos seus pedidos e entregas realizadas.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           {canSeeFinance && onOpenFinance && (
-            <button
-              type="button"
+            <Button
+              variant="outline"
               onClick={onOpenFinance}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-border bg-white text-ink text-sm font-semibold inline-flex items-center gap-2 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              leftIcon={<BarChart3 className="w-4 h-4 text-primary" />}
             >
-              <BarChart3 className="w-4 h-4 text-primary" />
               Abrir Financeiro
-            </button>
+            </Button>
           )}
           {canCreateOrder && (
-            <button
-              type="button"
+            <Button
+              variant="gradient"
               onClick={onOpenNewOrder}
-              className="inline-flex min-h-[44px] px-4 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold items-center gap-2 hover:bg-primary-hover transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              leftIcon={<Plus className="w-4 h-4" />}
             >
-              <Plus className="w-4 h-4" />
               Novo Pedido
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -242,20 +365,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {isAdmin ? (
-        <div className="space-y-4">
+      {loading ? (
+        <DashboardSkeleton />
+      ) : isAdmin ? (
+        <div className="space-y-6">
+          {/* Pending Classification Alert */}
           {canSeeFinance && saldos.qtd_pendente_classificacao > 0 && (
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
                 <div>
-                  <p className="text-sm font-bold text-amber-950">
+                  <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
                     {saldos.qtd_pendente_classificacao}{' '}
                     {saldos.qtd_pendente_classificacao === 1
                       ? 'lançamento antigo aguarda classificação'
                       : 'lançamentos antigos aguardam classificação'}
                   </p>
-                  <p className="text-xs text-amber-800">
+                  <p className="text-xs text-amber-800 dark:text-amber-300/80">
                     Estes lançamentos permanecem separados até definição manual de conta
                     (Mercadorias ou Entregas).
                   </p>
@@ -265,7 +393,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenFinance}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-amber-900 text-white text-xs font-semibold hover:bg-amber-950 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                  className="min-h-[38px] px-4 rounded-xl bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
                 >
                   Classificar Agora
                 </button>
@@ -273,213 +401,278 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
 
-          {/* Admin View: Official Separated Financial Balances + Today Sales + Fiado */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-2xl border border-border">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted">Saldo de Mercadorias</span>
-                <Package className="w-4 h-4 text-primary" />
-              </div>
-              <p
-                className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
-                  saldos.saldo_mercadorias >= 0 ? 'text-primary' : 'text-red-600'
-                }`}
-              >
-                {loading ? '—' : formatBRL(saldos.saldo_mercadorias)}
-              </p>
-              <p className="text-xs text-muted mt-1.5 tabular-nums">
-                +{formatBRL(saldos.receitas_mercadorias)} / -
-                {formatBRL(saldos.despesas_mercadorias)}
-              </p>
-            </div>
-
-            <div
-              className={`p-5 rounded-2xl border ${
-                entregasDeficit
-                  ? 'bg-red-50/60 border-red-200'
-                  : 'bg-white border-border'
+          {/* Top 4 KPI Cards: Resultado Total (Hero Gradient) + Mercadorias + Entregas + Fiado */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard
+              gradient
+              label="Resultado Total de Caixa"
+              value={formatBRL(resultadoTotalCaixa)}
+              helper={`Mercadorias + Entregas · Hoje: ${formatBRL(
+                adminOperationalSummary.totalVendasHoje
+              )}`}
+              icon={<ArrowUpRight className="w-5 h-5" />}
+              actionHint={`${adminOperationalSummary.todayOrdersCount} ${
+                adminOperationalSummary.todayOrdersCount === 1 ? 'pedido hoje' : 'pedidos hoje'
               }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted">Saldo de Entregas</span>
-                {entregasDeficit ? (
-                  <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-700 text-[10px] font-bold uppercase">
-                    Déficit
-                  </span>
-                ) : (
-                  <Truck className="w-4 h-4 text-emerald-600" />
-                )}
-              </div>
-              <p
-                className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
-                  entregasDeficit ? 'text-red-600' : 'text-ink'
-                }`}
-              >
-                {loading ? '—' : formatBRL(saldos.saldo_entregas)}
-              </p>
-              <p
-                className={`text-xs mt-1.5 tabular-nums ${
-                  entregasDeficit ? 'text-red-700 font-medium' : 'text-muted'
-                }`}
-              >
-                {entregasDeficit
+              onClick={() => onOpenOrders?.()}
+            />
+
+            <StatCard
+              label="Saldo de Mercadorias"
+              value={formatBRL(saldos.saldo_mercadorias)}
+              helper={`+${formatBRL(saldos.receitas_mercadorias)} / -${formatBRL(
+                saldos.despesas_mercadorias
+              )}`}
+              icon={<Package className="w-5 h-5" />}
+              tone={saldos.saldo_mercadorias >= 0 ? 'purple' : 'danger'}
+              onClick={canSeeFinance ? onOpenFinance : undefined}
+            />
+
+            <StatCard
+              label="Saldo de Entregas"
+              value={formatBRL(saldos.saldo_entregas)}
+              helper={
+                entregasDeficit
                   ? `Déficit de ${formatBRL(Math.abs(saldos.saldo_entregas))} (conta isolada)`
-                  : `+${formatBRL(saldos.receitas_entregas)} / -${formatBRL(saldos.despesas_entregas)}`}
-              </p>
-            </div>
+                  : `+${formatBRL(saldos.receitas_entregas)} / -${formatBRL(
+                      saldos.despesas_entregas
+                    )}`
+              }
+              icon={<Truck className="w-5 h-5" />}
+              tone={entregasDeficit ? 'danger' : 'success'}
+              actionHint={entregasDeficit ? 'DÉFICIT' : 'Conta isolada'}
+              onClick={canSeeFinance ? onOpenFinance : undefined}
+            />
 
-            <div className="bg-white p-5 rounded-2xl border border-border">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-muted">
-                  Resultado Total de Caixa
-                </span>
-                <ArrowUpRight className="w-4 h-4 text-ink" />
-              </div>
-              <p
-                className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
-                  saldos.saldo_mercadorias + saldos.saldo_entregas >= 0
-                    ? 'text-ink'
-                    : 'text-red-600'
-                }`}
-              >
-                {loading
-                  ? '—'
-                  : formatBRL(saldos.saldo_mercadorias + saldos.saldo_entregas)}
-              </p>
-              <button
-                type="button"
-                onClick={() => onOpenOrders?.()}
-                className="text-xs text-muted mt-1.5 hover:text-primary cursor-pointer text-left tabular-nums"
-              >
-                Mercadorias + Entregas · Hoje: {formatBRL(adminOperationalSummary.totalVendasHoje)} (
-                {adminOperationalSummary.todayOrdersCount}{' '}
-                {adminOperationalSummary.todayOrdersCount === 1 ? 'pedido' : 'pedidos'})
-              </button>
-            </div>
-
-            <button
-              type="button"
+            <StatCard
+              label="A Receber (Fiado Revenda)"
+              value={formatBRL(saldos.total_a_receber)}
+              helper={`${adminOperationalSummary.resellersWithDebt} ${
+                adminOperationalSummary.resellersWithDebt === 1
+                  ? 'revendedor em aberto'
+                  : 'revendedores em aberto'
+              }`}
+              icon={<Wallet className="w-5 h-5" />}
+              tone="warning"
+              actionHint={canOpenClientsOrFiado ? 'Cobrar →' : undefined}
               onClick={() => {
                 if (canOpenClientsOrFiado) onOpenResellers();
               }}
-              className={`text-left bg-amber-50/85 border border-amber-200 rounded-2xl p-5 transition-colors ${
-                canOpenClientsOrFiado ? 'hover:bg-amber-50 cursor-pointer' : 'cursor-default'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-amber-900">
-                  A Receber (Fiado Revenda)
-                </span>
-                <Wallet className="w-4 h-4 text-amber-800 shrink-0" />
-              </div>
-              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-950 mt-2">
-                {loading ? '—' : formatBRL(saldos.total_a_receber)}
-              </p>
-              <p className="text-xs text-amber-800 mt-1.5 flex items-center justify-between gap-1 tabular-nums">
-                <span>
-                  {adminOperationalSummary.resellersWithDebt}{' '}
-                  {adminOperationalSummary.resellersWithDebt === 1
-                    ? 'revendedor'
-                    : 'revendedores'}
-                </span>
-                {canOpenClientsOrFiado && (
-                  <span className="font-semibold underline">Cobrar →</span>
+            />
+          </div>
+
+          {/* Analytics Row: 7-day Flow Bar Chart + Real Status Donut Ring */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <GemaCard className="lg:col-span-2 flex flex-col justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Movimentação — Últimos 7 dias
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
+                    {chartSource === 'caixa'
+                      ? 'Entradas confirmadas no extrato oficial (Mercadorias + Entregas)'
+                      : 'Volume financeiro de pedidos programados por data de entrega'}
+                  </p>
+                </div>
+
+                {canSeeFinance && (
+                  <div className="inline-flex p-1 rounded-xl bg-surface-2 border border-border self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => setChartSource('pedidos')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        chartSource === 'pedidos'
+                          ? 'bg-surface text-primary shadow-xs'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      Pedidos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChartSource('caixa')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        chartSource === 'caixa'
+                          ? 'bg-surface text-primary shadow-xs'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      Entradas Caixa
+                    </button>
+                  </div>
                 )}
-              </p>
-            </button>
+              </div>
+
+              <CapsuleBarChart
+                data={adminChartData}
+                formatValue={(v) => formatBRL(v)}
+                height={196}
+              />
+            </GemaCard>
+
+            <GemaCard className="flex flex-col justify-between gap-5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Status dos Pedidos
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
+                    Distribuição operacional real
+                  </p>
+                </div>
+                <Badge tone="purple">Geral</Badge>
+              </div>
+
+              <div className="flex justify-center py-1">
+                <DonutRingChart
+                  centerValue={`${adminOperationalSummary.deliveryRate}%`}
+                  centerLabel="Entregues"
+                  segments={[
+                    {
+                      label: 'Entregues',
+                      value: adminOperationalSummary.entreguesCount,
+                      color: 'var(--gema-primary)',
+                    },
+                    {
+                      label: 'Em Rota',
+                      value: adminOperationalSummary.emRotaCount,
+                      color: 'var(--gema-success)',
+                    },
+                    {
+                      label: 'Pendentes',
+                      value: adminOperationalSummary.pendentesCount,
+                      color: 'var(--gema-warning)',
+                    },
+                  ]}
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border">
+                <div className="text-center">
+                  <p className="text-[11px] font-medium text-muted">Entregues</p>
+                  <p className="font-mono-num text-base font-bold text-primary mt-0.5">
+                    {adminOperationalSummary.entreguesCount}
+                  </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] font-medium text-muted">Em Rota</p>
+                  <p className="font-mono-num text-base font-bold text-success mt-0.5">
+                    {adminOperationalSummary.emRotaCount}
+                  </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] font-medium text-muted">Pendentes</p>
+                  <p className="font-mono-num text-base font-bold text-warning mt-0.5">
+                    {adminOperationalSummary.pendentesCount}
+                  </p>
+                </div>
+              </div>
+            </GemaCard>
           </div>
         </div>
       ) : (
-        /* Seller View: Strictly own order counts + Delivered Orders (Goal / Commission base) — ZERO company financials */
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-            <button
-              type="button"
+        /* Seller / Driver View: Strictly own order counts + Delivered Orders (Goal / Commission base) — ZERO company financials */
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard
+              gradient
+              label="Pedidos Entregues (Mês)"
+              value={String(sellerMetrics.entreguesMes)}
+              helper={`${sellerMetrics.pedidosMes} ${
+                sellerMetrics.pedidosMes === 1 ? 'pedido no mês' : 'pedidos no mês'
+              }`}
+              icon={<Award className="w-5 h-5" />}
+              actionHint="Meta / Comissão"
               onClick={() => onOpenOrders?.()}
-              className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted">Pendentes</span>
-                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-              </div>
-              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-2">
-                {loading ? '—' : sellerMetrics.pendentes}
-              </p>
-              <p className="text-xs text-muted mt-1">Seus pedidos aguardando saída</p>
-            </button>
+            />
 
-            <button
-              type="button"
+            <StatCard
+              label="Pendentes"
+              value={String(sellerMetrics.pendentes)}
+              helper="Seus pedidos aguardando saída"
+              icon={<Clock className="w-5 h-5" />}
+              tone="warning"
               onClick={() => onOpenOrders?.()}
-              className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted">Em Rota</span>
-                <Truck className="w-4 h-4 text-primary shrink-0" />
-              </div>
-              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-2">
-                {loading ? '—' : sellerMetrics.emRota}
-              </p>
-              <p className="text-xs text-muted mt-1">Em entrega no momento</p>
-            </button>
+            />
 
-            <button
-              type="button"
+            <StatCard
+              label="Em Rota"
+              value={String(sellerMetrics.emRota)}
+              helper="Em entrega no momento"
+              icon={<Truck className="w-5 h-5" />}
+              tone="purple"
               onClick={() => onOpenOrders?.()}
-              className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted">Entregues no Mês</span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              </div>
-              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-700 mt-2">
-                {loading ? '—' : sellerMetrics.entreguesMes}
-              </p>
-              <p className="text-xs text-muted mt-1 tabular-nums">
-                {sellerMetrics.pedidosMes}{' '}
-                {sellerMetrics.pedidosMes === 1 ? 'pedido no mês' : 'pedidos no mês'}
-              </p>
-            </button>
+            />
+
+            <StatCard
+              label="Total Histórico Entregue"
+              value={String(sellerMetrics.entreguesTotal)}
+              helper="Pedidos vinculados a você"
+              icon={<CheckCircle2 className="w-5 h-5" />}
+              tone="success"
+              onClick={() => onOpenOrders?.()}
+            />
           </div>
 
-          <div className="bg-white p-5 rounded-2xl border border-border space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-xs font-bold uppercase tracking-wide text-primary">
-                  Pedidos Entregues (Meta / Comissão)
-                </span>
-                <h2 className="font-display text-lg font-bold text-ink mt-0.5">
-                  Base de produtividade por entregas concluídas
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <GemaCard className="lg:col-span-2">
+              <div className="mb-4">
+                <h2 className="font-display text-lg font-bold text-ink">
+                  Seus Pedidos — Últimos 7 dias
                 </h2>
-              </div>
-              <Award className="w-5 h-5 text-primary shrink-0 mt-0.5" />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                <span className="text-xs font-medium text-emerald-900">Entregues neste mês</span>
-                <p className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-700 mt-1">
-                  {loading ? '—' : sellerMetrics.entreguesMes}
+                <p className="text-xs text-muted mt-0.5">
+                  Quantidade diária de pedidos vinculados ao seu perfil
                 </p>
-                <span className="text-[11px] text-emerald-800">
-                  {sellerMetrics.entreguesMes === 1 ? 'entrega concluída' : 'entregas concluídas'}
-                </span>
               </div>
+              <CapsuleBarChart
+                data={sellerChartData}
+                formatValue={(v) => `${v} ${v === 1 ? 'pedido' : 'pedidos'}`}
+                height={185}
+              />
+            </GemaCard>
 
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-border">
-                <span className="text-xs font-medium text-muted">Total histórico entregue</span>
-                <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-1">
-                  {loading ? '—' : sellerMetrics.entreguesTotal}
+            <GemaCard className="flex flex-col justify-between gap-4">
+              <div>
+                <Badge tone="purple">Base de Produtividade</Badge>
+                <h2 className="font-display text-lg font-bold text-ink mt-2">
+                  Taxa de Conclusão
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  Entregas concluídas sobre pedidos ativos
                 </p>
-                <span className="text-[11px] text-muted">
-                  Pedidos vinculados a você
-                </span>
               </div>
-            </div>
 
-            <p className="text-xs text-muted">
-              A contagem oficial de pedidos com status <strong className="text-ink">Entregue</strong> serve de base para acompanhamento de metas e cálculo futuro de comissões.
-            </p>
+              <div className="flex justify-center py-1">
+                <DonutRingChart
+                  centerValue={`${sellerMetrics.deliveryRate}%`}
+                  centerLabel="Concluídos"
+                  segments={[
+                    {
+                      label: 'Entregues',
+                      value: sellerMetrics.entreguesTotal,
+                      color: 'var(--gema-primary)',
+                    },
+                    {
+                      label: 'Em Rota',
+                      value: sellerMetrics.emRota,
+                      color: 'var(--gema-success)',
+                    },
+                    {
+                      label: 'Pendentes',
+                      value: sellerMetrics.pendentes,
+                      color: 'var(--gema-warning)',
+                    },
+                  ]}
+                />
+              </div>
+
+              <p className="text-xs text-muted leading-relaxed border-t border-border pt-3">
+                A contagem oficial de pedidos com status{' '}
+                <strong className="text-ink">Entregue</strong> serve de base para
+                acompanhamento de metas e cálculo futuro de comissões.
+              </p>
+            </GemaCard>
           </div>
         </div>
       )}

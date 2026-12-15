@@ -1,15 +1,59 @@
 @import "tailwindcss";
 
-@theme {
-  --color-primary: #0F766E;
-  --color-primary-hover: #0D9488;
-  --color-canvas: #F7F8FA;
-  --color-surface: #FFFFFF;
-  --color-border: #E4E7EC;
-  --color-ink: #101828;
-  --color-muted: #667085;
+@custom-variant dark (&:where(.dark, .dark *));
 
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+:root {
+  --gema-canvas: #F7F7FA;
+  --gema-surface: #FFFFFF;
+  --gema-surface-2: #F2F0FA;
+  --gema-border: #E9E7F0;
+  --gema-ink: #15151B;
+  --gema-muted: #92929D;
+  --gema-primary: #4B0BDB;
+  --gema-primary-hover: #6B32F5;
+  --gema-primary-deep: #24105F;
+  --gema-primary-soft: #F0EAFE;
+  --gema-success: #19B879;
+  --gema-warning: #F0A32F;
+  --gema-danger: #E5484D;
+  --gema-shadow-card: 0 2px 12px -2px rgba(36, 16, 95, 0.05), 0 1px 3px rgba(21, 21, 27, 0.04);
+  --gema-shadow-elevated: 0 16px 36px -8px rgba(75, 11, 219, 0.16), 0 4px 12px rgba(21, 21, 27, 0.05);
+}
+
+.dark {
+  --gema-canvas: #0E0E15;
+  --gema-surface: #171722;
+  --gema-surface-2: #1F1F2E;
+  --gema-border: #2A293D;
+  --gema-ink: #F4F4F8;
+  --gema-muted: #9E9EB0;
+  --gema-primary: #7B4DFF;
+  --gema-primary-hover: #9068FF;
+  --gema-primary-deep: #1E0F4E;
+  --gema-primary-soft: #251C47;
+  --gema-success: #22C987;
+  --gema-warning: #F5B041;
+  --gema-danger: #F15B60;
+  --gema-shadow-card: 0 4px 18px -4px rgba(0, 0, 0, 0.45);
+  --gema-shadow-elevated: 0 18px 40px -10px rgba(0, 0, 0, 0.65);
+}
+
+@theme inline {
+  --color-primary: var(--gema-primary);
+  --color-primary-hover: var(--gema-primary-hover);
+  --color-primary-deep: var(--gema-primary-deep);
+  --color-primary-soft: var(--gema-primary-soft);
+  --color-canvas: var(--gema-canvas);
+  --color-surface: var(--gema-surface);
+  --color-surface-2: var(--gema-surface-2);
+  --color-border: var(--gema-border);
+  --color-ink: var(--gema-ink);
+  --color-muted: var(--gema-muted);
+  --color-success: var(--gema-success);
+  --color-warning: var(--gema-warning);
+  --color-danger: var(--gema-danger);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -30,7 +74,7 @@
   }
 
   body {
-    @apply antialiased font-sans bg-canvas text-ink;
+    @apply antialiased font-sans bg-canvas text-ink transition-colors duration-200;
   }
 }
 
@@ -57,4 +101,36 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.gema-gradient {
+  background: linear-gradient(155deg, #4B0BDB 0%, #6B32F5 52%, #24105F 100%);
+}
+
+.gema-gradient-soft {
+  background: linear-gradient(135deg, #5B1DF0 0%, #3A0FB2 55%, #24105F 100%);
+}
+
+.gema-card-shadow {
+  box-shadow: var(--gema-shadow-card);
+}
+
+.gema-elevated-shadow {
+  box-shadow: var(--gema-shadow-elevated);
+}
+
+/* Subtle fintech scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--gema-border) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

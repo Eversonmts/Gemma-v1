@@ -17,8 +17,8 @@ export default defineConfig(() => {
           name: 'Gema — Vendas, Entregas e Financeiro',
           short_name: 'Gema',
           description: 'Gestão diária de vendas, entregas, estoque e controle financeiro real.',
-          theme_color: '#0F766E',
-          background_color: '#F7F8FA',
+          theme_color: '#4B0BDB',
+          background_color: '#F4F3FA',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -45,6 +45,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {

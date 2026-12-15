@@ -13,9 +13,9 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={install}
-        className="inline-flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-2 min-h-[38px] px-3 py-1.5 rounded-xl gema-gradient text-white text-xs font-semibold hover:brightness-110 transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
       >
-        <Download className="w-4 h-4" />
+        <Download className="w-3.5 h-3.5" />
         Instalar App
       </button>
     );
@@ -27,34 +27,34 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-border bg-surface-2 text-xs font-semibold text-ink hover:bg-primary-soft transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Download className="w-4 h-4 text-primary" />
+          <Download className="w-3.5 h-3.5 text-primary" />
           Instalar
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-            <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-white p-6 shadow-xl border border-border">
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4">
+            <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-surface text-ink p-6 gema-elevated-shadow border border-border">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="font-display text-lg font-bold text-ink">Instalar no iPhone / iPad</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-surface-2 cursor-pointer"
                   aria-label="Fechar"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
               <p className="text-sm text-muted leading-relaxed">
-                1. Toque no botão <strong>Compartilhar</strong> na barra do Safari.<br />
-                2. Role para baixo e toque em <strong>Adicionar à Tela de Início</strong>.
+                1. Toque no botão <strong className="text-ink">Compartilhar</strong> na barra do Safari.<br />
+                2. Role para baixo e toque em <strong className="text-ink">Adicionar à Tela de Início</strong>.
               </p>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full min-h-[44px] rounded-xl bg-ink text-white text-sm font-semibold hover:opacity-90 cursor-pointer"
+                className="mt-5 w-full min-h-[44px] rounded-2xl gema-gradient text-white text-sm font-semibold hover:brightness-110 cursor-pointer"
               >
                 Entendi
               </button>

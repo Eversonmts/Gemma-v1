@@ -38,6 +38,9 @@ import {
   UsuarioEquipe,
 } from '../types/gema';
 import { PWAInstallButton } from './PWAHelpers';
+import { Button } from './ui/Button';
+import { Badge } from './ui/Badge';
+import { SkeletonBlock } from './ui/Skeleton';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
@@ -651,35 +654,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full max-w-full sm:max-w-2xl bg-white rounded-t-3xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
-        <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
-        <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Users className="w-5 h-5 text-primary shrink-0" />
-            <h2 className="font-display text-lg font-bold text-ink truncate">
-              Equipe, Permissões & Auditoria
-            </h2>
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-full sm:max-w-2xl bg-surface text-ink rounded-t-3xl sm:rounded-3xl border border-border gema-elevated-shadow overflow-hidden max-h-[92vh] flex flex-col">
+        <div className="px-4 sm:px-6 py-4 border-b border-border bg-surface flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-base sm:text-lg font-bold text-ink truncate">
+                Equipe, Permissões & Auditoria
+              </h2>
+              <p className="text-[11px] text-muted truncate">
+                Controle de acessos, credenciais e histórico
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
             {currentUser && onLogout && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
+                leftIcon={<LogOut className="w-3.5 h-3.5 text-muted" />}
                 onClick={() => {
                   onClose();
                   onLogout();
                 }}
-                className="min-h-[38px] px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5 text-muted" />
-                Sair / Trocar Conta
-              </button>
+                <span className="hidden sm:inline">Sair / Trocar Conta</span>
+                <span className="sm:hidden">Sair</span>
+              </Button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-muted hover:bg-slate-100 cursor-pointer"
+              className="p-2 rounded-xl text-muted hover:text-ink hover:bg-surface-2 cursor-pointer transition-colors"
               aria-label="Fechar"
             >
               <X className="w-5 h-5" />
@@ -693,14 +711,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                     onClick={() => setAuditMember(null)}
-                    className="h-9 px-3 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
                     Voltar
-                  </button>
+                  </Button>
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-ink truncate flex items-center gap-1.5">
                       <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
@@ -712,15 +731,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => loadAuditForMember(auditMember)}
                   disabled={loadingAudit}
-                  className="h-9 px-3 rounded-xl border border-border bg-slate-50 text-xs font-semibold text-ink hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  leftIcon={
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingAudit ? 'animate-spin' : ''}`} />
+                  }
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingAudit ? 'animate-spin' : ''}`} />
                   Atualizar
-                </button>
+                </Button>
               </div>
 
               <SupabaseErrorAlert
@@ -731,11 +753,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {loadingAudit ? (
                 <div className="space-y-2.5">
                   {[1, 2, 3].map((i) => (
-                    <div key={i} className="h-20 rounded-xl bg-slate-100 animate-pulse" />
+                    <SkeletonBlock key={i} className="h-20 w-full rounded-2xl" />
                   ))}
                 </div>
               ) : auditLogs.length === 0 ? (
-                <div className="p-8 rounded-2xl border border-border bg-slate-50/70 text-center space-y-1">
+                <div className="p-8 rounded-2xl border border-border bg-surface-2/70 text-center space-y-1">
                   <History className="w-6 h-6 text-muted mx-auto mb-1" />
                   <p className="text-sm font-semibold text-ink">
                     Nenhuma edição registrada para {auditMember.nome}
@@ -745,7 +767,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="relative pl-4 border-l-2 border-slate-200 space-y-3">
+                <div className="relative pl-4 border-l-2 border-border space-y-3">
                   {auditLogs.map((log) => {
                     const changeParts = (log.detalhes_alteracao || '')
                       .split(' | ')
@@ -755,24 +777,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     return (
                       <div
                         key={log.id}
-                        className="relative p-3.5 rounded-xl border border-border bg-white shadow-2xs space-y-2"
+                        className="relative p-3.5 rounded-2xl border border-border bg-surface gema-card-shadow space-y-2"
                       >
                         <span
                           aria-hidden="true"
-                          className="w-2.5 h-2.5 rounded-full bg-primary border-2 border-white absolute -left-[22px] top-4"
+                          className="w-2.5 h-2.5 rounded-full bg-primary border-2 border-surface absolute -left-[22px] top-4"
                         />
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                isOrder
-                                  ? 'bg-teal-50 text-primary border border-teal-200'
-                                  : 'bg-amber-50 text-amber-900 border border-amber-200'
-                              }`}
-                            >
+                            <Badge tone={isOrder ? 'purple' : 'warning'}>
                               {isOrder ? 'Pedido' : 'Cliente'}
-                            </span>
+                            </Badge>
                             <span className="text-xs font-bold text-ink truncate">
                               {log.registro_referencia}
                             </span>
@@ -788,7 +804,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {changeParts.map((part, idx) => (
                             <li
                               key={`${log.id}-${idx}`}
-                              className="text-xs text-ink leading-relaxed bg-slate-50 rounded-lg px-2.5 py-1.5"
+                              className="text-xs text-ink leading-relaxed bg-surface-2 rounded-xl px-2.5 py-1.5"
                             >
                               {part}
                             </li>
@@ -805,15 +821,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={closeAddSellerForm}
                     disabled={savingSeller}
-                    className="h-9 px-3 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
                     Voltar
-                  </button>
+                  </Button>
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-ink truncate flex items-center gap-1.5">
                       <UserPlus className="w-4 h-4 text-primary shrink-0" />
@@ -829,14 +846,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {sellerFormError && (
                 <div
                   role="alert"
-                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700"
+                  className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold text-rose-700 dark:text-rose-300"
                 >
                   {sellerFormError}
                 </div>
               )}
 
               <form onSubmit={handleCreateSeller} className="space-y-4">
-                <div className="p-4 rounded-2xl bg-slate-50 border border-border space-y-3">
+                <div className="p-4 rounded-2xl bg-surface-2 border border-border space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="block text-xs font-semibold text-muted">
@@ -852,7 +869,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           setSellerNome(e.target.value);
                           if (sellerFormError) setSellerFormError(null);
                         }}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                       />
                     </div>
 
@@ -867,7 +884,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             e.target.value as 'vendedor' | 'entregador'
                           )
                         }
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
                       >
                         <option value="vendedor">Vendedor</option>
                         <option value="entregador">Entregador</option>
@@ -890,7 +907,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           setSellerEmail(e.target.value);
                           if (sellerFormError) setSellerFormError(null);
                         }}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                       />
                     </div>
 
@@ -910,7 +927,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             setSellerPassword(e.target.value);
                             if (sellerFormError) setSellerFormError(null);
                           }}
-                          className="w-full min-h-[44px] pl-3.5 pr-11 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                          className="w-full min-h-[44px] pl-3.5 pr-11 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                         />
                         <button
                           type="button"
@@ -957,7 +974,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={group.title}
-                          className="p-3 rounded-xl bg-white border border-border space-y-2"
+                          className="p-3.5 rounded-2xl bg-surface border border-border space-y-2"
                         >
                           <p className="text-[11px] font-bold uppercase tracking-wide text-primary">
                             {group.title}
@@ -985,26 +1002,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="lg"
                     onClick={closeAddSellerForm}
                     disabled={savingSeller}
-                    className="min-h-[44px] px-4 rounded-xl border border-border bg-white text-sm font-semibold text-ink hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                   >
                     Cancelar
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="submit"
-                    disabled={savingSeller}
-                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                    variant="gradient"
+                    size="lg"
+                    loading={savingSeller}
+                    leftIcon={<UserPlus className="w-4 h-4" />}
+                    className="flex-1"
                   >
-                    <UserPlus className="w-4 h-4" />
                     {savingSeller
                       ? 'Cadastrando...'
                       : sellerRole === 'entregador'
                       ? 'Criar Entregador'
                       : 'Criar Vendedor'}
-                  </button>
+                  </Button>
                 </div>
               </form>
             </div>
@@ -1013,18 +1033,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => {
                       setResetPasswordMember(null);
                       setResetPasswordError(null);
                     }}
                     disabled={resettingPassword}
-                    className="h-9 px-3 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
                     Voltar
-                  </button>
+                  </Button>
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-ink truncate flex items-center gap-1.5">
                       <KeyRound className="w-4 h-4 text-primary shrink-0" />
@@ -1040,9 +1061,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {resetPasswordError && (
                 <div
                   role="alert"
-                  className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-1"
+                  className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200 space-y-1"
                 >
-                  <p className="font-bold text-red-900">
+                  <p className="font-bold text-rose-900 dark:text-rose-100">
                     {resetPasswordError.kind === 'communication'
                       ? 'Falha de comunicação'
                       : resetPasswordError.kind === 'validation'
@@ -1057,36 +1078,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <form
                 onSubmit={handleResetSellerPassword}
-                className="p-4 rounded-2xl bg-slate-50 border border-border space-y-4"
+                className="p-4 rounded-2xl bg-surface-2 border border-border space-y-4"
               >
-                <div className="p-3 rounded-xl bg-white border border-border text-xs text-muted leading-relaxed">
+                <div className="p-3.5 rounded-xl bg-surface border border-border text-xs text-muted leading-relaxed">
                   Será enviado um link oficial de recuperação de senha para{' '}
                   <strong className="text-ink">{resetPasswordMember.email}</strong>{' '}
                   via Supabase Auth, permitindo que o usuário defina uma nova senha com segurança.
                 </div>
 
                 <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="lg"
                     onClick={() => {
                       setResetPasswordMember(null);
                       setResetPasswordError(null);
                     }}
                     disabled={resettingPassword}
-                    className="min-h-[44px] px-4 rounded-xl border border-border bg-white text-sm font-semibold text-ink hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                   >
                     Cancelar
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="submit"
-                    disabled={resettingPassword}
-                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                    variant="gradient"
+                    size="lg"
+                    loading={resettingPassword}
+                    leftIcon={<KeyRound className="w-4 h-4" />}
+                    className="flex-1"
                   >
-                    <KeyRound className="w-4 h-4" />
                     {resettingPassword
                       ? 'Enviando e-mail...'
                       : 'Enviar e-mail de redefinição'}
-                  </button>
+                  </Button>
                 </div>
               </form>
             </div>
@@ -1106,24 +1130,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Membros Cadastrados ({teamUsers.length})
                   </h3>
 
-                  <button
+                  <Button
                     type="button"
+                    variant="gradient"
+                    size="sm"
                     onClick={openAddSellerForm}
-                    className="min-h-[38px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover inline-flex items-center gap-1.5 cursor-pointer"
+                    leftIcon={<UserPlus className="w-3.5 h-3.5" />}
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
                     Adicionar vendedor / entregador
-                  </button>
+                  </Button>
                 </div>
 
                 {loadingTeam ? (
-                  <div className="h-16 rounded-xl bg-slate-100 animate-pulse" />
+                  <SkeletonBlock className="h-16 w-full rounded-2xl" />
                 ) : teamUsers.length === 0 ? (
                   <p className="text-xs text-muted py-3">
                     Nenhum usuário cadastrado na equipe.
                   </p>
                 ) : (
-                  <div className="border border-border rounded-xl divide-y divide-border overflow-hidden">
+                  <div className="border border-border rounded-2xl divide-y divide-border overflow-hidden">
                     {teamUsers.map((u) => {
                       const isActiveAccount = u.ativo !== false;
                       const isAuthLinked = Boolean(u.auth_user_id);
@@ -1133,43 +1158,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={u.id}
-                          className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white"
+                          className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-surface"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <p className="text-sm font-semibold text-ink truncate">
+                              <p className="text-sm font-bold text-ink truncate">
                                 {u.nome}
                               </p>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-ink uppercase">
-                                {ROLE_LABEL[u.perfil]}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  isActiveAccount
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : 'bg-red-50 text-red-700'
-                                }`}
-                              >
+                              <Badge tone="neutral">{ROLE_LABEL[u.perfil]}</Badge>
+                              <Badge tone={isActiveAccount ? 'success' : 'danger'}>
                                 {isActiveAccount ? 'Ativo' : 'Bloqueado'}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                  isAuthLinked
-                                    ? 'bg-teal-50 text-primary'
-                                    : 'bg-slate-100 text-muted'
-                                }`}
-                              >
+                              </Badge>
+                              <Badge tone={isAuthLinked ? 'purple' : 'neutral'}>
                                 {isAuthLinked ? 'Auth vinculado' : 'Sem vínculo Auth'}
-                              </span>
+                              </Badge>
                             </div>
-                            <p className="text-[11px] text-muted truncate">{u.email}</p>
+                            <p className="text-[11px] text-muted truncate mt-0.5">{u.email}</p>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               onClick={() => loadAuditForMember(u)}
-                              className="h-8 px-2.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-[11px] font-semibold hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer"
+                              className="h-8 px-2.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] font-semibold hover:brightness-95 inline-flex items-center gap-1 cursor-pointer"
                             >
                               <History className="w-3.5 h-3.5" />
                               Auditoria / Edições
@@ -1181,7 +1192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 onClick={() => openResetPasswordModal(u)}
                                 title={`Enviar redefinição de senha para ${u.nome}`}
                                 aria-label={`Enviar redefinição de senha para ${u.nome}`}
-                                className="h-8 px-2.5 rounded-lg border border-border bg-white text-ink text-[11px] font-semibold hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                                className="h-8 px-2.5 rounded-xl border border-border bg-surface text-ink text-[11px] font-semibold hover:bg-surface-2 inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <KeyRound className="w-3.5 h-3.5 text-primary" />
                                 Redefinir senha
@@ -1203,10 +1214,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     ? `Desativar acesso de ${u.nome}`
                                     : `Reativar acesso de ${u.nome}`
                                 }
-                                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                className={`h-8 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
                                   isActiveAccount
-                                    ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                    ? 'border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:brightness-95'
+                                    : 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:brightness-95'
                                 }`}
                               >
                                 {isActiveAccount ? (
@@ -1226,7 +1237,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <button
                               type="button"
                               onClick={() => startEditMember(u)}
-                              className="h-8 w-8 rounded-lg border border-border bg-white text-ink hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                              className="h-8 w-8 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 flex items-center justify-center cursor-pointer"
                               aria-label={`Editar ${u.nome}`}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
@@ -1236,7 +1247,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteMember(u)}
-                                className="h-8 w-8 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 flex items-center justify-center cursor-pointer"
+                                className="h-8 w-8 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:brightness-95 flex items-center justify-center cursor-pointer"
                                 aria-label={`Excluir ${u.nome}`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1253,7 +1264,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Create / Edit Member + Granular Permissions Form */}
               <form
                 onSubmit={handleSaveMember}
-                className="p-4 rounded-2xl bg-slate-50 border border-border space-y-4"
+                className="p-4 rounded-2xl bg-surface-2 border border-border space-y-4"
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-ink">
@@ -1270,7 +1281,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                <div className="p-3 rounded-xl bg-white border border-border flex items-start gap-2 text-xs text-muted leading-relaxed">
+                <div className="p-3.5 rounded-xl bg-surface border border-border flex items-start gap-2 text-xs text-muted leading-relaxed">
                   <Info className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                   <span>
                     As credenciais de login e senha são gerenciadas exclusivamente pelo{' '}
@@ -1287,7 +1298,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       placeholder="Ex: Yasmin"
                       value={memberNome}
                       onChange={(e) => setMemberNome(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                     />
                   </div>
 
@@ -1301,7 +1312,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       placeholder="usuario@empresa.com"
                       value={memberEmail}
                       onChange={(e) => setMemberEmail(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                     />
                   </div>
 
@@ -1312,7 +1323,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <select
                       value={memberPerfil}
                       onChange={(e) => applyRoleDefaults(e.target.value as TeamRole)}
-                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
+                      className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
                     >
                       <option value="vendedor">Vendedor</option>
                       <option value="entregador">Entregador</option>
@@ -1327,7 +1338,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <select
                       value={memberAtivo ? 'ativo' : 'bloqueado'}
                       onChange={(e) => setMemberAtivo(e.target.value === 'ativo')}
-                      className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
+                      className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
                     >
                       <option value="ativo">Ativo</option>
                       <option value="bloqueado">Bloqueado</option>
@@ -1344,7 +1355,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {PERMISSION_GROUPS.map((group) => (
                       <div
                         key={group.title}
-                        className="p-3 rounded-xl bg-white border border-border space-y-2"
+                        className="p-3.5 rounded-2xl bg-surface border border-border space-y-2"
                       >
                         <p className="text-[11px] font-bold uppercase tracking-wide text-primary">
                           {group.title}
@@ -1370,18 +1381,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <button
+                <Button
                   type="submit"
-                  disabled={savingMember}
-                  className="w-full min-h-[44px] rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                  variant="gradient"
+                  size="lg"
+                  loading={savingMember}
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  className="w-full"
                 >
-                  <Plus className="w-4 h-4" />
                   {savingMember
                     ? 'Salvando...'
                     : editingMemberId
                     ? 'Salvar Alterações do Membro'
                     : 'Cadastrar Membro'}
-                </button>
+                </Button>
               </form>
             </div>
           )}
