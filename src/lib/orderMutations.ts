@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import { resolveRootProductSpec, todayISO } from './format';
-import { generateIdempotencyKey, lancarDespesaRPC } from './financeApi';
+import { lancarMovimentacaoManual } from './financeApi';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -164,6 +164,11 @@ export async function createOrderWithInventoryAndFiado(
         .reduce((sum, line) => sum + line.precoUnitario * line.quantidade, 0)
         .toFixed(2)
     );
+    const custoTotalProdutos = Number(
+      resolvedItems
+        .reduce((sum, line) => sum + line.resolvedCost * line.quantidade, 0)
+        .toFixed(2)
+    );
     const lucroEstimado = Number(
       resolvedItems
         .reduce(
@@ -183,17 +188,19 @@ export async function createOrderWithInventoryAndFiado(
         {
           cliente_id: clienteId,
           cliente_nome: clienteNome,
+          vendedor_id: currentUser?.id || null,
+          vendedor_nome: currentUser?.nome || null,
+          entregador_id: null,
           status: 'pendente',
           forma_pagamento: formaPagamento,
           status_pagamento: effectivePayStatus,
           valor_produtos: valorProdutos,
           taxa_entrega: delivery,
           valor_total: valorTotal,
+          custo_total_produtos: custoTotalProdutos,
           lucro_estimado: lucroEstimado,
           data_entrega: effectiveDate,
           observacoes: observacoes?.trim() || null,
-          vendedor_id: currentUser?.id || null,
-          vendedor_nome: currentUser?.nome || null,
         },
       ])
       .select()
@@ -247,7 +254,8 @@ export async function createOrderWithInventoryAndFiado(
         .from('clientes')
         .select('*')
         .eq('id', clienteId)
-        .single();
+        .limit(1)
+        .maybeSingle();
 
       if (cliFetchErr) {
         return { ok: false, error: extractSupabaseError(cliFetchErr) };
@@ -259,8 +267,8 @@ export async function createOrderWithInventoryAndFiado(
           pedido_id: orderData.id,
           tipo_lancamento: 'entrega_fiado',
           valor: valorTotal,
-          valor_produtos: valorProdutos,
-          taxa_entrega: delivery,
+          data_pagamento: effectiveDate,
+          observacoes: `Pedido #${orderData.id.slice(0, 8)} em fiado`,
         },
       ]);
 
@@ -290,16 +298,18 @@ export async function createOrderWithInventoryAndFiado(
         currentUser?.perfil !== 'entregador');
 
     if (numericDeliveryCost > 0 && canOperateFinance) {
-      const costRes = await lancarDespesaRPC({
-        conta: 'entregas',
-        categoria: custoEntregaCategoria || 'Uber / Frete',
-        descricao: `Custo entrega Pedido #${orderData.id.slice(0, 8)} - ${clienteNome}`,
-        valor: numericDeliveryCost,
-        data: effectiveDate,
-        pedidoId: orderData.id,
-        idempotencyKey:
-          custoIdempotencyKey || generateIdempotencyKey(`pedido_custo:${orderData.id}`),
-      });
+      const costRes = await lancarMovimentacaoManual(
+        {
+          tipo: 'saida',
+          conta: 'entregas',
+          categoria: custoEntregaCategoria || 'Uber / Frete',
+          descricao: `Custo entrega Pedido #${orderData.id.slice(0, 8)} - ${clienteNome}`,
+          valor: numericDeliveryCost,
+          data: effectiveDate,
+          pedidoId: orderData.id,
+        },
+        currentUser
+      );
 
       if (!costRes.ok) {
         financeWarning =

@@ -4,15 +4,17 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { buildWhatsAppUrl, formatBRL, formatShortDate, todayISO } from '../lib/format';
 import {
-  fetchFinanceiroContasReceber,
-  fetchFinanceiroRecebimentos,
-  receberFiadoRPC,
+  fetchFinanceiroSaldoFiadoByCliente,
+  fetchPedidosFiadoCliente,
+  fetchRevendaPagamentosCliente,
+  registrarPagamentoFiado,
 } from '../lib/financeApi';
 import {
   Cliente,
-  FinanceiroContaReceber,
-  FinanceiroRecebimento,
   FinanceiroSaldoFiado,
+  Pedido,
+  RevendaPagamento,
+  UsuarioEquipe,
 } from '../types/gema';
 import {
   extractSupabaseError,
@@ -22,29 +24,21 @@ import {
 
 interface ResellerWalletModalProps {
   client: Cliente | null;
+  currentUser?: UsuarioEquipe | null;
   onClose: () => void;
   onWalletUpdated: () => void;
 }
 
-const RECEIVABLE_STATUS_BADGE: Record<
-  FinanceiroContaReceber['status'],
-  { label: string; className: string }
-> = {
-  aberto: { label: 'Em aberto', className: 'bg-red-50 text-red-700 border-red-200' },
-  parcial: { label: 'Parcial', className: 'bg-amber-50 text-amber-800 border-amber-200' },
-  quitado: { label: 'Quitado', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  cancelado: { label: 'Cancelado', className: 'bg-slate-100 text-muted border-border' },
-};
-
 export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
   client,
+  currentUser = null,
   onClose,
   onWalletUpdated,
 }) => {
   const [freshClient, setFreshClient] = useState<Cliente | null>(client);
   const [fiadoSummary, setFiadoSummary] = useState<FinanceiroSaldoFiado | null>(null);
-  const [receivables, setReceivables] = useState<FinanceiroContaReceber[]>([]);
-  const [receipts, setReceipts] = useState<FinanceiroRecebimento[]>([]);
+  const [fiadoOrders, setFiadoOrders] = useState<Pedido[]>([]);
+  const [ledgerMovements, setLedgerMovements] = useState<RevendaPagamento[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
 
@@ -58,38 +52,39 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
     setLoading(true);
     setModalError(null);
     try {
-      const [cliRes, summaryRes, crRes, recRes] = await Promise.all([
-        supabase.from('clientes').select('*').eq('id', targetId).single(),
+      const [cliRes, summaryRes, ordersRes, ledgerRes] = await Promise.all([
         supabase
-          .from('financeiro_saldos_fiado')
+          .from('clientes')
           .select('*')
-          .eq('cliente_id', targetId)
+          .eq('id', targetId)
+          .limit(1)
           .maybeSingle(),
-        fetchFinanceiroContasReceber(targetId),
-        fetchFinanceiroRecebimentos(targetId),
+        fetchFinanceiroSaldoFiadoByCliente(targetId),
+        fetchPedidosFiadoCliente(targetId),
+        fetchRevendaPagamentosCliente(targetId),
       ]);
 
       if (cliRes.error) {
         setModalError(extractSupabaseError(cliRes.error));
         return;
       }
-      if (summaryRes.error) {
-        setModalError(extractSupabaseError(summaryRes.error));
+      if (!summaryRes.ok && summaryRes.error) {
+        setModalError(summaryRes.error);
         return;
       }
-      if (!crRes.ok && crRes.error) {
-        setModalError(crRes.error);
+      if (!ordersRes.ok && ordersRes.error) {
+        setModalError(ordersRes.error);
         return;
       }
-      if (!recRes.ok && recRes.error) {
-        setModalError(recRes.error);
+      if (!ledgerRes.ok && ledgerRes.error) {
+        setModalError(ledgerRes.error);
         return;
       }
 
-      setFreshClient(cliRes.data as Cliente);
-      setFiadoSummary((summaryRes.data as FinanceiroSaldoFiado | null) || null);
-      setReceivables(crRes.data || []);
-      setReceipts(recRes.data || []);
+      if (cliRes.data) setFreshClient(cliRes.data as Cliente);
+      setFiadoSummary(summaryRes.data || null);
+      setFiadoOrders(ordersRes.data || []);
+      setLedgerMovements(ledgerRes.data || []);
     } catch (err: any) {
       setModalError(extractSupabaseError(err, 'Erro ao carregar carteira de fiado'));
     } finally {
@@ -113,11 +108,11 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
   const currentBalance = Math.max(
     0,
     fiadoSummary
-      ? Number(fiadoSummary.saldo_restante) || 0
+      ? Number(fiadoSummary.saldo_aberto) || 0
       : Number(activeClient.saldo_devedor) || 0
   );
-  const mercadoriasRestante = Number(fiadoSummary?.mercadorias_restante) || 0;
-  const entregasRestante = Number(fiadoSummary?.entregas_restante) || 0;
+  const mercadoriasAberto = Number(fiadoSummary?.mercadorias_aberto) || 0;
+  const entregasAberto = Number(fiadoSummary?.entregas_aberto) || 0;
 
   const waUrl = buildWhatsAppUrl(
     activeClient.telefone,
@@ -143,29 +138,23 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
     setSaving(true);
     setModalError(null);
     try {
-      const rpcRes = await receberFiadoRPC({
-        clienteId: activeClient.id,
-        valor: Number(numericVal.toFixed(2)),
-        data: payDate || todayISO(),
-        observacao: payNote.trim() || null,
-      });
+      const res = await registrarPagamentoFiado(
+        {
+          clienteId: activeClient.id,
+          valor: Number(numericVal.toFixed(2)),
+          data: payDate || todayISO(),
+          observacao: payNote.trim() || null,
+        },
+        currentUser
+      );
 
-      if (!rpcRes.ok) {
-        if (rpcRes.error) setModalError(rpcRes.error);
+      if (!res.ok) {
+        if (res.error) setModalError(res.error);
         return;
       }
 
-      const payload = (rpcRes.data || {}) as {
-        valor_mercadorias?: number;
-        valor_entrega?: number;
-      };
-      const mercQuitado = Number(payload.valor_mercadorias) || 0;
-      const entQuitado = Number(payload.valor_entrega) || 0;
-
       toast.success(
-        entQuitado > 0
-          ? `Recebido: ${formatBRL(mercQuitado)} em Mercadorias e ${formatBRL(entQuitado)} em Entregas`
-          : `Recebimento de ${formatBRL(numericVal)} registrado na conta Mercadorias`
+        `Recebimento de ${formatBRL(numericVal)} registrado na conta Mercadorias`
       );
       setShowPayForm(false);
       setPayValue('');
@@ -179,7 +168,9 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
     }
   };
 
-  const activeReceivables = receivables.filter((r) => r.status !== 'cancelado');
+  const paymentReceipts = ledgerMovements.filter(
+    (m) => m.tipo_lancamento === 'pagamento'
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs p-0 sm:p-4">
@@ -223,10 +214,10 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                 >
                   {formatBRL(currentBalance)}
                 </p>
-                {currentBalance > 0 && (mercadoriasRestante > 0 || entregasRestante > 0) && (
-                  <p className="text-[11px] text-muted mt-1 tabular-nums">
-                    Mercadorias: {formatBRL(mercadoriasRestante)} · Taxa Entrega:{' '}
-                    {formatBRL(entregasRestante)}
+                {currentBalance > 0 && (
+                  <p className="mt-1.5 text-[11px] text-muted tabular-nums">
+                    Mercadorias: {formatBRL(mercadoriasAberto)} · Taxa Entrega:{' '}
+                    {formatBRL(entregasAberto)}
                   </p>
                 )}
               </div>
@@ -272,7 +263,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
             >
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-sm font-bold text-ink">
-                  Lançar Abatimento (Baixa FIFO)
+                  Registrar Recebimento de Fiado
                 </h3>
                 {currentBalance > 0 && (
                   <button
@@ -286,8 +277,8 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
               </div>
 
               <p className="text-[11px] text-muted">
-                O sistema quita automaticamente os pedidos mais antigos primeiro e separa
-                proporcionalmente o que pertence a Mercadorias e a Entregas.
+                Abate do saldo devedor do cliente e registra entrada automática na conta
+                Mercadorias do financeiro.
               </p>
 
               <div className="grid grid-cols-2 gap-3">
@@ -350,15 +341,15 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
             </form>
           )}
 
-          {/* Open / Historical Receivables by Order */}
+          {/* Fiado Orders */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-sm font-bold text-ink">
-                Pedidos no Fiado (Contas a Receber)
+                Pedidos no Fiado
               </h3>
               <span className="text-xs text-muted tabular-nums">
-                {activeReceivables.length}{' '}
-                {activeReceivables.length === 1 ? 'pedido' : 'pedidos'}
+                {fiadoOrders.length}{' '}
+                {fiadoOrders.length === 1 ? 'pedido' : 'pedidos'}
               </span>
             </div>
 
@@ -368,57 +359,45 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                   <div key={i} className="h-14 rounded-xl bg-slate-100 animate-pulse" />
                 ))}
               </div>
-            ) : activeReceivables.length === 0 ? (
+            ) : fiadoOrders.length === 0 ? (
               <div className="p-5 rounded-2xl border border-border text-center">
                 <p className="text-xs text-muted">
-                  Nenhum pedido fiado registrado em contas a receber.
+                  Nenhum pedido fiado registrado para este revendedor.
                 </p>
               </div>
             ) : (
               <ul className="border border-border rounded-2xl divide-y divide-border overflow-hidden">
-                {activeReceivables.map((cr) => {
-                  const badge = RECEIVABLE_STATUS_BADGE[cr.status];
-                  return (
-                    <li
-                      key={cr.id}
-                      className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-red-50 text-red-600">
-                          <ArrowUpRight className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="text-sm font-semibold text-ink truncate">
-                              Pedido #{cr.pedido_id.slice(0, 8)}
-                            </p>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-muted tabular-nums">
-                            {formatShortDate(cr.data_referencia)} · Merc:{' '}
-                            {formatBRL(cr.valor_mercadorias_original)} · Ent:{' '}
-                            {formatBRL(cr.valor_entrega_original)}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <p className="font-mono-num text-sm font-bold text-ink">
-                          {formatBRL(cr.saldo_restante)}
+                {fiadoOrders.map((ord) => (
+                  <li
+                    key={ord.id}
+                    className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-red-50 text-red-600">
+                        <ArrowUpRight className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-ink truncate">
+                          Pedido #{ord.id.slice(0, 8)}
                         </p>
-                        {Number(cr.valor_total_pago) > 0 && (
-                          <p className="text-[11px] text-emerald-700 tabular-nums">
-                            Pago: {formatBRL(cr.valor_total_pago)}
-                          </p>
-                        )}
+                        <p className="text-[11px] text-muted tabular-nums">
+                          {formatShortDate(ord.data_entrega || ord.created_at)} · Merc:{' '}
+                          {formatBRL(ord.valor_produtos)} · Ent:{' '}
+                          {formatBRL(ord.taxa_entrega)}
+                        </p>
                       </div>
-                    </li>
-                  );
-                })}
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <p className="font-mono-num text-sm font-bold text-ink">
+                        {formatBRL(ord.valor_total)}
+                      </p>
+                      <p className="text-[10px] uppercase font-semibold text-muted">
+                        {ord.status}
+                      </p>
+                    </div>
+                  </li>
+                ))}
               </ul>
             )}
           </div>
@@ -430,11 +409,12 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                 Histórico de Recebimentos
               </h3>
               <span className="text-xs text-muted tabular-nums">
-                {receipts.length} {receipts.length === 1 ? 'recebimento' : 'recebimentos'}
+                {paymentReceipts.length}{' '}
+                {paymentReceipts.length === 1 ? 'recebimento' : 'recebimentos'}
               </span>
             </div>
 
-            {!loading && receipts.length === 0 ? (
+            {!loading && paymentReceipts.length === 0 ? (
               <div className="p-5 rounded-2xl border border-border text-center">
                 <p className="text-xs text-muted">
                   Nenhum recebimento registrado para este revendedor.
@@ -442,7 +422,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
               </div>
             ) : (
               <ul className="border border-border rounded-2xl divide-y divide-border overflow-hidden">
-                {receipts.map((rec) => (
+                {paymentReceipts.map((rec) => (
                   <li
                     key={rec.id}
                     className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
@@ -454,12 +434,11 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-ink truncate">
                           Pagamento Recebido
-                          {rec.observacao ? ` · ${rec.observacao}` : ''}
+                          {rec.observacoes ? ` · ${rec.observacoes}` : ''}
                         </p>
                         <p className="text-[11px] text-muted tabular-nums">
-                          {formatShortDate(rec.data_recebimento || rec.created_at)} ·
-                          Merc: {formatBRL(rec.valor_mercadorias)} · Ent:{' '}
-                          {formatBRL(rec.valor_entrega)}
+                          {formatShortDate(rec.data_pagamento || rec.created_at)} ·
+                          Lançado em Mercadorias
                         </p>
                       </div>
                     </div>

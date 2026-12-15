@@ -147,11 +147,10 @@ Deno.serve(async (req: Request) => {
   });
 
   // 3. Confirmar no banco que o solicitante é administrador ativo
-  const { data: callerEquipe, error: callerEquipeError } = await supabaseAdmin
+  const { data: callerEquipeRows, error: callerEquipeError } = await supabaseAdmin
     .from('usuarios_equipe')
     .select('id, perfil, ativo')
-    .eq('auth_user_id', callerAuthData.user.id)
-    .maybeSingle();
+    .eq('auth_user_id', callerAuthData.user.id);
 
   if (callerEquipeError) {
     return jsonResponse(req, 500, {
@@ -159,6 +158,18 @@ Deno.serve(async (req: Request) => {
       error: 'Não foi possível validar as permissões do administrador.',
     });
   }
+
+  const callerRows = callerEquipeRows || [];
+  const activeCallerRows = callerRows.filter((row) => row.ativo === true);
+  if (activeCallerRows.length > 1) {
+    return jsonResponse(req, 409, {
+      code: 'duplicate_active_profile',
+      error:
+        'Foram encontrados múltiplos perfis ativos vinculados ao mesmo usuário na equipe.',
+    });
+  }
+
+  const callerEquipe = activeCallerRows[0] ?? null;
 
   if (
     !callerEquipe ||
@@ -213,6 +224,7 @@ Deno.serve(async (req: Request) => {
     .from('usuarios_equipe')
     .select('id, nome, perfil, auth_user_id')
     .eq('id', memberId)
+    .limit(1)
     .maybeSingle();
 
   if (targetError) {

@@ -34,6 +34,50 @@ export interface ProfileLookupResult {
   error?: unknown;
 }
 
+export function resolveTeamProfileRows(
+  rows: UsuarioEquipe[]
+): ProfileLookupResult {
+  if (!rows || rows.length === 0) {
+    return {
+      ok: false,
+      reason: 'not_linked',
+      message:
+        'Sua conta não possui perfil vinculado na equipe. Solicite acesso ao administrador.',
+    };
+  }
+
+  if (rows.length === 1) {
+    const profile = rows[0];
+    if (profile.ativo !== true) {
+      return {
+        ok: false,
+        reason: 'inactive',
+        message: 'Sua conta está inativa ou bloqueada pela administração.',
+      };
+    }
+    return { ok: true, profile };
+  }
+
+  const activeRows = rows.filter((r) => r.ativo === true);
+  if (activeRows.length === 0) {
+    return {
+      ok: false,
+      reason: 'inactive',
+      message: 'Sua conta está inativa ou bloqueada pela administração.',
+    };
+  }
+  if (activeRows.length > 1) {
+    return {
+      ok: false,
+      reason: 'query_error',
+      message:
+        'Foram encontrados múltiplos perfis ativos vinculados ao mesmo usuário na equipe. Solicite ao administrador a remoção da duplicidade.',
+    };
+  }
+
+  return { ok: true, profile: activeRows[0] };
+}
+
 /**
  * Carrega o perfil interno exclusivamente a partir do usuário autenticado na
  * sessão ativa do Supabase Auth (sem aceitar UUID arbitrário externo).
@@ -55,6 +99,8 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
     .from('usuarios_equipe')
     .select(EQUIPE_PROFILE_COLUMNS)
     .eq('auth_user_id', authUserId)
+    .order('ativo', { ascending: false })
+    .limit(1)
     .maybeSingle();
 
   if (error) {
@@ -66,25 +112,9 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
     };
   }
 
-  if (!data) {
-    return {
-      ok: false,
-      reason: 'not_linked',
-      message:
-        'Sua conta não possui perfil vinculado na equipe. Solicite acesso ao administrador.',
-    };
-  }
-
-  const profile = data as unknown as UsuarioEquipe;
-  if (profile.ativo !== true) {
-    return {
-      ok: false,
-      reason: 'inactive',
-      message: 'Sua conta está inativa ou bloqueada pela administração.',
-    };
-  }
-
-  return { ok: true, profile };
+  return resolveTeamProfileRows(
+    data ? ([data] as unknown as UsuarioEquipe[]) : []
+  );
 }
 
 /**

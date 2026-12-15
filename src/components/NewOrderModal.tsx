@@ -5,12 +5,11 @@ import { supabase } from '../lib/supabase';
 import { formatBRL, resolveRootProductSpec, todayISO } from '../lib/format';
 import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
 import {
-  estornarLancamentoRPC,
-  estornarPedidoFinanceiroRPC,
+  concluirPedidoNoFinanceiro,
+  estornarLancamentoFinanceiro,
+  estornarPedidoNoFinanceiro,
   fetchPedidoFinanceiroInfo,
-  generateIdempotencyKey,
-  lancarDespesaRPC,
-  registrarPedidoFinanceiroRPC,
+  lancarMovimentacaoManual,
 } from '../lib/financeApi';
 import { diffOrderChanges, recordAuditLog } from '../lib/auditLog';
 import {
@@ -84,8 +83,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
-
-  const costIdempotencyRef = useRef<string>(generateIdempotencyKey('pedido_custo'));
+  const costAppliedRef = useRef(false);
 
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
@@ -175,9 +173,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             setExistingDeliveryResult(finInfoRes.data.resultado);
             setOrderCostMovements(
               finInfoRes.data.lancamentos.filter(
-                (m) =>
-                  m.origem_lancamento === 'pedido_custo_entrega' ||
-                  (m.conta_financeira === 'entregas' && m.tipo === 'saida')
+                (m) => m.conta_financeira === 'entregas' && m.tipo === 'saida'
               )
             );
           } else {
@@ -245,7 +241,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setProductSearch('');
     setReversingCostId(null);
     setReverseReason('');
-    costIdempotencyRef.current = generateIdempotencyKey('pedido_custo');
+    costAppliedRef.current = false;
     load();
   }, [isOpen, preselectedClient, editingOrder, canManageOrderFinance]);
 
@@ -486,7 +482,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     };
   }, [cart, taxaEntrega, custoEntregaReal, existingDeliveryResult]);
 
-  const handleReverseOrderCost = async (lancamentoId: string) => {
+  const handleReverseOrderCost = async (mov: FinanceiroExtratoItem) => {
     if (!editingOrder) return;
     if (!reverseReason.trim()) {
       toast.error('Informe o motivo do estorno do custo de entrega');
@@ -494,7 +490,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     }
     setReversingCost(true);
     setModalError(null);
-    const res = await estornarLancamentoRPC(lancamentoId, reverseReason.trim());
+    const res = await estornarLancamentoFinanceiro(
+      mov,
+      reverseReason.trim(),
+      currentUser
+    );
     setReversingCost(false);
     if (!res.ok) {
       if (res.error) setModalError(res.error);
@@ -508,9 +508,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       setExistingDeliveryResult(refreshed.data.resultado);
       setOrderCostMovements(
         refreshed.data.lancamentos.filter(
-          (m) =>
-            m.origem_lancamento === 'pedido_custo_entrega' ||
-            (m.conta_financeira === 'entregas' && m.tipo === 'saida')
+          (m) => m.conta_financeira === 'entregas' && m.tipo === 'saida'
         )
       );
     }
@@ -638,34 +636,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         // ------------------------------------------------------------------
         // EDIT ORDER WITH SAFE FINANCIAL RECONCILIATION (COMPENSATING ESTORNO)
         // ------------------------------------------------------------------
-        const oldIsFiado =
-          editingOrder.status_pagamento === 'fiado' ||
-          editingOrder.forma_pagamento === 'fiado';
-
-        // 0. If fiado has partial/full payments in financeiro_contas_receber, block structural edit
-        if (oldIsFiado) {
-          const { data: crRow, error: crErr } = await supabase
-            .from('financeiro_contas_receber')
-            .select('id, valor_total_pago')
-            .eq('pedido_id', editingOrder.id)
-            .maybeSingle();
-
-          if (!crErr && crRow && Number((crRow as any).valor_total_pago) > 0) {
-            setModalError({
-              message:
-                'Este pedido fiado já possui pagamentos abatidos na carteira.',
-              details:
-                'Não é permitido alterar itens ou valores após o recebimento parcial/total sem estorno financeiro prévio.',
-            });
-            return;
-          }
-        }
-
-        // 0.1 If already reconciled in ledger, generate compensating estorno BEFORE changing totals
-        if (editingOrder.financeiro_conciliado || editingOrder.status === 'entregue') {
-          const estornoEditRes = await estornarPedidoFinanceiroRPC(
+        if (editingOrder.status === 'entregue') {
+          const estornoEditRes = await estornarPedidoNoFinanceiro(
             editingOrder.id,
-            'Reconciliação automática após edição do pedido'
+            'Reconciliação automática após edição do pedido',
+            currentUser,
+            { onlyEntries: true }
           );
           if (!estornoEditRes.ok) {
             if (estornoEditRes.error) setModalError(estornoEditRes.error);
@@ -695,13 +671,17 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         }
 
         // Step 2: If previous order was fiado, subtract old valor_total from old client's saldo_devedor and clean revenda_pagamentos
+        const oldIsFiado =
+          editingOrder.status_pagamento === 'fiado' ||
+          editingOrder.forma_pagamento === 'fiado';
         if (oldIsFiado && editingOrder.cliente_id) {
           const [oldCliRes, oldLedRes] = await Promise.all([
             supabase
               .from('clientes')
               .select('*')
               .eq('id', editingOrder.cliente_id)
-              .single(),
+              .limit(1)
+              .maybeSingle(),
             supabase
               .from('revenda_pagamentos')
               .select('*')
@@ -795,11 +775,24 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           preco_unitario_custo: resolvePersistedUnitCost(line),
         }));
 
-        const persistedLucro = updatedItemsPayload.reduce(
-          (sum, item) =>
-            sum +
-            (item.preco_unitario_venda - item.preco_unitario_custo) * item.quantidade,
-          0
+        const persistedCustoTotal = Number(
+          updatedItemsPayload
+            .reduce(
+              (sum, item) => sum + item.preco_unitario_custo * item.quantidade,
+              0
+            )
+            .toFixed(2)
+        );
+
+        const persistedLucro = Number(
+          updatedItemsPayload
+            .reduce(
+              (sum, item) =>
+                sum +
+                (item.preco_unitario_venda - item.preco_unitario_custo) * item.quantidade,
+              0
+            )
+            .toFixed(2)
         );
 
         const { error: insItemsErr } = await supabase
@@ -811,7 +804,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           return;
         }
 
-        // Step 4: Update pedido record with new totals and fields
+        // Step 4: Update pedido record with new totals and exact columns
         const { error: updOrderErr } = await supabase
           .from('pedidos')
           .update({
@@ -822,6 +815,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             valor_produtos: totals.valorProdutos,
             taxa_entrega: totals.delivery,
             valor_total: totals.valorTotal,
+            custo_total_produtos: persistedCustoTotal,
             lucro_estimado: persistedLucro,
             data_entrega: dataEntrega || todayISO(),
             observacoes: observacoes.trim() || null,
@@ -859,7 +853,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             .from('clientes')
             .select('*')
             .eq('id', clienteId)
-            .single();
+            .limit(1)
+            .maybeSingle();
 
           if (targetCliErr) {
             setModalError(extractSupabaseError(targetCliErr));
@@ -874,8 +869,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 pedido_id: editingOrder.id,
                 tipo_lancamento: 'entrega_fiado',
                 valor: totals.valorTotal,
-                valor_produtos: totals.valorProdutos,
-                taxa_entrega: totals.delivery,
+                data_pagamento: dataEntrega || todayISO(),
+                observacoes: `Pedido #${editingOrder.id.slice(0, 8)} em fiado`,
               },
             ]);
 
@@ -902,31 +897,44 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           }
         }
 
-        // Step 7: Re-reconcile in Supabase if order is currently 'entregue'
+        // Step 7: Re-reconcile in financeiro_extrato if order is currently 'entregue'
         if (editingOrder.status === 'entregue') {
-          const regRes = await registrarPedidoFinanceiroRPC(editingOrder.id);
+          const regRes = await concluirPedidoNoFinanceiro(
+            {
+              pedidoId: editingOrder.id,
+              modoPagamento: effectivePayStatus === 'fiado' ? 'fiado' : 'total',
+              formaPagamento,
+            },
+            currentUser
+          );
           if (!regRes.ok) {
             if (regRes.error) setModalError(regRes.error);
             return;
           }
         }
 
-        // Step 8: If Admin entered a NEW delivery cost (> 0) during edit, record via RPC with unique idempotency_key
+        // Step 8: If Admin entered a NEW delivery cost (> 0) during edit, record in financeiro_extrato
         if (
           canManageOrderFinance &&
           totals.novoCustoEntrega > 0 &&
-          editingOrder.status !== 'cancelado'
+          editingOrder.status !== 'cancelado' &&
+          !costAppliedRef.current
         ) {
-          const costRes = await lancarDespesaRPC({
-            conta: 'entregas',
-            categoria: custoEntregaCategoria || 'Uber / Frete',
-            descricao: `Custo entrega Pedido #${editingOrder.id.slice(0, 8)} - ${clienteNome}`,
-            valor: Number(totals.novoCustoEntrega.toFixed(2)),
-            data: dataEntrega || todayISO(),
-            pedidoId: editingOrder.id,
-            idempotencyKey: costIdempotencyRef.current,
-          });
+          costAppliedRef.current = true;
+          const costRes = await lancarMovimentacaoManual(
+            {
+              tipo: 'saida',
+              conta: 'entregas',
+              categoria: custoEntregaCategoria || 'Uber / Frete',
+              descricao: `Custo entrega Pedido #${editingOrder.id.slice(0, 8)} - ${clienteNome}`,
+              valor: Number(totals.novoCustoEntrega.toFixed(2)),
+              data: dataEntrega || todayISO(),
+              pedidoId: editingOrder.id,
+            },
+            currentUser
+          );
           if (!costRes.ok) {
+            costAppliedRef.current = false;
             if (costRes.error) setModalError(costRes.error);
             return;
           }
@@ -983,7 +991,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         taxaEntrega: totals.delivery,
         custoEntregaReal: canManageOrderFinance ? totals.novoCustoEntrega : 0,
         custoEntregaCategoria,
-        custoIdempotencyKey: costIdempotencyRef.current,
         formaPagamento,
         statusPagamento: effectivePayStatus,
         dataEntrega: dataEntrega || todayISO(),
@@ -1357,7 +1364,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                                 <button
                                   type="button"
                                   disabled={reversingCost}
-                                  onClick={() => handleReverseOrderCost(mov.id)}
+                                  onClick={() => handleReverseOrderCost(mov)}
                                   className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white font-semibold cursor-pointer disabled:opacity-50"
                                 >
                                   {reversingCost ? '...' : 'Confirmar'}

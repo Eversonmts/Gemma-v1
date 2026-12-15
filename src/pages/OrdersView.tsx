@@ -39,6 +39,10 @@ import {
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
 import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
+import {
+  OrderCompletionModal,
+  OrderCompletionSubmission,
+} from '../components/OrderCompletionModal';
 
 interface OrdersViewProps {
   refreshTrigger: number;
@@ -84,6 +88,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
+  const [completingSaving, setCompletingSaving] = useState(false);
+  const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
 
@@ -150,6 +157,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const handleStatusChange = async (order: Pedido, nextStatus: OrderStatus) => {
     if (order.status === nextStatus) return;
+
+    if (nextStatus === 'entregue') {
+      setCompletionError(null);
+      setCompletingOrder(order);
+      return;
+    }
+
     setUpdatingId(order.id);
     setSupabaseError(null);
 
@@ -181,6 +195,38 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       });
     }
 
+    await loadOrders();
+    onOrderUpdated();
+  };
+
+  const handleConfirmCompletion = async (submission: OrderCompletionSubmission) => {
+    if (!completingOrder || completingSaving) return;
+
+    setCompletingSaving(true);
+    setCompletionError(null);
+    setUpdatingId(completingOrder.id);
+
+    const res = await transitionOrderStatus(
+      completingOrder,
+      'entregue',
+      currentUser,
+      submission
+    );
+
+    setCompletingSaving(false);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setCompletionError(res.error);
+      return;
+    }
+
+    setCompletingOrder(null);
+    toast.success(
+      res.alreadyReconciled
+        ? 'Pedido já estava concluído e conciliado no financeiro'
+        : 'Pedido concluído e integrado ao financeiro'
+    );
     await loadOrders();
     onOrderUpdated();
   };
@@ -627,6 +673,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         deleting={deleting}
         onCancel={() => setDeletingOrder(null)}
         onConfirm={handleConfirmDelete}
+      />
+
+      <OrderCompletionModal
+        order={completingOrder}
+        currentUser={currentUser}
+        submitting={completingSaving}
+        error={completionError}
+        onDismissError={() => setCompletionError(null)}
+        onCancel={() => {
+          if (completingSaving) return;
+          setCompletingOrder(null);
+          setCompletionError(null);
+        }}
+        onConfirm={handleConfirmCompletion}
       />
     </div>
   );

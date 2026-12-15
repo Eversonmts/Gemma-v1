@@ -878,6 +878,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       {/* Modal: Reseller Fiado Wallet */}
       <ResellerWalletModal
         client={walletClient}
+        currentUser={currentUser}
         onClose={() => setWalletClient(null)}
         onWalletUpdated={async () => {
           await loadClients();

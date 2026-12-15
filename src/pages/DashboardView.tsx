@@ -197,7 +197,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
 
     const resellersWithDebt = saldosFiado.filter(
-      (c) => (Number(c.saldo_restante) || 0) > 0
+      (c) => (Number(c.saldo_aberto) || 0) > 0
     ).length;
 
     return {

@@ -211,17 +211,27 @@ Deno.serve(async (req: Request) => {
   });
 
   // 3. Confirmar que o chamador possui perfil interno ativo de administrador
-  const { data: callerEquipe, error: callerEquipeError } = await supabaseAdmin
+  const { data: callerEquipeRows, error: callerEquipeError } = await supabaseAdmin
     .from('usuarios_equipe')
     .select('id, perfil, ativo')
-    .eq('auth_user_id', callerAuthData.user.id)
-    .maybeSingle();
+    .eq('auth_user_id', callerAuthData.user.id);
 
   if (callerEquipeError) {
     return jsonResponse(req, 500, {
       error: 'Não foi possível validar as permissões do administrador.',
     });
   }
+
+  const callerRows = callerEquipeRows || [];
+  const activeCallerRows = callerRows.filter((row) => row.ativo === true);
+  if (activeCallerRows.length > 1) {
+    return jsonResponse(req, 409, {
+      error:
+        'Foram encontrados múltiplos perfis ativos vinculados ao mesmo usuário na equipe.',
+    });
+  }
+
+  const callerEquipe = activeCallerRows[0] ?? null;
 
   if (
     !callerEquipe ||
@@ -363,7 +373,8 @@ Deno.serve(async (req: Request) => {
         .update(internalPayload)
         .eq('id', existingUnlinkedSeller.id)
         .select(EQUIPE_PROFILE_COLUMNS)
-        .single();
+        .limit(1)
+        .maybeSingle();
       savedMember = data as Record<string, unknown> | null;
       dbError = error;
     } else {
@@ -420,6 +431,7 @@ Deno.serve(async (req: Request) => {
       .from('usuarios_equipe')
       .select('id, nome, perfil, ativo, auth_user_id')
       .eq('id', memberId)
+      .limit(1)
       .maybeSingle();
 
     if (targetError) {
@@ -462,7 +474,8 @@ Deno.serve(async (req: Request) => {
       .update({ ativo: nextAtivo })
       .eq('id', memberId)
       .select(EQUIPE_PROFILE_COLUMNS)
-      .single();
+      .limit(1)
+      .maybeSingle();
 
     if (updateDbError || !updatedMember) {
       // Compensação: restaurar estado anterior no Auth se o update interno falhar

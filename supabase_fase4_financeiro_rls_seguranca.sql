@@ -30,6 +30,11 @@ REVOKE ALL ON public.financeiro_extrato FROM anon;
 REVOKE ALL ON public.financeiro_saldos_fiado FROM anon;
 REVOKE ALL ON public.financeiro_resultado_entregas FROM anon;
 
+GRANT SELECT ON public.movimentacoes_financeiras TO authenticated;
+GRANT SELECT, DELETE ON public.financeiro_contas_receber TO authenticated;
+GRANT SELECT ON public.financeiro_recebimentos TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.revenda_pagamentos TO authenticated;
+
 GRANT SELECT ON public.financeiro_saldos TO authenticated;
 GRANT SELECT ON public.financeiro_extrato TO authenticated;
 GRANT SELECT ON public.financeiro_saldos_fiado TO authenticated;
@@ -153,5 +158,12 @@ GRANT EXECUTE ON FUNCTION public.financeiro_receber_fiado(uuid, numeric, date, t
 GRANT EXECUTE ON FUNCTION public.financeiro_estornar_lancamento(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.financeiro_classificar_lancamento(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.financeiro_estornar_pedido(uuid, text) TO authenticated;
+
+DO $$
+BEGIN
+  IF to_regprocedure('public.pedido_concluir_com_financeiro(uuid, text, text, numeric, numeric, text, text, text)') IS NOT NULL THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.pedido_concluir_com_financeiro(uuid, text, text, numeric, numeric, text, text, text) TO authenticated';
+  END IF;
+END $$;
 
 COMMIT;

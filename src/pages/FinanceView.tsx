@@ -19,17 +19,15 @@ import { supabase } from '../lib/supabase';
 import { formatBRL, formatShortDate, getPeriodRange, todayISO } from '../lib/format';
 import {
   checkFinanceiroPodeOperar,
-  classificarLancamentoRPC,
+  classificarLancamentoExtrato,
   EMPTY_FINANCEIRO_SALDOS,
-  estornarLancamentoRPC,
+  estornarLancamentoFinanceiro,
   fetchFinanceiroExtrato,
   fetchFinanceiroResultadoEntregas,
   fetchFinanceiroSaldos,
   fetchFinanceiroSaldosFiado,
-  generateIdempotencyKey,
-  lancarDespesaRPC,
-  lancarEntradaRPC,
-  receberFiadoRPC,
+  lancarMovimentacaoManual,
+  registrarPagamentoFiado,
 } from '../lib/financeApi';
 import {
   FinancialAccount,
@@ -57,7 +55,7 @@ interface FinanceViewProps {
 
 type FinanceSubTab = 'extrato' | 'fiado' | 'entregas' | 'classificacao';
 type AccountFilter = 'todas' | 'mercadorias' | 'entregas' | 'pendente';
-type TypeFilter = 'todos' | 'entrada' | 'saida';
+type TypeFilter = 'todos' | 'entrada' | 'saida' | 'estorno';
 type ExtractPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
 
 const EXPENSE_CATEGORIES = [
@@ -136,7 +134,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
   const [saving, setSaving] = useState(false);
-  const [movTipo, setMovTipo] = useState<MovementType>('saida');
+  const [movTipo, setMovTipo] = useState<'entrada' | 'saida'>('saida');
   const [movConta, setMovConta] = useState<FinancialAccount>('entregas');
   const [movCategoria, setMovCategoria] = useState(EXPENSE_CATEGORIES[0]);
   const [movDescricao, setMovDescricao] = useState('');
@@ -144,9 +142,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [movData, setMovData] = useState(todayISO());
   const [movObs, setMovObs] = useState('');
   const [movPedidoId, setMovPedidoId] = useState('');
-  const [movIdempotencyKey, setMovIdempotencyKey] = useState(() =>
-    generateIdempotencyKey('mov')
-  );
 
   // Modal: Detalhes & Estorno (Sem exclusão direta!)
   const [selectedMov, setSelectedMov] = useState<FinanceiroExtratoItem | null>(null);
@@ -181,7 +176,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     try {
       const [podeOpRes, saldosRes, extratoRes, fiadoRes, entregasRes, pedRes] =
         await Promise.all([
-          checkFinanceiroPodeOperar(),
+          checkFinanceiroPodeOperar(currentUser),
           fetchFinanceiroSaldos(),
           fetchFinanceiroExtrato({ limit: 400 }),
           fetchFinanceiroSaldosFiado(),
@@ -227,7 +222,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [canViewFinance, isAdmin]);
+  }, [canViewFinance, currentUser]);
 
   useEffect(() => {
     loadData();
@@ -282,7 +277,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         const hay = [
           item.descricao,
           item.categoria,
-          item.observacao,
+          item.motivo_estorno,
           item.pedido_cliente_nome,
           item.pedido_id,
           item.usuario_nome,
@@ -305,7 +300,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     searchQuery,
   ]);
 
-  const openMovementModal = (tipo: MovementType, contaDefault?: FinancialAccount) => {
+  const openMovementModal = (
+    tipo: Extract<MovementType, 'entrada' | 'saida'>,
+    contaDefault?: FinancialAccount
+  ) => {
     setMovTipo(tipo);
     setMovConta(contaDefault || (tipo === 'saida' ? 'entregas' : 'mercadorias'));
     setMovCategoria(tipo === 'saida' ? EXPENSE_CATEGORIES[0] : INCOME_CATEGORIES[0]);
@@ -314,7 +312,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     setMovData(todayISO());
     setMovObs('');
     setMovPedidoId('');
-    setMovIdempotencyKey(generateIdempotencyKey(tipo === 'saida' ? 'desp' : 'ent'));
     setModalError(null);
     setIsModalOpen(true);
   };
@@ -339,26 +336,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     setSaving(true);
     setModalError(null);
     try {
-      const res =
-        movTipo === 'saida'
-          ? await lancarDespesaRPC({
-              conta: movConta,
-              categoria: movCategoria,
-              descricao: movDescricao.trim(),
-              valor: Number(numericValor.toFixed(2)),
-              data: movData || todayISO(),
-              pedidoId: movConta === 'entregas' && movPedidoId ? movPedidoId : null,
-              idempotencyKey: movIdempotencyKey,
-            })
-          : await lancarEntradaRPC({
-              conta: movConta,
-              categoria: movCategoria,
-              descricao: movDescricao.trim(),
-              valor: Number(numericValor.toFixed(2)),
-              data: movData || todayISO(),
-              observacao: movObs.trim() || null,
-              idempotencyKey: movIdempotencyKey,
-            });
+      const res = await lancarMovimentacaoManual(
+        {
+          tipo: movTipo,
+          conta: movConta,
+          categoria: movCategoria,
+          descricao: movDescricao.trim(),
+          observacao: movTipo === 'entrada' ? movObs.trim() || null : null,
+          valor: Number(numericValor.toFixed(2)),
+          data: movData || todayISO(),
+          pedidoId:
+            movTipo === 'saida' && movConta === 'entregas' && movPedidoId
+              ? movPedidoId
+              : null,
+        },
+        currentUser
+      );
 
       if (!res.ok) {
         if (res.error) {
@@ -395,7 +388,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     setReversing(true);
     setDetailError(null);
-    const res = await estornarLancamentoRPC(selectedMov.id, estornoMotivo.trim());
+    const res = await estornarLancamentoFinanceiro(
+      selectedMov,
+      estornoMotivo.trim(),
+      currentUser
+    );
     setReversing(false);
 
     if (!res.ok) {
@@ -415,7 +412,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     if (!isAdmin) return;
     setClassifyingId(id);
     setSupabaseError(null);
-    const res = await classificarLancamentoRPC(id, conta);
+    const res = await classificarLancamentoExtrato(id, conta);
     setClassifyingId(null);
 
     if (!res.ok) {
@@ -433,7 +430,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const openReceiveFiadoModal = (row: FinanceiroSaldoFiado) => {
     setFiadoTarget(row);
     setFiadoValor(
-      Number(row.saldo_restante) > 0 ? String(Number(row.saldo_restante).toFixed(2)) : ''
+      Number(row.saldo_aberto) > 0 ? String(Number(row.saldo_aberto).toFixed(2)) : ''
     );
     setFiadoData(todayISO());
     setFiadoObs('');
@@ -451,12 +448,15 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     setReceivingFiado(true);
     setFiadoModalError(null);
-    const res = await receberFiadoRPC({
-      clienteId: fiadoTarget.cliente_id,
-      valor: Number(numericVal.toFixed(2)),
-      data: fiadoData || todayISO(),
-      observacao: fiadoObs.trim() || null,
-    });
+    const res = await registrarPagamentoFiado(
+      {
+        clienteId: fiadoTarget.cliente_id,
+        valor: Number(numericVal.toFixed(2)),
+        data: fiadoData || todayISO(),
+        observacao: fiadoObs.trim() || null,
+      },
+      currentUser
+    );
     setReceivingFiado(false);
 
     if (!res.ok) {
@@ -464,17 +464,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       return;
     }
 
-    const payload = (res.data || {}) as {
-      valor_mercadorias?: number;
-      valor_entrega?: number;
-    };
-    const merc = Number(payload.valor_mercadorias) || 0;
-    const ent = Number(payload.valor_entrega) || 0;
-
     toast.success(
-      ent > 0
-        ? `Recebido: ${formatBRL(merc)} (Mercadorias) + ${formatBRL(ent)} (Entregas)`
-        : `Recebido: ${formatBRL(numericVal)} na conta Mercadorias`
+      `Recebido: ${formatBRL(numericVal)} na conta Mercadorias`
     );
     setFiadoTarget(null);
     await loadData();
@@ -482,7 +473,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   };
 
   const openFiadoList = useMemo(
-    () => saldosFiado.filter((r) => Number(r.saldo_restante) > 0),
+    () => saldosFiado.filter((r) => Number(r.saldo_aberto) > 0),
     [saldosFiado]
   );
 
@@ -594,7 +585,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* Official KPI Cards from financeiro_saldos */}
+      {/* Cards de saldo por conta financeira (Mercadorias, Entregas, Resultado e Fiado) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-2xl border border-border">
           <div className="flex items-center justify-between">
@@ -762,12 +753,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 ))}
               </div>
 
-              <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border">
+              <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-border overflow-x-auto max-w-full">
                 {(
                   [
                     { id: 'todos', label: 'Todos' },
                     { id: 'entrada', label: 'Entradas' },
                     { id: 'saida', label: 'Saídas' },
+                    { id: 'estorno', label: 'Estornos' },
                   ] as const
                 ).map((item) => (
                   <button
@@ -942,6 +934,14 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                               </span>
                             </>
                           )}
+                          {mov.motivo_estorno && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-purple-800">
+                                Motivo: {mov.motivo_estorno}
+                              </span>
+                            </>
+                          )}
                           {mov.usuario_nome && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -954,10 +954,15 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       <div className="flex items-center gap-2.5 shrink-0">
                         <span
                           className={`font-mono-num text-sm font-bold ${
-                            mov.tipo === 'entrada' ? 'text-emerald-700' : 'text-red-600'
+                            mov.tipo === 'entrada'
+                              ? 'text-emerald-700'
+                              : mov.tipo === 'estorno'
+                              ? 'text-purple-700'
+                              : 'text-red-600'
                           }`}
                         >
-                          {mov.tipo === 'entrada' ? '+' : '-'} {formatBRL(mov.valor)}
+                          {mov.tipo === 'entrada' ? '+' : '-'}{' '}
+                          {formatBRL(mov.valor)}
                         </span>
 
                         <button
@@ -1016,29 +1021,29 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           ) : (
             <ul className="divide-y divide-border">
               {saldosFiado.map((row) => {
-                const hasDebt = Number(row.saldo_restante) > 0;
+                const hasDebt = Number(row.saldo_aberto) > 0;
                 return (
                   <li
                     key={row.cliente_id}
                     className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-bold text-ink truncate">
                           {row.cliente_nome}
                         </p>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-semibold text-muted tabular-nums">
-                          {row.qtd_pedidos_abertos}{' '}
-                          {row.qtd_pedidos_abertos === 1
-                            ? 'pedido aberto'
-                            : 'pedidos abertos'}
+                          Mercadorias: {formatBRL(row.mercadorias_aberto)}
                         </span>
+                        {row.entregas_aberto > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-semibold text-muted tabular-nums">
+                            Entregas: {formatBRL(row.entregas_aberto)}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-muted tabular-nums">
-                        Original: {formatBRL(row.valor_original)} · Recebido:{' '}
-                        {formatBRL(row.valor_recebido)} · Em aberto: Merc{' '}
-                        {formatBRL(row.mercadorias_restante)} / Ent{' '}
-                        {formatBRL(row.entregas_restante)}
+                        Total fiado: {formatBRL(row.valor_original)} · Abatido:{' '}
+                        {formatBRL(row.valor_pago)}
                       </p>
                     </div>
 
@@ -1050,7 +1055,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                             hasDebt ? 'text-red-600' : 'text-emerald-700'
                           }`}
                         >
-                          {formatBRL(row.saldo_restante)}
+                          {formatBRL(row.saldo_aberto)}
                         </strong>
                       </div>
 
@@ -1105,7 +1110,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             <div className="px-5 py-4 border-b border-border flex items-center justify-between">
               <div>
                 <h2 className="font-display text-base font-bold text-ink">
-                  Resultado por Entrega (financeiro_resultado_entregas)
+                  Resultado por Entrega
                 </h2>
                 <p className="text-xs text-muted">
                   Comparativo entre taxa cobrada do cliente e custo efetivo vinculado ao
@@ -1142,8 +1147,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       </div>
                       <p className="text-xs text-muted tabular-nums">
                         {formatShortDate(row.data_entrega)} · Produtos:{' '}
-                        {formatBRL(row.valor_produtos)} · Total pago:{' '}
-                        {formatBRL(row.valor_total_pago)}
+                        {formatBRL(row.valor_produtos)} · Total pedido:{' '}
+                        {formatBRL(row.valor_produtos + row.taxa_entrega_cobrada)}
                       </p>
                     </div>
 
@@ -1296,7 +1301,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   onClick={() => {
                     setMovTipo('saida');
                     setMovCategoria(EXPENSE_CATEGORIES[0]);
-                    setMovIdempotencyKey(generateIdempotencyKey('desp'));
                   }}
                   className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${
                     movTipo === 'saida' ? 'bg-white text-ink shadow-xs' : 'text-muted'
@@ -1310,7 +1314,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     setMovTipo('entrada');
                     setMovCategoria(INCOME_CATEGORIES[0]);
                     setMovPedidoId('');
-                    setMovIdempotencyKey(generateIdempotencyKey('ent'));
                   }}
                   className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${
                     movTipo === 'entrada' ? 'bg-white text-ink shadow-xs' : 'text-muted'
@@ -1518,7 +1521,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   <span className="text-muted">Valor</span>
                   <strong
                     className={`font-mono-num text-lg ${
-                      selectedMov.tipo === 'entrada' ? 'text-emerald-700' : 'text-red-600'
+                      selectedMov.tipo === 'entrada'
+                        ? 'text-emerald-700'
+                        : selectedMov.tipo === 'estorno'
+                        ? 'text-purple-700'
+                        : 'text-red-600'
                     }`}
                   >
                     {selectedMov.tipo === 'entrada' ? '+' : '-'}{' '}
@@ -1542,9 +1549,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   </strong>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-muted">Categoria / Origem</span>
+                  <span className="text-muted">Categoria / Tipo</span>
                   <strong className="text-ink">
-                    {selectedMov.categoria || '—'} ({selectedMov.origem_lancamento || 'manual'})
+                    {selectedMov.categoria || '—'} ({selectedMov.tipo})
                   </strong>
                 </div>
                 {selectedMov.usuario_nome && (
@@ -1567,8 +1574,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <div className="pt-2 border-t border-border">
                   <span className="text-muted block mb-0.5">Descrição</span>
                   <p className="text-ink font-medium">{selectedMov.descricao}</p>
-                  {selectedMov.observacao && (
-                    <p className="text-muted mt-1">Obs: {selectedMov.observacao}</p>
+                  {selectedMov.motivo_estorno && (
+                    <p className="text-purple-800 mt-1 font-medium">
+                      Motivo do estorno: {selectedMov.motivo_estorno}
+                    </p>
                   )}
                 </div>
               </div>
@@ -1666,11 +1675,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-1">
                 <p className="font-bold text-amber-950">
-                  Saldo em aberto: {formatBRL(fiadoTarget.saldo_restante)}
+                  Saldo em aberto: {formatBRL(fiadoTarget.saldo_aberto)}
                 </p>
                 <p className="text-amber-800 tabular-nums">
-                  Mercadorias: {formatBRL(fiadoTarget.mercadorias_restante)} · Taxa Entrega:{' '}
-                  {formatBRL(fiadoTarget.entregas_restante)}
+                  Mercadorias: {formatBRL(fiadoTarget.mercadorias_aberto)} · Taxa Entrega:{' '}
+                  {formatBRL(fiadoTarget.entregas_aberto)}
                 </p>
               </div>
 

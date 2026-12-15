@@ -25,7 +25,8 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT public.is_admin() OR public.has_permission('lancar_despesas');
+  SELECT auth.uid() IS NOT NULL
+    AND (public.is_admin() OR public.has_permission('lancar_despesas'));
 $$;
 
 -- ----------------------------------------------------------------------------
