@@ -42,6 +42,8 @@ const PAYMENT_LABEL: Record<string, string> = {
   dinheiro: 'Dinheiro',
   cartao: 'Cartão',
   fiado: 'Fiado',
+  nao_informado: 'Pgto a definir',
+  '': 'Pgto a definir',
 };
 
 export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
@@ -197,7 +199,7 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
                     : 'Itens não detalhados'}
                 </p>
                 <p className="text-[11px] text-muted">
-                  Pagamento: {PAYMENT_LABEL[o.forma_pagamento] || o.forma_pagamento}
+                  Pagamento: {PAYMENT_LABEL[o.forma_pagamento || 'nao_informado'] || 'Pgto a definir'}
                   {o.observacoes ? ` · Obs: ${o.observacoes}` : ''}
                 </p>
               </li>

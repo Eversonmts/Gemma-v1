@@ -1,22 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, RotateCcw, Search, ShoppingBag, Trash2, UserCheck, UserPlus } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Minus, Plus, Search, ShoppingBag, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { cleanPhoneDigits, formatBRL, phonesMatch, resolveRootProductSpec, todayISO } from '../lib/format';
 import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
 import {
   concluirPedidoNoFinanceiro,
-  estornarLancamentoFinanceiro,
   estornarPedidoNoFinanceiro,
-  fetchPedidoFinanceiroInfo,
-  lancarMovimentacaoManual,
 } from '../lib/financeApi';
 import { diffOrderChanges, recordAuditLog } from '../lib/auditLog';
 import {
   Cliente,
   CreatedOrderSummary,
-  FinanceiroExtratoItem,
-  FinanceiroResultadoEntrega,
   PaymentMethod,
   PaymentStatus,
   Pedido,
@@ -65,15 +60,16 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [originalItems, setOriginalItems] = useState<PedidoItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
-  const [clientMode, setClientMode] = useState<'cadastrado' | 'novo' | 'avulso'>('cadastrado');
+  const [clientMode, setClientMode] = useState<'cliente' | 'novo'>('cliente');
   const [selectedClientId, setSelectedClientId] = useState('');
-  const [avulsoNome, setAvulsoNome] = useState('');
+  const [clientSearch, setClientSearch] = useState('');
+  const [legacyClientName, setLegacyClientName] = useState('');
 
   // Inline "Novo Cliente" inside NewOrderModal
   const [newCliTelefone, setNewCliTelefone] = useState('');
   const [newCliNome, setNewCliNome] = useState('');
   const [newCliTipo, setNewCliTipo] = useState<'final' | 'revenda'>('final');
-  const [newCliTaxaEntrega, setNewCliTaxaEntrega] = useState('0');
+  const [newCliTaxaEntrega, setNewCliTaxaEntrega] = useState('');
   const [newCliPrecoRevenda, setNewCliPrecoRevenda] = useState('');
   const [newCliEndereco, setNewCliEndereco] = useState('');
   const [newCliBairro, setNewCliBairro] = useState('');
@@ -83,17 +79,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [newCliDuplicateBlockedRevenda, setNewCliDuplicateBlockedRevenda] = useState(false);
   const [justSavedClientName, setJustSavedClientName] = useState<string | null>(null);
 
-  const [taxaEntrega, setTaxaEntrega] = useState('0');
-  const [custoEntregaReal, setCustoEntregaReal] = useState('0');
-  const [custoEntregaCategoria, setCustoEntregaCategoria] = useState('Uber / Frete');
-  const [existingDeliveryResult, setExistingDeliveryResult] =
-    useState<FinanceiroResultadoEntrega | null>(null);
-  const [orderCostMovements, setOrderCostMovements] = useState<FinanceiroExtratoItem[]>([]);
-  const [reversingCostId, setReversingCostId] = useState<string | null>(null);
-  const [reverseReason, setReverseReason] = useState('');
-  const [reversingCost, setReversingCost] = useState(false);
+  const [taxaEntrega, setTaxaEntrega] = useState('');
 
-  const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('pix');
+  const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('nao_informado');
   const [statusPagamento, setStatusPagamento] = useState<PaymentStatus>('pago');
   const [dataEntrega, setDataEntrega] = useState('');
   const [entregadorId, setEntregadorId] = useState('');
@@ -102,7 +90,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
-  const costAppliedRef = useRef(false);
 
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
@@ -139,15 +126,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           ? '*'
           : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
 
-        const [cRes, pRes, iRes, finInfoRes, driversRes] = await Promise.all([
+        const [cRes, pRes, iRes, driversRes] = await Promise.all([
           clientQuery,
           supabase.from('produtos').select(productCols).order('nome', { ascending: true }),
           editingOrder
             ? supabase.from('pedido_itens').select('*').eq('pedido_id', editingOrder.id)
             : Promise.resolve({ data: null, error: null }),
-          editingOrder && canManageOrderFinance
-            ? fetchPedidoFinanceiroInfo(editingOrder.id)
-            : Promise.resolve(null),
           isAdmin
             ? supabase
                 .from('usuarios_equipe')
@@ -196,34 +180,24 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           setOriginalItems(loadedItems);
 
           if (editingOrder.cliente_id) {
-            setClientMode('cadastrado');
+            setClientMode('cliente');
             setSelectedClientId(editingOrder.cliente_id);
-            setAvulsoNome('');
+            setLegacyClientName('');
           } else {
-            setClientMode('avulso');
+            setClientMode('cliente');
             setSelectedClientId('');
-            setAvulsoNome(editingOrder.cliente_nome || '');
+            setLegacyClientName(editingOrder.cliente_nome || '');
           }
 
-          setTaxaEntrega(String(editingOrder.taxa_entrega ?? 0));
-          setCustoEntregaReal('0');
-          setCustoEntregaCategoria('Uber / Frete');
-          if (finInfoRes?.ok && finInfoRes.data) {
-            setExistingDeliveryResult(finInfoRes.data.resultado);
-            setOrderCostMovements(
-              finInfoRes.data.lancamentos.filter(
-                (m) => m.conta_financeira === 'entregas' && m.tipo === 'saida'
-              )
-            );
-          } else {
-            setExistingDeliveryResult(null);
-            setOrderCostMovements([]);
-          }
+          const editFee = Number(editingOrder.taxa_entrega) || 0;
+          setTaxaEntrega(editFee > 0 ? String(editFee) : '');
 
-          setFormaPagamento(editingOrder.forma_pagamento || 'pix');
+          const loadedPayMethod: PaymentMethod =
+            editingOrder.forma_pagamento || 'nao_informado';
+          setFormaPagamento(loadedPayMethod);
           const resolvedPayStatus: PaymentStatus =
             editingOrder.status_pagamento === 'fiado' ||
-            editingOrder.forma_pagamento === 'fiado'
+            loadedPayMethod === 'fiado'
               ? 'fiado'
               : 'pago';
           setStatusPagamento(resolvedPayStatus);
@@ -247,28 +221,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           setCart(mappedLines);
         } else {
           setOriginalItems([]);
-          setExistingDeliveryResult(null);
-          setOrderCostMovements([]);
-          setCustoEntregaReal('0');
-          setCustoEntregaCategoria('Uber / Frete');
           if (
             preselectedClient &&
             !(isSeller && preselectedClient.tipo_cliente === 'revenda')
           ) {
-            const isRev = !isSeller && preselectedClient.tipo_cliente === 'revenda';
-            setClientMode('cadastrado');
+            const fee = Number(preselectedClient.taxa_entrega_padrao) || 0;
+            setClientMode('cliente');
             setSelectedClientId(preselectedClient.id);
-            setTaxaEntrega(String(preselectedClient.taxa_entrega_padrao ?? 0));
-            setFormaPagamento(isRev ? 'fiado' : 'pix');
-            setStatusPagamento(isRev ? 'fiado' : 'pago');
+            setTaxaEntrega(fee > 0 ? String(fee) : '');
           } else {
-            setClientMode('cadastrado');
+            setClientMode('cliente');
             setSelectedClientId('');
-            setTaxaEntrega('0');
-            setFormaPagamento('pix');
-            setStatusPagamento('pago');
+            setTaxaEntrega('');
           }
-          setAvulsoNome('');
+          setFormaPagamento('nao_informado');
+          setStatusPagamento('pago');
+          setLegacyClientName('');
           setDataEntrega('');
           setEntregadorId('');
           setObservacoes('');
@@ -282,13 +250,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     };
 
     setModalError(null);
+    setClientSearch('');
     setProductSearch('');
-    setReversingCostId(null);
-    setReverseReason('');
     setNewCliTelefone('');
     setNewCliNome('');
     setNewCliTipo('final');
-    setNewCliTaxaEntrega('0');
+    setNewCliTaxaEntrega('');
     setNewCliPrecoRevenda('');
     setNewCliEndereco('');
     setNewCliBairro('');
@@ -296,9 +263,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setNewCliDuplicate(null);
     setNewCliDuplicateBlockedRevenda(false);
     setJustSavedClientName(null);
-    costAppliedRef.current = false;
     load();
-  }, [isOpen, preselectedClient, editingOrder, canManageOrderFinance, isSeller]);
+  }, [isOpen, preselectedClient, editingOrder, isSeller]);
 
   // Global silent phone anti-duplicate check when creating a new client inside NewOrderModal (NO vendedor_id filter)
   useEffect(() => {
@@ -338,9 +304,21 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   }, [isOpen, isEditing, clientMode, newCliTelefone, isSeller]);
 
   const selectedClient = useMemo(() => {
-    if (clientMode !== 'cadastrado') return null;
+    if (clientMode !== 'cliente') return null;
     return clients.find((c) => c.id === selectedClientId) || null;
   }, [clientMode, clients, selectedClientId]);
+
+  const filteredClients = useMemo(() => {
+    const q = clientSearch.trim().toLowerCase();
+    if (!q) return clients;
+    return clients.filter(
+      (c) =>
+        c.nome.toLowerCase().includes(q) ||
+        (c.telefone || '').toLowerCase().includes(q) ||
+        (c.bairro || '').toLowerCase().includes(q) ||
+        c.id === selectedClientId
+    );
+  }, [clients, clientSearch, selectedClientId]);
 
   const isReseller = !isSeller && selectedClient?.tipo_cliente === 'revenda';
 
@@ -376,15 +354,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
     setClients((prev) => (prev.some((c) => c.id === found.id) ? prev : [found, ...prev]));
-    setClientMode('cadastrado');
+    setClientMode('cliente');
     setSelectedClientId(found.id);
+    setLegacyClientName('');
     const isRev = !isSeller && found.tipo_cliente === 'revenda';
-    setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
-    if (isRev) {
-      setFormaPagamento('fiado');
-      setStatusPagamento('fiado');
-    } else {
-      if (formaPagamento === 'fiado') setFormaPagamento('pix');
+    const fee = Number(found.taxa_entrega_padrao) || 0;
+    setTaxaEntrega(fee > 0 ? String(fee) : '');
+    if (!isRev && formaPagamento === 'fiado') {
+      setFormaPagamento('nao_informado');
       setStatusPagamento('pago');
     }
     setCart((prev) =>
@@ -513,10 +490,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setJustSavedClientName(null);
     const found = clients.find((c) => c.id === clientId) || null;
     if (found) {
+      setLegacyClientName('');
       const isRev = found.tipo_cliente === 'revenda';
-      setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
-      if (!isRev) {
-        if (formaPagamento === 'fiado') setFormaPagamento('pix');
+      const fee = Number(found.taxa_entrega_padrao) || 0;
+      setTaxaEntrega(fee > 0 ? String(fee) : '');
+      if (!isRev && formaPagamento === 'fiado') {
+        setFormaPagamento('nao_informado');
         setStatusPagamento('pago');
       }
       // Update existing cart line default prices if switching client
@@ -530,15 +509,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             : line
         )
       );
+    } else {
+      setTaxaEntrega('');
+      if (formaPagamento === 'fiado') {
+        setFormaPagamento('nao_informado');
+        setStatusPagamento('pago');
+      }
     }
   };
 
-  const handleSwitchClientMode = (mode: 'cadastrado' | 'novo' | 'avulso') => {
+  const handleSwitchClientMode = (mode: 'cliente' | 'novo') => {
     setClientMode(mode);
     setJustSavedClientName(null);
-    if (mode === 'avulso' || mode === 'novo') {
-      if (formaPagamento === 'fiado') setFormaPagamento('pix');
+    if (mode === 'novo') {
+      if (formaPagamento === 'fiado') setFormaPagamento('nao_informado');
       setStatusPagamento('pago');
+      setTaxaEntrega('');
       setCart((prev) =>
         prev.map((line) =>
           line.produto
@@ -547,7 +533,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         )
       );
     } else if (selectedClient) {
-      setTaxaEntrega(String(selectedClient.taxa_entrega_padrao ?? 0));
+      const fee = Number(selectedClient.taxa_entrega_padrao) || 0;
+      setTaxaEntrega(fee > 0 ? String(fee) : '');
       setCart((prev) =>
         prev.map((line) =>
           line.produto
@@ -694,57 +681,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     }, 0);
     const delivery = Math.max(0, Number(String(taxaEntrega).replace(',', '.')) || 0);
     const valorTotal = valorProdutos + delivery;
-    const novoCustoEntrega = Math.max(
-      0,
-      Number(String(custoEntregaReal).replace(',', '.')) || 0
-    );
-    const custoRegistrado = Number(existingDeliveryResult?.custo_real_entrega) || 0;
-    const custoTotalPreview = custoRegistrado + novoCustoEntrega;
-    const resultadoEntregaPreview = delivery - custoTotalPreview;
 
     return {
       valorProdutos,
       delivery,
       valorTotal,
       lucroEstimado,
-      novoCustoEntrega,
-      custoRegistrado,
-      custoTotalPreview,
-      resultadoEntregaPreview,
     };
-  }, [cart, taxaEntrega, custoEntregaReal, existingDeliveryResult]);
-
-  const handleReverseOrderCost = async (mov: FinanceiroExtratoItem) => {
-    if (!editingOrder) return;
-    if (!reverseReason.trim()) {
-      toast.error('Informe o motivo do estorno do custo de entrega');
-      return;
-    }
-    setReversingCost(true);
-    setModalError(null);
-    const res = await estornarLancamentoFinanceiro(
-      mov,
-      reverseReason.trim(),
-      currentUser
-    );
-    setReversingCost(false);
-    if (!res.ok) {
-      if (res.error) setModalError(res.error);
-      return;
-    }
-    toast.success('Custo de entrega estornado no livro-razão');
-    setReversingCostId(null);
-    setReverseReason('');
-    const refreshed = await fetchPedidoFinanceiroInfo(editingOrder.id);
-    if (refreshed.ok && refreshed.data) {
-      setExistingDeliveryResult(refreshed.data.resultado);
-      setOrderCostMovements(
-        refreshed.data.lancamentos.filter(
-          (m) => m.conta_financeira === 'entregas' && m.tipo === 'saida'
-        )
-      );
-    }
-  };
+  }, [cart, taxaEntrega]);
 
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
@@ -767,19 +711,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
 
-    if (clientMode === 'cadastrado') {
-      if (!selectedClient) {
-        toast.error('Selecione um cliente cadastrado, cadastre em "Novo Cliente" ou use "Avulso"');
-        return;
-      }
+    if (selectedClient) {
       clienteId = selectedClient.id;
       clienteNome = selectedClient.nome;
+    } else if (editingOrder && !editingOrder.cliente_id && legacyClientName.trim()) {
+      clienteId = null;
+      clienteNome = legacyClientName.trim();
     } else {
-      if (!avulsoNome.trim()) {
-        toast.error('Digite o nome do cliente');
-        return;
-      }
-      clienteNome = avulsoNome.trim();
+      toast.error('Selecione um cliente cadastrado ou cadastre em "Novo Cliente"');
+      return;
     }
 
     if (cart.length === 0) {
@@ -1029,7 +969,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           .update({
             cliente_id: clienteId,
             cliente_nome: clienteNome,
-            forma_pagamento: formaPagamento,
+            forma_pagamento: formaPagamento || 'nao_informado',
             status_pagamento: effectivePayStatus,
             valor_produtos: totals.valorProdutos,
             taxa_entrega: totals.delivery,
@@ -1109,39 +1049,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             {
               pedidoId: editingOrder.id,
               modoPagamento: effectivePayStatus === 'fiado' ? 'fiado' : 'total',
-              formaPagamento,
+              formaPagamento: formaPagamento || 'nao_informado',
             },
             currentUser
           );
           if (!regRes.ok) {
             if (regRes.error) setModalError(regRes.error);
-            return;
-          }
-        }
-
-        // Step 8: If Admin entered a NEW delivery cost (> 0) during edit, record in financeiro_extrato
-        if (
-          canManageOrderFinance &&
-          totals.novoCustoEntrega > 0 &&
-          editingOrder.status !== 'cancelado' &&
-          !costAppliedRef.current
-        ) {
-          costAppliedRef.current = true;
-          const costRes = await lancarMovimentacaoManual(
-            {
-              tipo: 'saida',
-              conta: 'entregas',
-              categoria: custoEntregaCategoria || 'Uber / Frete',
-              descricao: `Custo entrega Pedido #${editingOrder.id.slice(0, 8)} - ${clienteNome}`,
-              valor: Number(totals.novoCustoEntrega.toFixed(2)),
-              data: dataEntrega || todayISO(),
-              pedidoId: editingOrder.id,
-            },
-            currentUser
-          );
-          if (!costRes.ok) {
-            costAppliedRef.current = false;
-            if (costRes.error) setModalError(costRes.error);
             return;
           }
         }
@@ -1205,8 +1118,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           : null;
 
       const createRes = await createOrderWithInventoryAndFiado({
-        client: clientMode === 'cadastrado' ? selectedClient : null,
-        avulsoNome: clientMode === 'avulso' ? clienteNome : undefined,
+        client: selectedClient,
         cartItems: cart.map((line) => ({
           produtoId: line.produtoId,
           produtoNome: line.produtoNome,
@@ -1215,9 +1127,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           precoCusto: line.precoCusto,
         })),
         taxaEntrega: totals.delivery,
-        custoEntregaReal: canManageOrderFinance ? totals.novoCustoEntrega : 0,
-        custoEntregaCategoria,
-        formaPagamento,
+        formaPagamento: formaPagamento || 'nao_informado',
         statusPagamento: effectivePayStatus,
         dataEntrega: cleanNewScheduleDate,
         entregadorId: isAdmin ? entregadorId || null : null,
@@ -1257,7 +1167,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       title={isEditing ? 'Editar Pedido' : 'Novo Pedido de Entrega'}
       subtitle={
         isEditing
-          ? 'Atualize cliente, itens ou custos da entrega'
+          ? 'Atualize cliente, itens ou condições da entrega'
           : 'Selecione o cliente, produtos e condições de entrega'
       }
       footer={
@@ -1320,55 +1230,57 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
         {/* Cliente */}
         <div className="space-y-3 min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <label className="text-xs font-semibold text-muted">Cliente</label>
-            <div className="inline-flex flex-wrap p-1 bg-surface-2 rounded-xl border border-border max-w-full gap-0.5">
+            <div className="grid grid-cols-2 p-1 bg-surface-2 rounded-xl border border-border gap-1 w-full sm:w-auto sm:min-w-[260px]">
               <button
                 type="button"
-                onClick={() => handleSwitchClientMode('cadastrado')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                  clientMode === 'cadastrado'
+                onClick={() => handleSwitchClientMode('cliente')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  clientMode === 'cliente'
                     ? 'bg-surface text-ink shadow-xs'
                     : 'text-muted hover:text-ink'
                 }`}
               >
-                Cadastrado
+                <Search className="w-3.5 h-3.5" />
+                Cliente
               </button>
-              {!isEditing && (
-                <button
-                  type="button"
-                  onClick={() => handleSwitchClientMode('novo')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1 transition-colors ${
-                    clientMode === 'novo'
-                      ? 'bg-surface text-primary shadow-xs'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  Novo Cliente
-                </button>
-              )}
               <button
                 type="button"
-                onClick={() => handleSwitchClientMode('avulso')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                  clientMode === 'avulso'
-                    ? 'bg-surface text-ink shadow-xs'
+                onClick={() => handleSwitchClientMode('novo')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  clientMode === 'novo'
+                    ? 'bg-surface text-primary shadow-xs'
                     : 'text-muted hover:text-ink'
                 }`}
               >
-                Avulso
+                <UserPlus className="w-3.5 h-3.5" />
+                Novo Cliente
               </button>
             </div>
           </div>
 
-          {clientMode === 'cadastrado' ? (
+          {clientMode === 'cliente' ? (
             <div className="space-y-2">
               {(justSavedClientName || (!isEditing && preselectedClient && selectedClient?.id === preselectedClient.id)) && selectedClient && (
                 <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-900 dark:text-emerald-200 font-medium">
                   Cliente <strong>{justSavedClientName || selectedClient.nome}</strong> selecionado · o pedido iniciará como <strong>Pendente</strong> para rota de entrega.
                 </div>
               )}
+
+              {clients.length > 0 && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Buscar cliente por nome, telefone ou bairro..."
+                    value={clientSearch}
+                    onChange={(e) => setClientSearch(e.target.value)}
+                    className="w-full min-h-[40px] pl-10 pr-3.5 py-2 bg-surface-2 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              )}
+
               <select
                 value={selectedClientId}
                 onChange={(e) => handleSelectClient(e.target.value)}
@@ -1376,7 +1288,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               >
                 <option value="">Selecione um cliente...</option>
-                {clients.map((c) => (
+                {filteredClients.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.nome}
                     {!isSeller && c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
@@ -1384,8 +1296,23 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   </option>
                 ))}
               </select>
+
+              {isEditing && !editingOrder?.cliente_id && !selectedClientId && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Nome do cliente neste pedido (sem cadastro vinculado)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Nome do cliente..."
+                    value={legacyClientName}
+                    onChange={(e) => setLegacyClientName(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              )}
             </div>
-          ) : clientMode === 'novo' ? (
+          ) : (
             <div className="p-4 rounded-2xl bg-surface-2 border border-border space-y-3">
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-muted">
@@ -1450,7 +1377,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                     type="button"
                     onClick={() => {
                       setNewCliTipo('revenda');
-                      setNewCliTaxaEntrega('0');
+                      setNewCliTaxaEntrega('');
                     }}
                     className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                       newCliTipo === 'revenda' ? 'bg-primary text-white shadow-xs' : 'text-muted hover:text-ink'
@@ -1499,6 +1426,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       step="0.01"
                       min="0"
                       inputMode="decimal"
+                      placeholder="Ex: 10,00"
                       value={newCliTaxaEntrega}
                       onChange={(e) => setNewCliTaxaEntrega(e.target.value)}
                       className="w-full min-w-0 min-h-[42px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
@@ -1543,14 +1471,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 {newCliSaving ? 'Salvando Cliente...' : 'Salvar Cliente'}
               </Button>
             </div>
-          ) : (
-            <input
-              type="text"
-              placeholder="Nome do cliente avulso..."
-              value={avulsoNome}
-              onChange={(e) => setAvulsoNome(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-            />
           )}
 
           {isReseller && selectedClient && (
@@ -1723,6 +1643,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               step="0.01"
               min="0"
               inputMode="decimal"
+              placeholder="Ex: 10,00"
               value={taxaEntrega}
               onChange={(e) => setTaxaEntrega(e.target.value)}
               className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
@@ -1774,144 +1695,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           </div>
         )}
 
-        {/* Custo real da entrega — EXCLUSIVO para Administrador / Financeiro autorizado */}
-        {canManageOrderFinance && (
-          <div className="p-4 rounded-2xl bg-surface-2 border border-border space-y-3 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-ink">
-                  Custo Real da Entrega (Conta Entregas)
-                </p>
-                <p className="text-[11px] text-muted">
-                  Visível apenas para gestão financeira. Nunca exposto ao vendedor ou entregador.
-                </p>
-              </div>
-              <span
-                className={`font-mono-num text-xs font-bold px-2.5 py-1 rounded-xl border shrink-0 ${
-                  totals.resultadoEntregaPreview >= 0
-                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
-                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/60'
-                }`}
-              >
-                Resultado: {formatBRL(totals.resultadoEntregaPreview)}
-              </span>
-            </div>
-
-            {isEditing && totals.custoRegistrado > 0 && (
-              <div className="p-3 rounded-xl bg-surface border border-border space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted">Custo já registrado neste pedido:</span>
-                  <strong className="font-mono-num text-rose-600 dark:text-rose-400">
-                    {formatBRL(totals.custoRegistrado)}
-                  </strong>
-                </div>
-
-                {orderCostMovements.filter((m) => !m.eh_estorno).length > 0 && (
-                  <ul className="space-y-1.5 pt-1 border-t border-border">
-                    {orderCostMovements
-                      .filter((m) => !m.eh_estorno)
-                      .map((mov) => (
-                        <li key={mov.id} className="text-[11px] space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-ink">
-                              {mov.categoria || 'Entrega'} · {mov.descricao}
-                              {mov.ja_estornado && (
-                                <span className="ml-1.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                                  [ESTORNADO]
-                                </span>
-                              )}
-                            </span>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="font-mono-num font-semibold text-ink">
-                                {formatBRL(mov.valor)}
-                              </span>
-                              {!mov.ja_estornado && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setReversingCostId(mov.id);
-                                    setReverseReason('');
-                                  }}
-                                  className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-semibold inline-flex items-center gap-1 hover:brightness-95 cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                  Estornar
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {reversingCostId === mov.id && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              <input
-                                type="text"
-                                placeholder="Motivo do estorno..."
-                                value={reverseReason}
-                                onChange={(e) => setReverseReason(e.target.value)}
-                                className="flex-1 min-w-[140px] min-h-[34px] px-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
-                              />
-                              <button
-                                type="button"
-                                disabled={reversingCost}
-                                onClick={() => handleReverseOrderCost(mov)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-danger text-white font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                {reversingCost ? '...' : 'Confirmar'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setReversingCostId(null)}
-                                className="min-h-[34px] px-2 rounded-lg border border-border text-muted cursor-pointer"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          )}
-                        </li>
-                      ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="space-y-1 min-w-0">
-                <label className="block text-[11px] font-semibold text-muted">
-                  {isEditing && totals.custoRegistrado > 0
-                    ? 'Adicionar custo extra (R$)'
-                    : 'Custo real da entrega (R$)'}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={custoEntregaReal}
-                  onChange={(e) => setCustoEntregaReal(e.target.value)}
-                  className="w-full min-w-0 min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
-                />
-              </div>
-              <div className="space-y-1 min-w-0">
-                <label className="block text-[11px] font-semibold text-muted">
-                  Categoria do custo
-                </label>
-                <select
-                  value={custoEntregaCategoria}
-                  onChange={(e) => setCustoEntregaCategoria(e.target.value)}
-                  className="w-full min-w-0 max-w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
-                >
-                  <option value="Uber / Frete">Uber / Frete</option>
-                  <option value="Motoboy">Motoboy</option>
-                  <option value="Combustível">Combustível</option>
-                  <option value="Manutenção">Manutenção</option>
-                  <option value="Outros">Outros</option>
-                </select>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Forma de Pagamento */}
         <div className="space-y-1.5">
           <label className="block text-xs font-semibold text-muted">Forma de Pagamento</label>
@@ -1927,19 +1710,25 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               .filter((pm) => !(isSeller && pm.resellerOnly))
               .map((pm) => {
                 const disabled = pm.resellerOnly && !isReseller;
+                const isSelected = formaPagamento === pm.id;
                 return (
                   <button
                     key={pm.id}
                     type="button"
                     disabled={disabled}
                     onClick={() => {
-                      setFormaPagamento(pm.id);
-                      setStatusPagamento(pm.id === 'fiado' ? 'fiado' : 'pago');
+                      if (isSelected) {
+                        setFormaPagamento('nao_informado');
+                        setStatusPagamento('pago');
+                      } else {
+                        setFormaPagamento(pm.id);
+                        setStatusPagamento(pm.id === 'fiado' ? 'fiado' : 'pago');
+                      }
                     }}
                     className={`min-h-[44px] px-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
                       disabled
                         ? 'bg-surface-2 text-muted border-border opacity-45 cursor-not-allowed'
-                        : formaPagamento === pm.id
+                        : isSelected
                         ? 'bg-primary text-white border-primary shadow-sm cursor-pointer'
                         : 'bg-surface text-muted border-border hover:text-ink hover:bg-surface-2 cursor-pointer'
                     }`}
@@ -1949,10 +1738,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 );
               })}
           </div>
+          {(!formaPagamento || formaPagamento === 'nao_informado') && statusPagamento !== 'fiado' && (
+            <p className="text-[11px] text-muted">
+              Não informado — selecione apenas se o cliente já definiu
+            </p>
+          )}
         </div>
 
         {/* Status de Pagamento (Pago vs Fiado) */}
-        {isReseller && (
+        {isReseller && (formaPagamento !== 'nao_informado' || statusPagamento === 'fiado') && (
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-muted">
               Status do Pagamento
@@ -1962,17 +1756,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 type="button"
                 onClick={() => {
                   setStatusPagamento('pago');
-                  if (formaPagamento === 'fiado') setFormaPagamento('pix');
+                  if (formaPagamento === 'fiado') setFormaPagamento('nao_informado');
                 }}
                 className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                  statusPagamento === 'pago' ? 'bg-surface text-ink shadow-xs' : 'text-muted'
+                  statusPagamento === 'pago' && formaPagamento !== 'nao_informado'
+                    ? 'bg-surface text-ink shadow-xs'
+                    : 'text-muted'
                 }`}
               >
                 Pago
               </button>
               <button
                 type="button"
-                onClick={() => setStatusPagamento('fiado')}
+                onClick={() => {
+                  setStatusPagamento('fiado');
+                  setFormaPagamento('fiado');
+                }}
                 className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                   statusPagamento === 'fiado' ? 'bg-surface text-ink shadow-xs' : 'text-muted'
                 }`}

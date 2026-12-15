@@ -1,5 +1,5 @@
 export type OrderStatus = 'pendente' | 'em_rota' | 'entregue' | 'cancelado';
-export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado';
+export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
 export type PaymentStatus = 'pago' | 'fiado';
 export type OrderCompletionMode = 'total' | 'fiado';
 export type ClientType = 'final' | 'revenda';

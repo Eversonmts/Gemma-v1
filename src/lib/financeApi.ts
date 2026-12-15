@@ -997,9 +997,13 @@ export async function concluirPedidoNoFinanceiro(
     const effectiveMethod: PaymentMethod =
       effectivePayStatus === 'fiado'
         ? 'fiado'
-        : params.formaPagamento && params.formaPagamento !== 'fiado'
+        : params.formaPagamento &&
+          params.formaPagamento !== 'fiado' &&
+          params.formaPagamento !== 'nao_informado'
         ? params.formaPagamento
-        : order.forma_pagamento && order.forma_pagamento !== 'fiado'
+        : order.forma_pagamento &&
+          order.forma_pagamento !== 'fiado' &&
+          order.forma_pagamento !== 'nao_informado'
         ? order.forma_pagamento
         : 'pix';
 

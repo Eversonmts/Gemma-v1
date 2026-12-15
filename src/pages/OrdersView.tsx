@@ -577,7 +577,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       const payLabel =
         order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
           ? 'Fiado (Revenda)'
-          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
+          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] || 'Pgto a definir';
       setInRouteBanner({
         orderId: order.id,
         clienteNome: order.cliente_nome,

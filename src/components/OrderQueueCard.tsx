@@ -121,9 +121,14 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
 
   const isFiado =
     order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
+  const hasChosenPayment =
+    isFiado ||
+    (Boolean(order.forma_pagamento) && order.forma_pagamento !== 'nao_informado');
   const payLabel = isFiado
     ? 'Fiado'
-    : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
+    : hasChosenPayment
+    ? PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento
+    : 'Pgto a definir';
 
   const isFutureSchedule = isFutureScheduledDate(order.data_entrega);
   const scheduledBadgeText = isFutureSchedule
@@ -236,13 +241,21 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
           >
             {formatBRL(order.valor_total)}
           </p>
-          <span
-            className={`inline-block text-[11px] font-bold ${
-              isFiado ? 'text-amber-600 dark:text-amber-400' : 'text-muted'
-            }`}
-          >
-            {payLabel}
-          </span>
+          {hasChosenPayment ? (
+            <span
+              className={`inline-block mt-0.5 px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                isFiado
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                  : 'bg-surface-2 text-ink border-border'
+              }`}
+            >
+              {payLabel}
+            </span>
+          ) : (
+            <span className="inline-block mt-0.5 px-2 py-0.5 rounded-lg text-[10px] font-medium text-muted bg-surface-2/70 border border-dashed border-border">
+              Pgto a definir
+            </span>
+          )}
         </div>
       </div>
 

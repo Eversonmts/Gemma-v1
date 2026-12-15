@@ -30,7 +30,7 @@ interface OrderCompletionModalProps {
   onConfirm: (submission: OrderCompletionSubmission) => void;
 }
 
-const CASH_PAYMENT_METHODS: Array<{ id: Exclude<PaymentMethod, 'fiado'>; label: string }> = [
+const CASH_PAYMENT_METHODS: Array<{ id: 'pix' | 'dinheiro' | 'cartao'; label: string }> = [
   { id: 'pix', label: 'PIX' },
   { id: 'dinheiro', label: 'Dinheiro' },
   { id: 'cartao', label: 'Cartão' },
@@ -71,7 +71,9 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
     } else {
       setModoPagamento('total');
       setFormaPagamento(
-        order.forma_pagamento && order.forma_pagamento !== 'fiado'
+        order.forma_pagamento &&
+          order.forma_pagamento !== 'fiado' &&
+          order.forma_pagamento !== 'nao_informado'
           ? order.forma_pagamento
           : 'pix'
       );
@@ -141,7 +143,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
     const effectiveMethod: PaymentMethod =
       modoPagamento === 'fiado'
         ? 'fiado'
-        : formaPagamento === 'fiado'
+        : formaPagamento === 'fiado' || !formaPagamento || formaPagamento === 'nao_informado'
         ? 'pix'
         : formaPagamento;
 

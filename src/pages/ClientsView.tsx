@@ -81,7 +81,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [nome, setNome] = useState('');
   const [endereco, setEndereco] = useState('');
   const [bairro, setBairro] = useState('');
-  const [taxaEntrega, setTaxaEntrega] = useState('0');
+  const [taxaEntrega, setTaxaEntrega] = useState('');
   const [precoRevenda, setPrecoRevenda] = useState('');
   const [observacoes, setObservacoes] = useState('');
 
@@ -205,7 +205,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         setNome(found.nome);
         setEndereco(found.endereco || '');
         setBairro(found.bairro || '');
-        setTaxaEntrega(String(found.taxa_entrega_padrao ?? 0));
+        const fee = Number(found.taxa_entrega_padrao) || 0;
+        setTaxaEntrega(fee > 0 ? String(fee) : '');
         setPrecoRevenda(
           !isSeller && found.preco_padrao_revenda !== null && found.preco_padrao_revenda !== undefined
             ? String(found.preco_padrao_revenda)
@@ -233,7 +234,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setNome('');
     setEndereco('');
     setBairro('');
-    setTaxaEntrega('0');
+    setTaxaEntrega('');
     setPrecoRevenda('');
     setObservacoes('');
     setModalError(null);
@@ -258,7 +259,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setNome(c.nome);
     setEndereco(c.endereco || '');
     setBairro(c.bairro || '');
-    setTaxaEntrega(String(c.taxa_entrega_padrao ?? 0));
+    const editFee = Number(c.taxa_entrega_padrao) || 0;
+    setTaxaEntrega(editFee > 0 ? String(editFee) : '');
     setPrecoRevenda(
       isRevenda && c.preco_padrao_revenda !== null && c.preco_padrao_revenda !== undefined
         ? String(c.preco_padrao_revenda)
@@ -917,7 +919,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     type="button"
                     onClick={() => {
                       setTipoCliente('revenda');
-                      setTaxaEntrega('0');
+                      setTaxaEntrega('');
                     }}
                     className={`min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all ${
                       tipoCliente === 'revenda'
@@ -974,6 +976,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                   step="0.01"
                   min="0"
                   inputMode="decimal"
+                  placeholder="Ex: 10,00"
                   value={taxaEntrega}
                   onChange={(e) => setTaxaEntrega(e.target.value)}
                   className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"

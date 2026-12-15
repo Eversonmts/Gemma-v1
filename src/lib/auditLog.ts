@@ -17,6 +17,8 @@ const PAYMENT_LABEL: Record<string, string> = {
   dinheiro: 'Dinheiro',
   cartao: 'Cartão',
   fiado: 'Fiado',
+  nao_informado: 'Pgto a definir',
+  '': 'Pgto a definir',
 };
 
 const STATUS_LABEL: Record<OrderStatus, string> = {

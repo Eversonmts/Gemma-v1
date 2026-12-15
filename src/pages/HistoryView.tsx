@@ -68,6 +68,8 @@ const PAYMENT_LABEL: Record<string, string> = {
   dinheiro: 'Dinheiro',
   cartao: 'Cartão',
   fiado: 'Fiado / A Prazo',
+  nao_informado: 'Pgto a definir',
+  '': 'Pgto a definir',
 };
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
@@ -218,7 +220,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       const payLabel =
         order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
           ? 'Fiado (Revenda)'
-          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
+          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] || 'Pgto a definir';
       setInRouteBanner({
         clienteNome: order.cliente_nome,
         telefone: order.clientes?.telefone || null,
@@ -647,14 +649,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         {isRevenda ? 'Cliente Revenda' : 'Cliente Final'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span
-                        className={
-                          isFiado ? 'text-warning font-semibold' : 'text-ink'
-                        }
-                      >
-                        {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento} (
-                        {isFiado ? 'Em Fiado' : 'Pago'})
-                      </span>
+                      {isFiado || (order.forma_pagamento && order.forma_pagamento !== 'nao_informado') ? (
+                        <span
+                          className={
+                            isFiado ? 'text-warning font-semibold' : 'text-ink'
+                          }
+                        >
+                          {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento} (
+                          {isFiado ? 'Em Fiado' : 'Pago'})
+                        </span>
+                      ) : (
+                        <span className="text-muted">Pgto a definir</span>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1 text-ink font-medium">
                         <User className="w-3.5 h-3.5 text-muted" />

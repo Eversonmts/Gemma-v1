@@ -37,11 +37,13 @@ export interface CreateOrderInput {
   currentUser?: UsuarioEquipe | null;
 }
 
-export const PAYMENT_METHOD_DISPLAY: Record<PaymentMethod, string> = {
+export const PAYMENT_METHOD_DISPLAY: Record<string, string> = {
   pix: 'PIX',
   dinheiro: 'Dinheiro',
   cartao: 'Cartão',
   fiado: 'Fiado',
+  nao_informado: 'Pgto a definir',
+  '': 'Pgto a definir',
 };
 
 export async function createOrderWithInventoryAndFiado(
@@ -198,7 +200,7 @@ export async function createOrderWithInventoryAndFiado(
           vendedor_nome: currentUser?.nome || null,
           entregador_id: entregadorId || null,
           status: 'pendente',
-          forma_pagamento: formaPagamento,
+          forma_pagamento: formaPagamento || 'nao_informado',
           status_pagamento: effectivePayStatus,
           valor_produtos: valorProdutos,
           taxa_entrega: delivery,
@@ -361,7 +363,7 @@ export async function createOrderWithInventoryAndFiado(
         formaPagamentoLabel:
           effectivePayStatus === 'fiado'
             ? 'Fiado (Revenda)'
-            : PAYMENT_METHOD_DISPLAY[formaPagamento] || formaPagamento,
+            : PAYMENT_METHOD_DISPLAY[formaPagamento || 'nao_informado'] || 'Pgto a definir',
         dataEntrega: scheduledDate,
       },
     };
