@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { resolveRootProductSpec, todayISO } from './format';
+import { generateIdempotencyKey, lancarDespesaRPC } from './financeApi';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -23,6 +24,9 @@ export interface CreateOrderInput {
   avulsoNome?: string;
   cartItems: CreateOrderCartItem[];
   taxaEntrega: number;
+  custoEntregaReal?: number;
+  custoEntregaCategoria?: string;
+  custoIdempotencyKey?: string;
   formaPagamento: PaymentMethod;
   statusPagamento: PaymentStatus;
   dataEntrega: string;
@@ -42,6 +46,7 @@ export async function createOrderWithInventoryAndFiado(
 ): Promise<{
   ok: boolean;
   summary?: CreatedOrderSummary;
+  financeWarning?: string;
   error?: SupabaseErrorState;
 }> {
   const {
@@ -49,6 +54,9 @@ export async function createOrderWithInventoryAndFiado(
     avulsoNome,
     cartItems,
     taxaEntrega,
+    custoEntregaReal = 0,
+    custoEntregaCategoria = 'Uber / Frete',
+    custoIdempotencyKey,
     formaPagamento,
     statusPagamento,
     dataEntrega,
@@ -151,13 +159,18 @@ export async function createOrderWithInventoryAndFiado(
       resolvedCost: resolveItemCost(line),
     }));
 
-    const valorProdutos = resolvedItems.reduce(
-      (sum, line) => sum + line.precoUnitario * line.quantidade,
-      0
+    const valorProdutos = Number(
+      resolvedItems
+        .reduce((sum, line) => sum + line.precoUnitario * line.quantidade, 0)
+        .toFixed(2)
     );
-    const lucroEstimado = resolvedItems.reduce(
-      (sum, line) => sum + (line.precoUnitario - line.resolvedCost) * line.quantidade,
-      0
+    const lucroEstimado = Number(
+      resolvedItems
+        .reduce(
+          (sum, line) => sum + (line.precoUnitario - line.resolvedCost) * line.quantidade,
+          0
+        )
+        .toFixed(2)
     );
     const delivery = Math.max(0, Number(taxaEntrega) || 0);
     const valorTotal = Number((valorProdutos + delivery).toFixed(2));
@@ -200,13 +213,13 @@ export async function createOrderWithInventoryAndFiado(
     }
 
     // 3. Insert pedido_itens
-    const itemsPayload = cartItems.map((line) => ({
+    const itemsPayload = resolvedItems.map((line) => ({
       pedido_id: orderData.id,
       produto_id: line.produtoId,
       produto_nome: line.produtoNome,
       quantidade: line.quantidade,
       preco_unitario_venda: line.precoUnitario,
-      preco_unitario_custo: line.precoCusto,
+      preco_unitario_custo: line.resolvedCost,
     }));
 
     const { error: itemsErr } = await supabase.from('pedido_itens').insert(itemsPayload);
@@ -246,6 +259,8 @@ export async function createOrderWithInventoryAndFiado(
           pedido_id: orderData.id,
           tipo_lancamento: 'entrega_fiado',
           valor: valorTotal,
+          valor_produtos: valorProdutos,
+          taxa_entrega: delivery,
         },
       ]);
 
@@ -265,6 +280,34 @@ export async function createOrderWithInventoryAndFiado(
       }
     }
 
+    // 6. Optional direct delivery cost (Admin / permitted financial operator only)
+    let financeWarning: string | undefined;
+    const numericDeliveryCost = Number((Number(custoEntregaReal) || 0).toFixed(2));
+    const canOperateFinance =
+      currentUser?.perfil === 'admin' ||
+      (Boolean(currentUser?.lancar_despesas) &&
+        currentUser?.perfil !== 'vendedor' &&
+        currentUser?.perfil !== 'entregador');
+
+    if (numericDeliveryCost > 0 && canOperateFinance) {
+      const costRes = await lancarDespesaRPC({
+        conta: 'entregas',
+        categoria: custoEntregaCategoria || 'Uber / Frete',
+        descricao: `Custo entrega Pedido #${orderData.id.slice(0, 8)} - ${clienteNome}`,
+        valor: numericDeliveryCost,
+        data: effectiveDate,
+        pedidoId: orderData.id,
+        idempotencyKey:
+          custoIdempotencyKey || generateIdempotencyKey(`pedido_custo:${orderData.id}`),
+      });
+
+      if (!costRes.ok) {
+        financeWarning =
+          costRes.error?.message ||
+          'Pedido salvo, mas não foi possível registrar o custo da entrega no financeiro.';
+      }
+    }
+
     const itensLista = cartItems
       .map((l) => `${l.quantidade}x ${l.produtoNome}`)
       .join(', ');
@@ -274,6 +317,7 @@ export async function createOrderWithInventoryAndFiado(
 
     return {
       ok: true,
+      financeWarning,
       summary: {
         orderId: orderData.id,
         clienteNome,

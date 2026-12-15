@@ -26,6 +26,10 @@ function createUnconfiguredClient(): SupabaseClient {
       delete: () => builder,
       eq: () => builder,
       neq: () => builder,
+      is: () => builder,
+      gt: () => builder,
+      lt: () => builder,
+      or: () => builder,
       in: () => builder,
       gte: () => builder,
       lte: () => builder,
@@ -56,6 +60,9 @@ function createUnconfiguredClient(): SupabaseClient {
           },
         },
       }),
+    },
+    functions: {
+      invoke: async () => ({ data: null, error: errObj }),
     },
   } as unknown as SupabaseClient;
 }

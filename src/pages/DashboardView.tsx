@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDownRight,
+  AlertTriangle,
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
   Clock,
+  Package,
   Plus,
   ShoppingBag,
   Truck,
@@ -12,7 +13,18 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { formatBRL, getPeriodRange, todayISO } from '../lib/format';
-import { Cliente, MovimentacaoFinanceira, Pedido, UsuarioEquipe } from '../types/gema';
+import {
+  EMPTY_FINANCEIRO_SALDOS,
+  fetchFinanceiroSaldos,
+  fetchFinanceiroSaldosFiado,
+  FinanceApiResult,
+} from '../lib/financeApi';
+import {
+  FinanceiroSaldoFiado,
+  FinanceiroSaldos,
+  Pedido,
+  UsuarioEquipe,
+} from '../types/gema';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
@@ -37,10 +49,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenOrders,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
-  const [movements, setMovements] = useState<MovimentacaoFinanceira[]>([]);
-  const [resellers, setResellers] = useState<
-    Pick<Cliente, 'id' | 'tipo_cliente' | 'saldo_devedor'>[]
-  >([]);
+  const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
+  const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
   const [loading, setLoading] = useState(true);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
 
@@ -62,8 +72,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       if (!isAdmin) {
         if (!currentUser?.id) {
           setOrders([]);
-          setMovements([]);
-          setResellers([]);
+          setSaldos(EMPTY_FINANCEIRO_SALDOS);
+          setSaldosFiado([]);
           return;
         }
         const { data, error } = await supabase
@@ -79,53 +89,53 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         setSupabaseError(null);
         setOrders((data || []) as Pedido[]);
-        setMovements([]);
-        setResellers([]);
+        setSaldos(EMPTY_FINANCEIRO_SALDOS);
+        setSaldosFiado([]);
         return;
       }
 
-      const [ordersRes, movRes, resellersRes] = await Promise.all([
+      const [ordersRes, saldosRes, fiadoRes] = await Promise.all([
         supabase
           .from('pedidos')
-          .select('id, status, forma_pagamento, status_pagamento, valor_total, data_entrega, created_at, vendedor_id')
+          .select('id, status, valor_total, data_entrega, created_at')
           .order('data_entrega', { ascending: false }),
-        supabase
-          .from('movimentacoes_financeiras')
-          .select('id, tipo, valor, data_movimentacao, created_at'),
-        supabase
-          .from('clientes')
-          .select('id, tipo_cliente, saldo_devedor, vendedor_id')
-          .eq('tipo_cliente', 'revenda'),
+        canSeeFinance
+          ? fetchFinanceiroSaldos()
+          : Promise.resolve<FinanceApiResult<FinanceiroSaldos>>({
+              ok: true,
+              data: EMPTY_FINANCEIRO_SALDOS,
+            }),
+        canSeeFinance || canOpenClientsOrFiado
+          ? fetchFinanceiroSaldosFiado()
+          : Promise.resolve<FinanceApiResult<FinanceiroSaldoFiado[]>>({
+              ok: true,
+              data: [],
+            }),
       ]);
 
       if (ordersRes.error) {
         setSupabaseError(extractSupabaseError(ordersRes.error));
         return;
       }
-      if (movRes.error) {
-        setSupabaseError(extractSupabaseError(movRes.error));
+      if (!saldosRes.ok && saldosRes.error) {
+        setSupabaseError(saldosRes.error);
         return;
       }
-      if (resellersRes.error) {
-        setSupabaseError(extractSupabaseError(resellersRes.error));
+      if (!fiadoRes.ok && fiadoRes.error) {
+        setSupabaseError(fiadoRes.error);
         return;
       }
 
       setSupabaseError(null);
       setOrders((ordersRes.data || []) as Pedido[]);
-      setMovements((movRes.data || []) as MovimentacaoFinanceira[]);
-      setResellers(
-        (resellersRes.data || []) as Pick<
-          Cliente,
-          'id' | 'tipo_cliente' | 'saldo_devedor'
-        >[]
-      );
+      setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
+      setSaldosFiado(fiadoRes.data || []);
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar visão geral.'));
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, currentUser?.id]);
+  }, [isAdmin, canSeeFinance, canOpenClientsOrFiado, currentUser?.id]);
 
   useEffect(() => {
     loadData();
@@ -174,10 +184,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, [orders, currentUser?.id]);
 
-  const adminMetrics = useMemo(() => {
+  const adminOperationalSummary = useMemo(() => {
     const today = todayISO();
-    const monthRange = getPeriodRange('mes');
-
     const todaySalesOrders = orders.filter(
       (o) =>
         o.status !== 'cancelado' &&
@@ -188,53 +196,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       0
     );
 
-    const monthPaidDeliveredOrders = orders.filter((o) => {
-      if (o.status !== 'entregue') return false;
-      if (o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado') return false;
-      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
-      return d >= monthRange.start && d <= monthRange.end;
-    });
-
-    const monthOrdersTotal = monthPaidDeliveredOrders.reduce(
-      (sum, o) => sum + (Number(o.valor_total) || 0),
-      0
-    );
-
-    const monthEntries = movements
-      .filter((m) => {
-        if (m.tipo !== 'entrada') return false;
-        const d = (m.data_movimentacao || m.created_at || '').slice(0, 10);
-        return d >= monthRange.start && d <= monthRange.end;
-      })
-      .reduce((sum, m) => sum + (Number(m.valor) || 0), 0);
-
-    const faturamentoMes = monthOrdersTotal + monthEntries;
-
-    const despesasMes = movements
-      .filter((m) => {
-        if (m.tipo !== 'saida') return false;
-        const d = (m.data_movimentacao || m.created_at || '').slice(0, 10);
-        return d >= monthRange.start && d <= monthRange.end;
-      })
-      .reduce((sum, m) => sum + (Number(m.valor) || 0), 0);
-
-    const totalReceberFiado = resellers.reduce(
-      (sum, c) => sum + (Number(c.saldo_devedor) || 0),
-      0
-    );
-    const resellersWithDebt = resellers.filter(
-      (c) => (Number(c.saldo_devedor) || 0) > 0
+    const resellersWithDebt = saldosFiado.filter(
+      (c) => (Number(c.saldo_restante) || 0) > 0
     ).length;
 
     return {
       totalVendasHoje,
       todayOrdersCount: todaySalesOrders.length,
-      faturamentoMes,
-      despesasMes,
-      totalReceberFiado,
       resellersWithDebt,
     };
-  }, [orders, movements, resellers]);
+  }, [orders, saldosFiado]);
+
+  const entregasDeficit = saldos.saldo_entregas < 0;
 
   return (
     <div className="space-y-6">
@@ -245,7 +218,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </h1>
           <p className="text-sm text-muted mt-0.5">
             {isAdmin
-              ? `Olá, ${currentUser?.nome || 'Admin'} · Indicadores gerenciais de vendas, caixa e recebíveis.`
+              ? `Olá, ${currentUser?.nome || 'Admin'} · Saldos oficiais separados por conta e recebíveis.`
               : `Olá, ${currentUser?.nome || 'Vendedor'} · Acompanhamento exclusivo das suas vendas e pedidos.`}
           </p>
         </div>
@@ -280,78 +253,147 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       />
 
       {isAdmin ? (
-        /* Admin View: 4 Clean Managerial Cards */
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <button
-            type="button"
-            onClick={() => onOpenOrders?.()}
-            className="bg-white p-5 rounded-2xl border border-border text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted">Total em Vendas (Hoje)</span>
-              <ShoppingBag className="w-4 h-4 text-primary" />
-            </div>
-            <p className="font-mono-num text-2xl sm:text-3xl font-bold text-ink mt-2">
-              {loading ? '—' : formatBRL(adminMetrics.totalVendasHoje)}
-            </p>
-            <p className="text-xs text-muted mt-1.5 tabular-nums">
-              {adminMetrics.todayOrdersCount}{' '}
-              {adminMetrics.todayOrdersCount === 1
-                ? 'pedido ativo hoje'
-                : 'pedidos ativos hoje'}
-            </p>
-          </button>
-
-          <div className="bg-white p-5 rounded-2xl border border-border">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted">Faturamento do Mês</span>
-              <ArrowUpRight className="w-4 h-4 text-emerald-600" />
-            </div>
-            <p className="font-mono-num text-2xl sm:text-3xl font-bold text-primary mt-2">
-              {loading ? '—' : formatBRL(adminMetrics.faturamentoMes)}
-            </p>
-            <p className="text-xs text-muted mt-1.5">Entregas pagas e entradas no mês</p>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-border">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted">Despesas do Mês</span>
-              <ArrowDownRight className="w-4 h-4 text-red-600" />
-            </div>
-            <p className="font-mono-num text-2xl sm:text-3xl font-bold text-red-600 mt-2">
-              {loading ? '—' : formatBRL(adminMetrics.despesasMes)}
-            </p>
-            <p className="text-xs text-muted mt-1.5">Saídas operacionais registradas</p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (canOpenClientsOrFiado) onOpenResellers();
-            }}
-            className={`text-left bg-amber-50/85 border border-amber-200 rounded-2xl p-5 transition-colors ${
-              canOpenClientsOrFiado ? 'hover:bg-amber-50 cursor-pointer' : 'cursor-default'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-amber-900">
-                Vendas a Receber (Fiado Revenda)
-              </span>
-              <Wallet className="w-4 h-4 text-amber-800 shrink-0" />
-            </div>
-            <p className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-950 mt-2">
-              {loading ? '—' : formatBRL(adminMetrics.totalReceberFiado)}
-            </p>
-            <p className="text-xs text-amber-800 mt-1.5 flex items-center justify-between gap-1 tabular-nums">
-              <span>
-                {adminMetrics.resellersWithDebt}{' '}
-                {adminMetrics.resellersWithDebt === 1 ? 'revendedor' : 'revendedores'}
-              </span>
-              {canOpenClientsOrFiado && (
-                <span className="font-semibold underline">Cobrar →</span>
+        <div className="space-y-4">
+          {canSeeFinance && saldos.qtd_pendente_classificacao > 0 && (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-bold text-amber-950">
+                    {saldos.qtd_pendente_classificacao}{' '}
+                    {saldos.qtd_pendente_classificacao === 1
+                      ? 'lançamento antigo aguarda classificação'
+                      : 'lançamentos antigos aguardam classificação'}
+                  </p>
+                  <p className="text-xs text-amber-800">
+                    Estes lançamentos permanecem separados até definição manual de conta
+                    (Mercadorias ou Entregas).
+                  </p>
+                </div>
+              </div>
+              {onOpenFinance && (
+                <button
+                  type="button"
+                  onClick={onOpenFinance}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-amber-900 text-white text-xs font-semibold hover:bg-amber-950 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                >
+                  Classificar Agora
+                </button>
               )}
-            </p>
-          </button>
+            </div>
+          )}
+
+          {/* Admin View: Official Separated Financial Balances + Today Sales + Fiado */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-2xl border border-border">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-muted">Saldo de Mercadorias</span>
+                <Package className="w-4 h-4 text-primary" />
+              </div>
+              <p
+                className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
+                  saldos.saldo_mercadorias >= 0 ? 'text-primary' : 'text-red-600'
+                }`}
+              >
+                {loading ? '—' : formatBRL(saldos.saldo_mercadorias)}
+              </p>
+              <p className="text-xs text-muted mt-1.5 tabular-nums">
+                +{formatBRL(saldos.receitas_mercadorias)} / -
+                {formatBRL(saldos.despesas_mercadorias)}
+              </p>
+            </div>
+
+            <div
+              className={`p-5 rounded-2xl border ${
+                entregasDeficit
+                  ? 'bg-red-50/60 border-red-200'
+                  : 'bg-white border-border'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted">Saldo de Entregas</span>
+                {entregasDeficit ? (
+                  <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-700 text-[10px] font-bold uppercase">
+                    Déficit
+                  </span>
+                ) : (
+                  <Truck className="w-4 h-4 text-emerald-600" />
+                )}
+              </div>
+              <p
+                className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
+                  entregasDeficit ? 'text-red-600' : 'text-ink'
+                }`}
+              >
+                {loading ? '—' : formatBRL(saldos.saldo_entregas)}
+              </p>
+              <p
+                className={`text-xs mt-1.5 tabular-nums ${
+                  entregasDeficit ? 'text-red-700 font-medium' : 'text-muted'
+                }`}
+              >
+                {entregasDeficit
+                  ? `Déficit de ${formatBRL(Math.abs(saldos.saldo_entregas))} (conta isolada)`
+                  : `+${formatBRL(saldos.receitas_entregas)} / -${formatBRL(saldos.despesas_entregas)}`}
+              </p>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-border">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-muted">
+                  Resultado Total (Caixa)
+                </span>
+                <ArrowUpRight className="w-4 h-4 text-ink" />
+              </div>
+              <p
+                className={`font-mono-num text-2xl sm:text-3xl font-bold mt-2 ${
+                  saldos.resultado_total >= 0 ? 'text-ink' : 'text-red-600'
+                }`}
+              >
+                {loading ? '—' : formatBRL(saldos.resultado_total)}
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenOrders?.()}
+                className="text-xs text-muted mt-1.5 hover:text-primary cursor-pointer text-left tabular-nums"
+              >
+                Hoje: {formatBRL(adminOperationalSummary.totalVendasHoje)} (
+                {adminOperationalSummary.todayOrdersCount}{' '}
+                {adminOperationalSummary.todayOrdersCount === 1 ? 'pedido' : 'pedidos'})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (canOpenClientsOrFiado) onOpenResellers();
+              }}
+              className={`text-left bg-amber-50/85 border border-amber-200 rounded-2xl p-5 transition-colors ${
+                canOpenClientsOrFiado ? 'hover:bg-amber-50 cursor-pointer' : 'cursor-default'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-amber-900">
+                  A Receber (Fiado Revenda)
+                </span>
+                <Wallet className="w-4 h-4 text-amber-800 shrink-0" />
+              </div>
+              <p className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-950 mt-2">
+                {loading ? '—' : formatBRL(saldos.total_a_receber)}
+              </p>
+              <p className="text-xs text-amber-800 mt-1.5 flex items-center justify-between gap-1 tabular-nums">
+                <span>
+                  {adminOperationalSummary.resellersWithDebt}{' '}
+                  {adminOperationalSummary.resellersWithDebt === 1
+                    ? 'revendedor'
+                    : 'revendedores'}
+                </span>
+                {canOpenClientsOrFiado && (
+                  <span className="font-semibold underline">Cobrar →</span>
+                )}
+              </p>
+            </button>
+          </div>
         </div>
       ) : (
         /* Seller View: Strictly own sales (Today & Month) + own order counts */

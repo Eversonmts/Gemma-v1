@@ -1,6 +1,11 @@
 import { supabase } from './supabase';
 import { resolveRootProductSpec, todayISO } from './format';
 import { formatStatusTransitionChange, recordAuditLog } from './auditLog';
+import {
+  estornarPedidoFinanceiroRPC,
+  fetchPedidoFinanceiroInfo,
+  registrarPedidoFinanceiroRPC,
+} from './financeApi';
 import { OrderStatus, Pedido, PedidoItem, Produto, UsuarioEquipe } from '../types/gema';
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 
@@ -37,8 +42,41 @@ export async function transitionOrderStatus(
     order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
   const wasCanceled = order.status === 'cancelado';
   const willCancel = nextStatus === 'cancelado';
+  const wasDelivered = order.status === 'entregue';
+  const willBeDelivered = nextStatus === 'entregue';
 
   try {
+    // 0. If leaving 'entregue' or canceling a reconciled/fiado order, run compensating reversal RPC FIRST
+    if ((wasDelivered && !willBeDelivered) || (willCancel && order.financeiro_conciliado)) {
+      const estornoRes = await estornarPedidoFinanceiroRPC(
+        order.id,
+        willCancel
+          ? 'Cancelamento de pedido'
+          : `Mudança de status (${order.status} -> ${nextStatus})`
+      );
+      if (!estornoRes.ok) {
+        return { ok: false, error: estornoRes.error };
+      }
+    } else if (willCancel && isFiado) {
+      // Also guard pending Fiado orders against partial payments before canceling
+      const { data: crRow, error: crErr } = await supabase
+        .from('financeiro_contas_receber')
+        .select('id, valor_total_pago')
+        .eq('pedido_id', order.id)
+        .maybeSingle();
+
+      if (!crErr && crRow && Number((crRow as any).valor_total_pago) > 0) {
+        return {
+          ok: false,
+          error: {
+            message: 'Este pedido fiado já possui pagamentos abatidos.',
+            details:
+              'Não é possível cancelar diretamente sem preservar/estornar os recebimentos vinculados.',
+          },
+        };
+      }
+    }
+
     // 1. Stock adjustment when canceling or reactivating a canceled order
     if (wasCanceled !== willCancel) {
       const [prodRes, itensRes] = await Promise.all([
@@ -58,7 +96,6 @@ export async function transitionOrderStatus(
       const unitsByRoot = aggregateRootUnits(orderItems, allProducts);
 
       if (!wasCanceled && willCancel) {
-        // Return units to Root Product stock
         for (const [rootId, units] of unitsByRoot.entries()) {
           const root = allProducts.find((p) => p.id === rootId);
           if (!root) continue;
@@ -73,7 +110,6 @@ export async function transitionOrderStatus(
           }
         }
       } else if (wasCanceled && !willCancel) {
-        // Verify stock before reactivating canceled order
         for (const [rootId, units] of unitsByRoot.entries()) {
           const root = allProducts.find((p) => p.id === rootId);
           if (!root) continue;
@@ -89,7 +125,6 @@ export async function transitionOrderStatus(
           }
         }
 
-        // Deduct units from Root Product stock
         for (const [rootId, units] of unitsByRoot.entries()) {
           const root = allProducts.find((p) => p.id === rootId);
           if (!root) continue;
@@ -111,7 +146,6 @@ export async function transitionOrderStatus(
       const orderTotal = Number(order.valor_total) || 0;
 
       if (!wasCanceled && willCancel) {
-        // Cancel active Fiado order -> remove charge and subtract from saldo_devedor
         const [cliRes, existingLedRes] = await Promise.all([
           supabase.from('clientes').select('*').eq('id', order.cliente_id).single(),
           supabase
@@ -157,7 +191,6 @@ export async function transitionOrderStatus(
           return { ok: false, error: extractSupabaseError(cliUpdateErr) };
         }
       } else if (!willCancel) {
-        // Reactivating canceled order OR moving active order (e.g. to Entregue)
         const [cliRes, existingLedRes] = await Promise.all([
           supabase.from('clientes').select('*').eq('id', order.cliente_id).single(),
           supabase
@@ -187,6 +220,8 @@ export async function transitionOrderStatus(
                 pedido_id: order.id,
                 tipo_lancamento: 'entrega_fiado',
                 valor: orderTotal,
+                valor_produtos: Number(order.valor_produtos) || 0,
+                taxa_entrega: Number(order.taxa_entrega) || 0,
               },
             ]);
 
@@ -223,6 +258,19 @@ export async function transitionOrderStatus(
       return { ok: false, error: extractSupabaseError(statusErr) };
     }
 
+    // 4. When transitioning to 'entregue', reconcile revenue/fiado via official RPC
+    if (willBeDelivered) {
+      const regRes = await registrarPedidoFinanceiroRPC(order.id);
+      if (!regRes.ok) {
+        // Revert order status to preserve consistency if financial RPC fails
+        await supabase
+          .from('pedidos')
+          .update({ status: order.status })
+          .eq('id', order.id);
+        return { ok: false, error: regRes.error };
+      }
+    }
+
     if (currentUser) {
       const auditRes = await recordAuditLog({
         currentUser,
@@ -253,6 +301,55 @@ export async function deleteOrderWithReversal(
   const wasActive = order.status !== 'cancelado';
 
   try {
+    // 0. Block physical deletion if order is reconciled or has linked financial movements
+    if (order.financeiro_conciliado) {
+      return {
+        ok: false,
+        error: {
+          message: 'Este pedido já foi conciliado no financeiro e não pode ser excluído.',
+          details:
+            'Para preservar o livro-razão e os saldos, altere o status para "Cancelado" para gerar um estorno compensatório.',
+        },
+      };
+    }
+
+    const finInfo = await fetchPedidoFinanceiroInfo(order.id);
+    if (finInfo.ok && finInfo.data && finInfo.data.lancamentos.length > 0) {
+      return {
+        ok: false,
+        error: {
+          message:
+            'Este pedido possui lançamentos financeiros vinculados e não pode ser excluído.',
+          details:
+            'Altere o status para "Cancelado" ou estorne os lançamentos vinculados antes de prosseguir.',
+        },
+      };
+    }
+
+    const { data: crRow, error: crErr } = await supabase
+      .from('financeiro_contas_receber')
+      .select('id, valor_total_pago')
+      .eq('pedido_id', order.id)
+      .maybeSingle();
+
+    if (!crErr && crRow) {
+      if (Number((crRow as any).valor_total_pago) > 0) {
+        return {
+          ok: false,
+          error: {
+            message: 'Este pedido fiado já possui pagamentos recebidos.',
+            details:
+              'Não é permitido excluir pedidos com recebimentos registrados na carteira.',
+          },
+        };
+      }
+      // Remove unallocated receivable row so FK ON DELETE RESTRICT does not block pending order deletion
+      await supabase
+        .from('financeiro_contas_receber')
+        .delete()
+        .eq('id', (crRow as any).id);
+    }
+
     // 1. If not canceled, return item units to Root Product estoque_atual
     if (wasActive) {
       const [prodRes, itensRes] = await Promise.all([

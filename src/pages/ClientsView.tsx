@@ -143,13 +143,50 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       }
 
       setSupabaseError(null);
-      setClients((data || []) as Cliente[]);
+      const rows = (data || []) as Cliente[];
+      const sellerIds = Array.from(
+        new Set(
+          rows
+            .map((c) => c.vendedor_id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+
+      const sellerNameMap = new Map<string, string>();
+      if (currentUser?.id && currentUser?.nome) {
+        sellerNameMap.set(currentUser.id, currentUser.nome);
+      }
+
+      if (sellerIds.length > 0) {
+        const { data: sellersData, error: sellersErr } = await supabase
+          .from('usuarios_equipe')
+          .select('id, nome')
+          .in('id', sellerIds);
+
+        if (!sellersErr && sellersData) {
+          for (const seller of sellersData as Array<{ id: string; nome: string }>) {
+            if (seller.id && seller.nome) {
+              sellerNameMap.set(seller.id, seller.nome);
+            }
+          }
+        }
+      }
+
+      setClients(
+        rows.map((c) => ({
+          ...c,
+          vendedor:
+            c.vendedor_id && sellerNameMap.has(c.vendedor_id)
+              ? { id: c.vendedor_id, nome: sellerNameMap.get(c.vendedor_id)! }
+              : null,
+        }))
+      );
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar clientes'));
     } finally {
       setLoading(false);
     }
-  }, [restrictBySeller, currentUser?.id]);
+  }, [restrictBySeller, currentUser?.id, currentUser?.nome]);
 
   useEffect(() => {
     loadClients();
@@ -320,7 +357,6 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           : {
               saldo_devedor: 0,
               vendedor_id: currentUser?.id || null,
-              vendedor_nome: currentUser?.nome || null,
             }),
       };
 
@@ -718,6 +754,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     {c.bairro && (
                       <span className="hidden sm:inline text-xs text-muted truncate">
                         · {c.bairro}
+                      </span>
+                    )}
+                    {c.vendedor?.nome && (
+                      <span className="hidden md:inline text-xs text-muted truncate">
+                        · Vend.: {c.vendedor.nome}
                       </span>
                     )}
                   </div>

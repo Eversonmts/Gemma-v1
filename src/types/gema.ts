@@ -5,6 +5,19 @@ export type ClientType = 'final' | 'revenda';
 export type ProductType = 'raiz' | 'kit';
 export type ResellerLedgerType = 'entrega_fiado' | 'pagamento';
 export type MovementType = 'entrada' | 'saida';
+export type FinancialAccount = 'mercadorias' | 'entregas';
+export type FinancialOrigin =
+  | 'manual'
+  | 'pedido_mercadoria'
+  | 'pedido_taxa_entrega'
+  | 'pedido_custo_entrega'
+  | 'fiado_mercadoria'
+  | 'fiado_taxa_entrega'
+  | 'estorno_receita_mercadoria'
+  | 'estorno_receita_entrega'
+  | 'estorno_custo_entrega'
+  | 'estorno_manual';
+export type ReceivableStatus = 'aberto' | 'parcial' | 'quitado' | 'cancelado';
 export type PeriodFilter = 'hoje' | 'semana' | 'mes';
 export type HistoryPeriodFilter = 'hoje' | 'semana' | 'mes' | 'personalizado';
 export type HistoryStatusFilter = 'todos' | 'entregue' | 'cancelado' | 'fiado';
@@ -70,7 +83,10 @@ export interface Cliente {
   saldo_devedor?: number | null;
   data_ultima_entrega?: string | null;
   vendedor_id?: string | null;
-  vendedor_nome?: string | null;
+  vendedor?: {
+    id: string;
+    nome: string;
+  } | null;
 }
 
 export interface Produto {
@@ -113,6 +129,8 @@ export interface Pedido {
   observacoes: string | null;
   vendedor_id?: string | null;
   vendedor_nome?: string | null;
+  financeiro_conciliado?: boolean;
+  financeiro_ciclo?: number;
   pedido_itens?: PedidoItem[];
   clientes?: Pick<
     Cliente,
@@ -124,10 +142,109 @@ export interface MovimentacaoFinanceira {
   id: string;
   created_at: string;
   tipo: MovementType;
+  conta_financeira?: FinancialAccount | null;
   categoria: string | null;
   descricao: string;
+  observacao?: string | null;
   valor: number;
   data_movimentacao: string;
+  origem_lancamento?: FinancialOrigin | null;
+  pedido_id?: string | null;
+  recebimento_id?: string | null;
+  revenda_pagamento_id?: string | null;
+  estornado_de_id?: string | null;
+  idempotency_key?: string | null;
+  usuario_id?: string | null;
+}
+
+export interface FinanceiroExtratoItem extends MovimentacaoFinanceira {
+  usuario_nome?: string | null;
+  pedido_cliente_nome?: string | null;
+  pedido_data_entrega?: string | null;
+  eh_estorno: boolean;
+  ja_estornado: boolean;
+}
+
+export interface FinanceiroSaldos {
+  receitas_mercadorias: number;
+  despesas_mercadorias: number;
+  saldo_mercadorias: number;
+  receitas_entregas: number;
+  despesas_entregas: number;
+  saldo_entregas: number;
+  resultado_total: number;
+  total_a_receber: number;
+  total_pendente_classificacao: number;
+  qtd_pendente_classificacao: number;
+}
+
+export interface FinanceiroSaldoFiado {
+  cliente_id: string;
+  cliente_nome: string;
+  telefone: string | null;
+  data_ultima_entrega: string | null;
+  qtd_pedidos_abertos: number;
+  valor_original: number;
+  valor_recebido: number;
+  saldo_restante: number;
+  mercadorias_restante: number;
+  entregas_restante: number;
+  data_pedido_mais_antigo: string | null;
+}
+
+export interface FinanceiroContaReceber {
+  id: string;
+  created_at: string;
+  pedido_id: string;
+  cliente_id: string;
+  data_referencia: string;
+  valor_mercadorias_original: number;
+  valor_entrega_original: number;
+  valor_total_original: number;
+  valor_mercadorias_pago: number;
+  valor_entrega_pago: number;
+  valor_total_pago: number;
+  saldo_restante: number;
+  status: ReceivableStatus;
+}
+
+export interface FinanceiroRecebimentoAlocacao {
+  pedido_id: string;
+  valor_mercadorias: number;
+  valor_entrega: number;
+  valor_total: number;
+}
+
+export interface FinanceiroRecebimento {
+  id: string;
+  created_at: string;
+  cliente_id: string;
+  revenda_pagamento_id?: string | null;
+  valor: number;
+  valor_mercadorias: number;
+  valor_entrega: number;
+  data_recebimento: string;
+  observacao?: string | null;
+  alocacoes?: FinanceiroRecebimentoAlocacao[];
+  usuario_id?: string | null;
+}
+
+export interface FinanceiroResultadoEntrega {
+  pedido_id: string;
+  created_at: string;
+  data_entrega: string;
+  cliente_id: string | null;
+  cliente_nome: string;
+  status: OrderStatus;
+  forma_pagamento: PaymentMethod;
+  status_pagamento?: PaymentStatus | null;
+  vendedor_id?: string | null;
+  financeiro_conciliado?: boolean;
+  valor_produtos: number;
+  taxa_entrega_cobrada: number;
+  valor_total_pago: number;
+  custo_real_entrega: number;
+  resultado_entrega: number;
 }
 
 export interface RevendaPagamento {
@@ -137,9 +254,14 @@ export interface RevendaPagamento {
   pedido_id?: string | null;
   tipo_lancamento: ResellerLedgerType;
   valor: number;
+  valor_produtos?: number | null;
+  taxa_entrega?: number | null;
+  valor_mercadoria_quitado?: number | null;
+  valor_entrega_quitado?: number | null;
   descricao?: string | null;
   observacoes?: string | null;
   data_pagamento?: string | null;
+  usuario_id?: string | null;
 }
 
 export interface CreatedOrderSummary {

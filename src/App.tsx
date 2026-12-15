@@ -143,7 +143,13 @@ function clearAuthParamsFromAddressBar() {
 function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   const tabs: AppTab[] = [];
   if (user.ver_dashboard) tabs.push('painel');
-  if (user.perfil === 'admin' && user.ver_financeiro) tabs.push('financeiro');
+  if (
+    user.ver_financeiro &&
+    user.perfil !== 'vendedor' &&
+    user.perfil !== 'entregador'
+  ) {
+    tabs.push('financeiro');
+  }
   if (
     user.criar_pedidos ||
     user.editar_pedidos ||
@@ -556,7 +562,7 @@ export default function App() {
   const isAdmin = currentUser.perfil === 'admin';
   const canCreateOrders = Boolean(currentUser.criar_pedidos);
   const canSeeDashboard = allowedTabs.includes('painel');
-  const canSeeFinance = isAdmin && allowedTabs.includes('financeiro');
+  const canSeeFinance = allowedTabs.includes('financeiro');
   const canSeeOrders = allowedTabs.includes('pedidos');
   const canSeeHistory = allowedTabs.includes('historico');
   const canSeeProducts = allowedTabs.includes('produtos');

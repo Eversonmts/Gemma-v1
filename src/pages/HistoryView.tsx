@@ -20,7 +20,9 @@ import {
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
+import { fetchFinanceiroResultadoEntregas } from '../lib/financeApi';
 import {
+  FinanceiroResultadoEntrega,
   HistoryPeriodFilter,
   HistoryStatusFilter,
   OrderStatus,
@@ -72,6 +74,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onBackToOrders,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [deliveryResultsMap, setDeliveryResultsMap] = useState<
+    Record<string, FinanceiroResultadoEntrega>
+  >({});
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState<HistoryPeriodFilter>('mes');
   const [customStart, setCustomStart] = useState(todayISO());
@@ -85,6 +90,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
 
   const isAdmin = currentUser?.perfil === 'admin';
+  const canSeeFinance = isAdmin;
   const isSeller = currentUser?.perfil === 'vendedor';
   const restrictBySeller =
     isSeller ||
@@ -112,21 +118,35 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         query = query.eq('vendedor_id', currentUser.id);
       }
 
-      const { data, error } = await query;
+      const [ordersRes, deliveryRes] = await Promise.all([
+        query,
+        canSeeFinance
+          ? fetchFinanceiroResultadoEntregas()
+          : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
+      ]);
 
-      if (error) {
-        setSupabaseError(extractSupabaseError(error));
+      if (ordersRes.error) {
+        setSupabaseError(extractSupabaseError(ordersRes.error));
         return;
       }
 
       setSupabaseError(null);
-      setOrders((data || []) as unknown as Pedido[]);
+      setOrders((ordersRes.data || []) as unknown as Pedido[]);
+      if (deliveryRes.ok && deliveryRes.data) {
+        const nextMap: Record<string, FinanceiroResultadoEntrega> = {};
+        for (const item of deliveryRes.data) {
+          nextMap[item.pedido_id] = item;
+        }
+        setDeliveryResultsMap(nextMap);
+      } else {
+        setDeliveryResultsMap({});
+      }
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar histórico de pedidos'));
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, restrictBySeller, currentUser?.id]);
+  }, [isAdmin, canSeeFinance, restrictBySeller, currentUser?.id]);
 
   useEffect(() => {
     loadOrders();
@@ -525,6 +545,55 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     </p>
                   )}
                 </div>
+
+                {canSeeFinance && (
+                  (() => {
+                    const finRes = deliveryResultsMap[order.id];
+                    const valorProdutos = finRes
+                      ? finRes.valor_produtos
+                      : Number(order.valor_produtos) || 0;
+                    const taxaCobrada = finRes
+                      ? finRes.taxa_entrega_cobrada
+                      : Number(order.taxa_entrega) || 0;
+                    const custoEntrega = finRes ? finRes.custo_real_entrega : 0;
+                    const resultadoEntrega = finRes
+                      ? finRes.resultado_entrega
+                      : taxaCobrada - custoEntrega;
+
+                    return (
+                      <div className="pt-2.5 border-t border-border grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-50/70 rounded-xl p-2.5">
+                        <div>
+                          <span className="text-[11px] text-muted block">Mercadorias</span>
+                          <strong className="font-mono-num text-ink">
+                            {formatBRL(valorProdutos)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-muted block">Taxa cobrada</span>
+                          <strong className="font-mono-num text-ink">
+                            {formatBRL(taxaCobrada)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-muted block">Custo entrega</span>
+                          <strong className="font-mono-num text-red-600">
+                            {formatBRL(custoEntrega)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-muted block">Resultado entrega</span>
+                          <strong
+                            className={`font-mono-num ${
+                              resultadoEntrega >= 0 ? 'text-emerald-700' : 'text-red-600'
+                            }`}
+                          >
+                            {formatBRL(resultadoEntrega)}
+                          </strong>
+                        </div>
+                      </div>
+                    );
+                  })()
+                )}
 
                 {(canEditOrders || canDeleteOrders || canChangeStatus) && (
                   <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-border">

@@ -1,13 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Minus, Plus, RotateCcw, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, resolveRootProductSpec, todayISO } from '../lib/format';
 import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
+import {
+  estornarLancamentoRPC,
+  estornarPedidoFinanceiroRPC,
+  fetchPedidoFinanceiroInfo,
+  generateIdempotencyKey,
+  lancarDespesaRPC,
+  registrarPedidoFinanceiroRPC,
+} from '../lib/financeApi';
 import { diffOrderChanges, recordAuditLog } from '../lib/auditLog';
 import {
   Cliente,
   CreatedOrderSummary,
+  FinanceiroExtratoItem,
+  FinanceiroResultadoEntrega,
   PaymentMethod,
   PaymentStatus,
   Pedido,
@@ -57,6 +67,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [selectedClientId, setSelectedClientId] = useState('');
   const [avulsoNome, setAvulsoNome] = useState('');
   const [taxaEntrega, setTaxaEntrega] = useState('0');
+  const [custoEntregaReal, setCustoEntregaReal] = useState('0');
+  const [custoEntregaCategoria, setCustoEntregaCategoria] = useState('Uber / Frete');
+  const [existingDeliveryResult, setExistingDeliveryResult] =
+    useState<FinanceiroResultadoEntrega | null>(null);
+  const [orderCostMovements, setOrderCostMovements] = useState<FinanceiroExtratoItem[]>([]);
+  const [reversingCostId, setReversingCostId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reversingCost, setReversingCost] = useState(false);
+
   const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('pix');
   const [statusPagamento, setStatusPagamento] = useState<PaymentStatus>('pago');
   const [dataEntrega, setDataEntrega] = useState(todayISO());
@@ -66,8 +85,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
 
+  const costIdempotencyRef = useRef<string>(generateIdempotencyKey('pedido_custo'));
+
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
+  const canManageOrderFinance =
+    isAdmin ||
+    (Boolean(currentUser?.lancar_despesas) &&
+      currentUser?.perfil !== 'vendedor' &&
+      currentUser?.perfil !== 'entregador');
   const restrictBySeller =
     isSeller || (Boolean(currentUser) && !currentUser?.ver_todos_clientes);
   const isEditing = Boolean(editingOrder);
@@ -93,12 +119,15 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           ? '*'
           : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
 
-        const [cRes, pRes, iRes] = await Promise.all([
+        const [cRes, pRes, iRes, finInfoRes] = await Promise.all([
           clientQuery,
           supabase.from('produtos').select(productCols).order('nome', { ascending: true }),
           editingOrder
             ? supabase.from('pedido_itens').select('*').eq('pedido_id', editingOrder.id)
             : Promise.resolve({ data: null, error: null }),
+          editingOrder && canManageOrderFinance
+            ? fetchPedidoFinanceiroInfo(editingOrder.id)
+            : Promise.resolve(null),
         ]);
 
         if (cRes.error) {
@@ -140,6 +169,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           }
 
           setTaxaEntrega(String(editingOrder.taxa_entrega ?? 0));
+          setCustoEntregaReal('0');
+          setCustoEntregaCategoria('Uber / Frete');
+          if (finInfoRes?.ok && finInfoRes.data) {
+            setExistingDeliveryResult(finInfoRes.data.resultado);
+            setOrderCostMovements(
+              finInfoRes.data.lancamentos.filter(
+                (m) =>
+                  m.origem_lancamento === 'pedido_custo_entrega' ||
+                  (m.conta_financeira === 'entregas' && m.tipo === 'saida')
+              )
+            );
+          } else {
+            setExistingDeliveryResult(null);
+            setOrderCostMovements([]);
+          }
+
           setFormaPagamento(editingOrder.forma_pagamento || 'pix');
           const resolvedPayStatus: PaymentStatus =
             editingOrder.status_pagamento === 'fiado' ||
@@ -166,6 +211,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           setCart(mappedLines);
         } else {
           setOriginalItems([]);
+          setExistingDeliveryResult(null);
+          setOrderCostMovements([]);
+          setCustoEntregaReal('0');
+          setCustoEntregaCategoria('Uber / Frete');
           if (preselectedClient) {
             const isRev = preselectedClient.tipo_cliente === 'revenda';
             setClientMode('cadastrado');
@@ -194,8 +243,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
     setModalError(null);
     setProductSearch('');
+    setReversingCostId(null);
+    setReverseReason('');
+    costIdempotencyRef.current = generateIdempotencyKey('pedido_custo');
     load();
-  }, [isOpen, preselectedClient, editingOrder]);
+  }, [isOpen, preselectedClient, editingOrder, canManageOrderFinance]);
 
   const selectedClient = useMemo(() => {
     if (clientMode !== 'cadastrado') return null;
@@ -412,11 +464,57 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       const price = Number(String(line.precoUnitario).replace(',', '.')) || 0;
       return sum + (price - line.precoCusto) * line.quantidade;
     }, 0);
-    const delivery = Number(String(taxaEntrega).replace(',', '.')) || 0;
+    const delivery = Math.max(0, Number(String(taxaEntrega).replace(',', '.')) || 0);
     const valorTotal = valorProdutos + delivery;
+    const novoCustoEntrega = Math.max(
+      0,
+      Number(String(custoEntregaReal).replace(',', '.')) || 0
+    );
+    const custoRegistrado = Number(existingDeliveryResult?.custo_real_entrega) || 0;
+    const custoTotalPreview = custoRegistrado + novoCustoEntrega;
+    const resultadoEntregaPreview = delivery - custoTotalPreview;
 
-    return { valorProdutos, delivery, valorTotal, lucroEstimado };
-  }, [cart, taxaEntrega]);
+    return {
+      valorProdutos,
+      delivery,
+      valorTotal,
+      lucroEstimado,
+      novoCustoEntrega,
+      custoRegistrado,
+      custoTotalPreview,
+      resultadoEntregaPreview,
+    };
+  }, [cart, taxaEntrega, custoEntregaReal, existingDeliveryResult]);
+
+  const handleReverseOrderCost = async (lancamentoId: string) => {
+    if (!editingOrder) return;
+    if (!reverseReason.trim()) {
+      toast.error('Informe o motivo do estorno do custo de entrega');
+      return;
+    }
+    setReversingCost(true);
+    setModalError(null);
+    const res = await estornarLancamentoRPC(lancamentoId, reverseReason.trim());
+    setReversingCost(false);
+    if (!res.ok) {
+      if (res.error) setModalError(res.error);
+      return;
+    }
+    toast.success('Custo de entrega estornado no livro-razão');
+    setReversingCostId(null);
+    setReverseReason('');
+    const refreshed = await fetchPedidoFinanceiroInfo(editingOrder.id);
+    if (refreshed.ok && refreshed.data) {
+      setExistingDeliveryResult(refreshed.data.resultado);
+      setOrderCostMovements(
+        refreshed.data.lancamentos.filter(
+          (m) =>
+            m.origem_lancamento === 'pedido_custo_entrega' ||
+            (m.conta_financeira === 'entregas' && m.tipo === 'saida')
+        )
+      );
+    }
+  };
 
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
@@ -538,8 +636,43 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
       if (editingOrder) {
         // ------------------------------------------------------------------
-        // EDIT ORDER WITH FULL 6-STEP SYNCHRONIZATION
+        // EDIT ORDER WITH SAFE FINANCIAL RECONCILIATION (COMPENSATING ESTORNO)
         // ------------------------------------------------------------------
+        const oldIsFiado =
+          editingOrder.status_pagamento === 'fiado' ||
+          editingOrder.forma_pagamento === 'fiado';
+
+        // 0. If fiado has partial/full payments in financeiro_contas_receber, block structural edit
+        if (oldIsFiado) {
+          const { data: crRow, error: crErr } = await supabase
+            .from('financeiro_contas_receber')
+            .select('id, valor_total_pago')
+            .eq('pedido_id', editingOrder.id)
+            .maybeSingle();
+
+          if (!crErr && crRow && Number((crRow as any).valor_total_pago) > 0) {
+            setModalError({
+              message:
+                'Este pedido fiado já possui pagamentos abatidos na carteira.',
+              details:
+                'Não é permitido alterar itens ou valores após o recebimento parcial/total sem estorno financeiro prévio.',
+            });
+            return;
+          }
+        }
+
+        // 0.1 If already reconciled in ledger, generate compensating estorno BEFORE changing totals
+        if (editingOrder.financeiro_conciliado || editingOrder.status === 'entregue') {
+          const estornoEditRes = await estornarPedidoFinanceiroRPC(
+            editingOrder.id,
+            'Reconciliação automática após edição do pedido'
+          );
+          if (!estornoEditRes.ok) {
+            if (estornoEditRes.error) setModalError(estornoEditRes.error);
+            return;
+          }
+        }
+
         const stockMap = new Map<string, number>();
         for (const p of latestProducts) {
           stockMap.set(p.id, Math.max(0, Number(p.estoque_atual) || 0));
@@ -562,10 +695,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         }
 
         // Step 2: If previous order was fiado, subtract old valor_total from old client's saldo_devedor and clean revenda_pagamentos
-        const oldIsFiado =
-          editingOrder.status_pagamento === 'fiado' ||
-          editingOrder.forma_pagamento === 'fiado';
-
         if (oldIsFiado && editingOrder.cliente_id) {
           const [oldCliRes, oldLedRes] = await Promise.all([
             supabase
@@ -745,6 +874,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 pedido_id: editingOrder.id,
                 tipo_lancamento: 'entrega_fiado',
                 valor: totals.valorTotal,
+                valor_produtos: totals.valorProdutos,
+                taxa_entrega: totals.delivery,
               },
             ]);
 
@@ -767,6 +898,36 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
           if (addDebtErr) {
             setModalError(extractSupabaseError(addDebtErr));
+            return;
+          }
+        }
+
+        // Step 7: Re-reconcile in Supabase if order is currently 'entregue'
+        if (editingOrder.status === 'entregue') {
+          const regRes = await registrarPedidoFinanceiroRPC(editingOrder.id);
+          if (!regRes.ok) {
+            if (regRes.error) setModalError(regRes.error);
+            return;
+          }
+        }
+
+        // Step 8: If Admin entered a NEW delivery cost (> 0) during edit, record via RPC with unique idempotency_key
+        if (
+          canManageOrderFinance &&
+          totals.novoCustoEntrega > 0 &&
+          editingOrder.status !== 'cancelado'
+        ) {
+          const costRes = await lancarDespesaRPC({
+            conta: 'entregas',
+            categoria: custoEntregaCategoria || 'Uber / Frete',
+            descricao: `Custo entrega Pedido #${editingOrder.id.slice(0, 8)} - ${clienteNome}`,
+            valor: Number(totals.novoCustoEntrega.toFixed(2)),
+            data: dataEntrega || todayISO(),
+            pedidoId: editingOrder.id,
+            idempotencyKey: costIdempotencyRef.current,
+          });
+          if (!costRes.ok) {
+            if (costRes.error) setModalError(costRes.error);
             return;
           }
         }
@@ -800,7 +961,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           }
         }
 
-        toast.success('Pedido atualizado com estorno e recálculo');
+        toast.success('Pedido atualizado com reconciliação financeira');
         onOrderCreated();
         onClose();
         return;
@@ -820,6 +981,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           precoCusto: line.precoCusto,
         })),
         taxaEntrega: totals.delivery,
+        custoEntregaReal: canManageOrderFinance ? totals.novoCustoEntrega : 0,
+        custoEntregaCategoria,
+        custoIdempotencyKey: costIdempotencyRef.current,
         formaPagamento,
         statusPagamento: effectivePayStatus,
         dataEntrega: dataEntrega || todayISO(),
@@ -832,7 +996,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         return;
       }
 
-      toast.success('Pedido criado e estoque raiz atualizado');
+      if (createRes.financeWarning) {
+        toast.error(createRes.financeWarning);
+      } else {
+        toast.success('Pedido criado e estoque raiz atualizado');
+      }
       onOrderCreated(createRes.summary);
       onClose();
     } catch (err: any) {
@@ -1110,6 +1278,144 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             </div>
           </div>
 
+          {/* Custo real da entrega — EXCLUSIVO para Administrador / Financeiro autorizado */}
+          {canManageOrderFinance && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-border space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-ink">
+                    Custo Real da Entrega (Conta Entregas)
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    Visível apenas para gestão financeira. Nunca exposto ao vendedor ou entregador.
+                  </p>
+                </div>
+                <span
+                  className={`font-mono-num text-xs font-bold px-2 py-1 rounded-lg border ${
+                    totals.resultadoEntregaPreview >= 0
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                >
+                  Resultado: {formatBRL(totals.resultadoEntregaPreview)}
+                </span>
+              </div>
+
+              {isEditing && totals.custoRegistrado > 0 && (
+                <div className="p-2.5 rounded-xl bg-white border border-border space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted">Custo já registrado neste pedido:</span>
+                    <strong className="font-mono-num text-red-600">
+                      {formatBRL(totals.custoRegistrado)}
+                    </strong>
+                  </div>
+
+                  {orderCostMovements.filter((m) => !m.eh_estorno).length > 0 && (
+                    <ul className="space-y-1.5 pt-1 border-t border-border">
+                      {orderCostMovements
+                        .filter((m) => !m.eh_estorno)
+                        .map((mov) => (
+                          <li key={mov.id} className="text-[11px] space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-ink">
+                                {mov.categoria || 'Entrega'} · {mov.descricao}
+                                {mov.ja_estornado && (
+                                  <span className="ml-1.5 text-[10px] font-bold text-amber-700">
+                                    [ESTORNADO]
+                                  </span>
+                                )}
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono-num font-semibold text-ink">
+                                  {formatBRL(mov.valor)}
+                                </span>
+                                {!mov.ja_estornado && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReversingCostId(mov.id);
+                                      setReverseReason('');
+                                    }}
+                                    className="px-2 py-1 rounded-lg border border-red-200 bg-red-50 text-red-700 font-semibold inline-flex items-center gap-1 hover:bg-red-100 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    Estornar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {reversingCostId === mov.id && (
+                              <div className="flex items-center gap-1.5 pt-1">
+                                <input
+                                  type="text"
+                                  placeholder="Motivo do estorno..."
+                                  value={reverseReason}
+                                  onChange={(e) => setReverseReason(e.target.value)}
+                                  className="flex-1 min-h-[34px] px-2.5 bg-slate-50 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={reversingCost}
+                                  onClick={() => handleReverseOrderCost(mov.id)}
+                                  className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {reversingCost ? '...' : 'Confirmar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReversingCostId(null)}
+                                  className="min-h-[34px] px-2 rounded-lg border border-border text-muted cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    {isEditing && totals.custoRegistrado > 0
+                      ? 'Adicionar custo extra (R$)'
+                      : 'Custo real da entrega (R$)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    value={custoEntregaReal}
+                    onChange={(e) => setCustoEntregaReal(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Categoria do custo
+                  </label>
+                  <select
+                    value={custoEntregaCategoria}
+                    onChange={(e) => setCustoEntregaCategoria(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-border rounded-xl text-xs font-medium text-ink outline-none focus:border-primary"
+                  >
+                    <option value="Uber / Frete">Uber / Frete</option>
+                    <option value="Motoboy">Motoboy</option>
+                    <option value="Combustível">Combustível</option>
+                    <option value="Manutenção">Manutenção</option>
+                    <option value="Outros">Outros</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Forma de Pagamento */}
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-muted">Forma de Pagamento</label>
@@ -1200,11 +1506,17 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         <div className="px-6 py-4 border-t border-border bg-slate-50 space-y-3 shrink-0">
           <div className="flex items-center justify-between text-xs text-muted">
             <span>
-              Produtos: <strong className="font-mono-num text-ink">{formatBRL(totals.valorProdutos)}</strong>
-              {isAdmin && (
+              Produtos:{' '}
+              <strong className="font-mono-num text-ink">
+                {formatBRL(totals.valorProdutos)}
+              </strong>
+              {canManageOrderFinance && (
                 <>
                   {' · '}
-                  Lucro est.: <strong className="font-mono-num text-primary">{formatBRL(totals.lucroEstimado)}</strong>
+                  Lucro est.:{' '}
+                  <strong className="font-mono-num text-primary">
+                    {formatBRL(totals.lucroEstimado)}
+                  </strong>
                 </>
               )}
             </span>

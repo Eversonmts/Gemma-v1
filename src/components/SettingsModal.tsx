@@ -1,21 +1,35 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
+  CheckCircle2,
   Clock,
   Edit2,
+  Eye,
+  EyeOff,
   History,
   Info,
+  KeyRound,
   LogOut,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { EQUIPE_PROFILE_COLUMNS } from '../lib/authProfile';
+import {
+  createSellerViaEdgeFunction,
+  setSellerActiveViaEdgeFunction,
+} from '../lib/sellerAdminApi';
+import {
+  ResetSellerPasswordErrorKind,
+  resetSellerPasswordViaEdgeFunction,
+} from '../lib/sellerPasswordResetApi';
 import {
   EquipePermission,
   HistoricoAuditoria,
@@ -94,6 +108,12 @@ const PERMISSION_GROUPS: Array<{
     ],
   },
 ];
+
+const SELLER_RESTRICTED_PERMISSIONS: ReadonlySet<PermissionKey> = new Set([
+  'ver_financeiro',
+  'lancar_despesas',
+  'ver_todos_clientes',
+]);
 
 function getDefaultPermissionsForRole(role: TeamRole): PermissionsMap {
   if (role === 'admin') {
@@ -202,6 +222,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     getDefaultPermissionsForRole('vendedor')
   );
 
+  // Simplified Add Seller flow (via protected Edge Function)
+  const [isAddingSeller, setIsAddingSeller] = useState(false);
+  const [sellerNome, setSellerNome] = useState('');
+  const [sellerEmail, setSellerEmail] = useState('');
+  const [sellerPassword, setSellerPassword] = useState('');
+  const [showSellerPassword, setShowSellerPassword] = useState(false);
+  const [sellerPerms, setSellerPerms] = useState<PermissionsMap>(() =>
+    getDefaultPermissionsForRole('vendedor')
+  );
+  const [savingSeller, setSavingSeller] = useState(false);
+  const [sellerFormError, setSellerFormError] = useState<string | null>(null);
+
+  // Admin Reset Seller Password flow (via protected Edge Function)
+  const [resetPasswordMember, setResetPasswordMember] =
+    useState<UsuarioEquipe | null>(null);
+  const [newSellerPassword, setNewSellerPassword] = useState('');
+  const [confirmSellerPassword, setConfirmSellerPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [resetPasswordError, setResetPasswordError] = useState<{
+    kind: ResetSellerPasswordErrorKind;
+    message: string;
+  } | null>(null);
+
+  // Quick seller activation/deactivation loading id
+  const [togglingAccessId, setTogglingAccessId] = useState<string | null>(null);
+
   const loadTeamUsers = useCallback(async () => {
     setLoadingTeam(true);
     setTeamError(null);
@@ -223,6 +270,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, []);
 
   const loadAuditForMember = useCallback(async (member: UsuarioEquipe) => {
+    setIsAddingSeller(false);
+    setResetPasswordMember(null);
     setAuditMember(member);
     setLoadingAudit(true);
     setAuditError(null);
@@ -250,6 +299,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAuditMember(null);
     setAuditLogs([]);
     setAuditError(null);
+    setIsAddingSeller(false);
+    setSellerPassword('');
+    setSellerFormError(null);
+    setResetPasswordMember(null);
+    setNewSellerPassword('');
+    setConfirmSellerPassword('');
+    setResetPasswordError(null);
     loadTeamUsers();
   }, [isOpen, isAdmin, loadTeamUsers]);
 
@@ -356,6 +412,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       };
 
       if (editingMemberId) {
+        const previousMember = teamUsers.find((m) => m.id === editingMemberId);
+        const isLinkedSeller =
+          memberPerfil === 'vendedor' && Boolean(previousMember?.auth_user_id);
+        const statusChanged =
+          previousMember && (previousMember.ativo !== false) !== memberAtivo;
+
         const { error } = await supabase
           .from('usuarios_equipe')
           .update(payload)
@@ -364,6 +426,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           setTeamError(extractSupabaseError(error));
           return;
         }
+
+        if (isLinkedSeller && statusChanged) {
+          const syncRes = await setSellerActiveViaEdgeFunction({
+            memberId: editingMemberId,
+            ativo: memberAtivo,
+          });
+          if (!syncRes.ok) {
+            setTeamError({
+              message:
+                syncRes.error ||
+                'Dados salvos, mas não foi possível sincronizar o bloqueio no Supabase Auth.',
+            });
+          }
+        }
+
         toast.success('Membro atualizado com sucesso');
       } else {
         const { error } = await supabase.from('usuarios_equipe').insert([payload]);
@@ -383,6 +460,196 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTeamError(extractSupabaseError(err, 'Erro ao salvar membro da equipe'));
     } finally {
       setSavingMember(false);
+    }
+  };
+
+  const openAddSellerForm = () => {
+    setAuditMember(null);
+    setResetPasswordMember(null);
+    setTeamError(null);
+    setSellerNome('');
+    setSellerEmail('');
+    setSellerPassword('');
+    setShowSellerPassword(false);
+    setSellerPerms(getDefaultPermissionsForRole('vendedor'));
+    setSellerFormError(null);
+    setIsAddingSeller(true);
+  };
+
+  const closeAddSellerForm = () => {
+    setIsAddingSeller(false);
+    setSellerPassword('');
+    setSellerFormError(null);
+  };
+
+  const toggleSellerPerm = (key: PermissionKey) => {
+    if (SELLER_RESTRICTED_PERMISSIONS.has(key)) return;
+    setSellerPerms((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleCreateSeller = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanNome = sellerNome.trim();
+    const cleanEmail = sellerEmail.trim().toLowerCase();
+
+    if (cleanNome.length < 2) {
+      setSellerFormError('Informe o nome completo do vendedor.');
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setSellerFormError('Informe um endereço de e-mail válido.');
+      return;
+    }
+    if (sellerPassword.length < 6) {
+      setSellerFormError('A senha inicial deve ter pelo menos 6 caracteres.');
+      return;
+    }
+
+    setSavingSeller(true);
+    setSellerFormError(null);
+    setTeamError(null);
+
+    try {
+      const result = await createSellerViaEdgeFunction({
+        nome: cleanNome,
+        email: cleanEmail,
+        password: sellerPassword,
+        permissions: {
+          ...sellerPerms,
+          ver_financeiro: false,
+          lancar_despesas: false,
+          ver_todos_clientes: false,
+        },
+      });
+
+      if (!result.ok) {
+        setSellerFormError(
+          result.error || 'Não foi possível cadastrar o vendedor.'
+        );
+        return;
+      }
+
+      setSellerPassword('');
+      setSellerNome('');
+      setSellerEmail('');
+      setIsAddingSeller(false);
+      toast.success(
+        result.message || 'Vendedor cadastrado e pronto para acessar com e-mail e senha!'
+      );
+      await loadTeamUsers();
+      onConfigChanged();
+    } catch (err: any) {
+      setSellerFormError(
+        err?.message || 'Erro inesperado ao cadastrar vendedor.'
+      );
+    } finally {
+      setSavingSeller(false);
+    }
+  };
+
+  const openResetPasswordModal = (member: UsuarioEquipe) => {
+    setAuditMember(null);
+    setIsAddingSeller(false);
+    setResetPasswordMember(member);
+    setNewSellerPassword('');
+    setConfirmSellerPassword('');
+    setShowResetPassword(false);
+    setResetPasswordError(null);
+  };
+
+  const handleResetSellerPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPasswordMember) return;
+
+    if (newSellerPassword.length < 6) {
+      setResetPasswordError({
+        kind: 'validation',
+        message: 'A nova senha deve ter pelo menos 6 caracteres.',
+      });
+      return;
+    }
+    if (newSellerPassword !== confirmSellerPassword) {
+      setResetPasswordError({
+        kind: 'validation',
+        message: 'As senhas digitadas não coincidem.',
+      });
+      return;
+    }
+
+    setResettingPassword(true);
+    setResetPasswordError(null);
+
+    try {
+      const result = await resetSellerPasswordViaEdgeFunction({
+        memberId: resetPasswordMember.id,
+        newPassword: newSellerPassword,
+      });
+
+      if (!result.ok) {
+        setResetPasswordError({
+          kind: result.errorKind || 'password_update',
+          message:
+            result.error || 'Não foi possível redefinir a senha do vendedor.',
+        });
+        return;
+      }
+
+      setNewSellerPassword('');
+      setConfirmSellerPassword('');
+      setResetPasswordMember(null);
+      toast.success(result.message || 'Senha do vendedor redefinida com sucesso.');
+    } catch (err: any) {
+      setResetPasswordError({
+        kind: 'communication',
+        message:
+          err?.message ||
+          'Erro inesperado de comunicação ao tentar redefinir a senha.',
+      });
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
+  const handleToggleSellerAccess = async (member: UsuarioEquipe) => {
+    if (currentUser && member.id === currentUser.id) {
+      toast.error('Você não pode desativar a própria conta em uso.');
+      return;
+    }
+
+    const currentAtivo = member.ativo !== false;
+    const nextAtivo = !currentAtivo;
+
+    setTogglingAccessId(member.id);
+    setTeamError(null);
+
+    try {
+      const result = await setSellerActiveViaEdgeFunction({
+        memberId: member.id,
+        ativo: nextAtivo,
+      });
+
+      if (!result.ok) {
+        setTeamError({
+          message:
+            result.error || 'Não foi possível atualizar o acesso do vendedor.',
+        });
+        return;
+      }
+
+      toast.success(
+        result.message ||
+          (nextAtivo
+            ? `Acesso de ${member.nome} reativado.`
+            : `Acesso de ${member.nome} desativado.`)
+      );
+      await loadTeamUsers();
+      onConfigChanged();
+    } catch (err: any) {
+      setTeamError(
+        extractSupabaseError(err, 'Erro ao alterar o acesso do vendedor')
+      );
+    } finally {
+      setTogglingAccessId(null);
     }
   };
 
@@ -554,6 +821,321 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
             </div>
+          ) : isAddingSeller ? (
+            /* Simplified Add Seller View (Admin Only -> Protected Edge Function) */
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={closeAddSellerForm}
+                    disabled={savingSeller}
+                    className="h-9 px-3 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Voltar
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-ink truncate flex items-center gap-1.5">
+                      <UserPlus className="w-4 h-4 text-primary shrink-0" />
+                      Adicionar vendedor
+                    </h3>
+                    <p className="text-[11px] text-muted truncate">
+                      Cria a conta no Supabase Auth e libera o acesso imediato com e-mail e senha.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {sellerFormError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700"
+                >
+                  {sellerFormError}
+                </div>
+              )}
+
+              <form onSubmit={handleCreateSeller} className="space-y-4">
+                <div className="p-4 rounded-2xl bg-slate-50 border border-border space-y-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-muted">
+                      Nome completo *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      placeholder="Ex: Maria Silva"
+                      value={sellerNome}
+                      onChange={(e) => {
+                        setSellerNome(e.target.value);
+                        if (sellerFormError) setSellerFormError(null);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-muted">
+                        E-mail *
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        autoComplete="off"
+                        placeholder="vendedor@empresa.com"
+                        value={sellerEmail}
+                        onChange={(e) => {
+                          setSellerEmail(e.target.value);
+                          if (sellerFormError) setSellerFormError(null);
+                        }}
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-muted">
+                        Senha inicial *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showSellerPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          placeholder="Mínimo 6 caracteres"
+                          value={sellerPassword}
+                          onChange={(e) => {
+                            setSellerPassword(e.target.value);
+                            if (sellerFormError) setSellerFormError(null);
+                          }}
+                          className="w-full min-h-[44px] pl-3.5 pr-11 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSellerPassword((v) => !v)}
+                          className="min-h-[38px] min-w-[38px] absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-muted hover:text-ink cursor-pointer"
+                          aria-label={
+                            showSellerPassword ? 'Ocultar senha' : 'Mostrar senha'
+                          }
+                        >
+                          {showSellerPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Seller Access Permissions */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-ink">
+                      Permissões de acesso do vendedor
+                    </p>
+                    <span className="text-[11px] text-muted">
+                      Perfil: Vendedor · Status: Ativo
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {PERMISSION_GROUPS.map((group) => {
+                      const sellerItems = group.items.filter(
+                        (item) => !SELLER_RESTRICTED_PERMISSIONS.has(item.key)
+                      );
+                      if (sellerItems.length === 0) return null;
+                      return (
+                        <div
+                          key={group.title}
+                          className="p-3 rounded-xl bg-white border border-border space-y-2"
+                        >
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-primary">
+                            {group.title}
+                          </p>
+                          <div className="space-y-1.5">
+                            {sellerItems.map((item) => (
+                              <label
+                                key={item.key}
+                                className="flex items-start gap-2 text-xs text-ink cursor-pointer leading-snug"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={sellerPerms[item.key]}
+                                  onChange={() => toggleSellerPerm(item.key)}
+                                  className="w-4 h-4 mt-0.5 accent-primary rounded shrink-0"
+                                />
+                                <span>{item.label}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={closeAddSellerForm}
+                    disabled={savingSeller}
+                    className="min-h-[44px] px-4 rounded-xl border border-border bg-white text-sm font-semibold text-ink hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSeller}
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    {savingSeller ? 'Criando vendedor...' : 'Criar Vendedor'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          ) : resetPasswordMember ? (
+            /* Admin Reset Seller Password View */
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetPasswordMember(null);
+                      setNewSellerPassword('');
+                      setConfirmSellerPassword('');
+                      setResetPasswordError(null);
+                    }}
+                    disabled={resettingPassword}
+                    className="h-9 px-3 rounded-xl border border-border bg-white text-xs font-semibold text-ink hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Voltar
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-ink truncate flex items-center gap-1.5">
+                      <KeyRound className="w-4 h-4 text-primary shrink-0" />
+                      Redefinir senha — {resetPasswordMember.nome}
+                    </h3>
+                    <p className="text-[11px] text-muted truncate">
+                      {resetPasswordMember.email}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {resetPasswordError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-1"
+                >
+                  <p className="font-bold text-red-900">
+                    {resetPasswordError.kind === 'communication'
+                      ? 'Falha de comunicação com o servidor'
+                      : resetPasswordError.kind === 'authorization'
+                      ? 'Erro de autorização'
+                      : resetPasswordError.kind === 'validation'
+                      ? 'Dados inválidos'
+                      : 'Falha ao atualizar a senha'}
+                  </p>
+                  <p className="font-medium leading-relaxed">
+                    {resetPasswordError.message}
+                  </p>
+                </div>
+              )}
+
+              <form
+                onSubmit={handleResetSellerPassword}
+                className="p-4 rounded-2xl bg-slate-50 border border-border space-y-4"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-muted">
+                      Nova senha *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showResetPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoFocus
+                        autoComplete="new-password"
+                        placeholder="Mínimo 6 caracteres"
+                        value={newSellerPassword}
+                        onChange={(e) => {
+                          setNewSellerPassword(e.target.value);
+                          if (resetPasswordError) setResetPasswordError(null);
+                        }}
+                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetPassword((v) => !v)}
+                        className="min-h-[38px] min-w-[38px] absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-muted hover:text-ink cursor-pointer"
+                        aria-label={
+                          showResetPassword ? 'Ocultar senha' : 'Mostrar senha'
+                        }
+                      >
+                        {showResetPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-muted">
+                      Confirmar nova senha *
+                    </label>
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      placeholder="Repita a nova senha"
+                      value={confirmSellerPassword}
+                      onChange={(e) => {
+                        setConfirmSellerPassword(e.target.value);
+                        if (resetPasswordError) setResetPasswordError(null);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetPasswordMember(null);
+                      setNewSellerPassword('');
+                      setConfirmSellerPassword('');
+                      setResetPasswordError(null);
+                    }}
+                    disabled={resettingPassword}
+                    className="min-h-[44px] px-4 rounded-xl border border-border bg-white text-sm font-semibold text-ink hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-primary text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {resettingPassword ? 'Redefinindo...' : 'Salvar Nova Senha'}
+                  </button>
+                </div>
+              </form>
+            </div>
           ) : (
             <div className="space-y-6">
               <TempRpcDiagnosticPanel currentUser={currentUser} />
@@ -564,10 +1146,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
 
               {/* Team Members List */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold text-muted uppercase tracking-wide">
-                  Membros Cadastrados ({teamUsers.length})
-                </h3>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-muted uppercase tracking-wide">
+                    Membros Cadastrados ({teamUsers.length})
+                  </h3>
+
+                  <button
+                    type="button"
+                    onClick={openAddSellerForm}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary-hover inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Adicionar vendedor
+                  </button>
+                </div>
 
                 {loadingTeam ? (
                   <div className="h-16 rounded-xl bg-slate-100 animate-pulse" />
@@ -580,6 +1173,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {teamUsers.map((u) => {
                       const isActiveAccount = u.ativo !== false;
                       const isAuthLinked = Boolean(u.auth_user_id);
+                      const isSeller = u.perfil === 'vendedor';
+                      const isToggling = togglingAccessId === u.id;
                       return (
                         <div
                           key={u.id}
@@ -624,6 +1219,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <History className="w-3.5 h-3.5" />
                               Auditoria / Edições
                             </button>
+
+                            {isSeller && isAuthLinked && (
+                              <button
+                                type="button"
+                                onClick={() => openResetPasswordModal(u)}
+                                title={`Redefinir senha de ${u.nome}`}
+                                aria-label={`Redefinir senha de ${u.nome}`}
+                                className="h-8 px-2.5 rounded-lg border border-border bg-white text-ink text-[11px] font-semibold hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 text-primary" />
+                                Redefinir senha
+                              </button>
+                            )}
+
+                            {isSeller && u.id !== currentUser?.id && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleSellerAccess(u)}
+                                disabled={isToggling}
+                                title={
+                                  isActiveAccount
+                                    ? `Desativar acesso de ${u.nome}`
+                                    : `Reativar acesso de ${u.nome}`
+                                }
+                                aria-label={
+                                  isActiveAccount
+                                    ? `Desativar acesso de ${u.nome}`
+                                    : `Reativar acesso de ${u.nome}`
+                                }
+                                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                  isActiveAccount
+                                    ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                }`}
+                              >
+                                {isActiveAccount ? (
+                                  <>
+                                    <Ban className="w-3.5 h-3.5" />
+                                    {isToggling ? 'Salvando...' : 'Desativar'}
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    {isToggling ? 'Salvando...' : 'Reativar'}
+                                  </>
+                                )}
+                              </button>
+                            )}
 
                             <button
                               type="button"

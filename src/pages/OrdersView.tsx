@@ -26,7 +26,13 @@ import {
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
-import { OrderStatus, Pedido, UsuarioEquipe } from '../types/gema';
+import { fetchFinanceiroResultadoEntregas } from '../lib/financeApi';
+import {
+  FinanceiroResultadoEntrega,
+  OrderStatus,
+  Pedido,
+  UsuarioEquipe,
+} from '../types/gema';
 import {
   extractSupabaseError,
   SupabaseErrorAlert,
@@ -68,6 +74,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onOpenHistory,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [deliveryResultsMap, setDeliveryResultsMap] = useState<
+    Record<string, FinanceiroResultadoEntrega>
+  >({});
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>(todayISO());
   const [statusTab, setStatusTab] = useState<OrderStatus>('pendente');
@@ -105,15 +114,29 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         query = query.eq('vendedor_id', currentUser.id);
       }
 
-      const { data, error } = await query;
+      const [ordersRes, deliveryRes] = await Promise.all([
+        query,
+        isAdmin
+          ? fetchFinanceiroResultadoEntregas()
+          : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
+      ]);
 
-      if (error) {
-        setSupabaseError(extractSupabaseError(error));
+      if (ordersRes.error) {
+        setSupabaseError(extractSupabaseError(ordersRes.error));
         return;
       }
 
       setSupabaseError(null);
-      setOrders((data || []) as unknown as Pedido[]);
+      setOrders((ordersRes.data || []) as unknown as Pedido[]);
+      if (deliveryRes.ok && deliveryRes.data) {
+        const nextMap: Record<string, FinanceiroResultadoEntrega> = {};
+        for (const item of deliveryRes.data) {
+          nextMap[item.pedido_id] = item;
+        }
+        setDeliveryResultsMap(nextMap);
+      } else {
+        setDeliveryResultsMap({});
+      }
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
@@ -468,6 +491,21 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       </p>
                       <p className="text-[11px] font-mono-num text-muted truncate">
                         {formatBRL(order.valor_total)}
+                        {isAdmin &&
+                          deliveryResultsMap[order.id] &&
+                          deliveryResultsMap[order.id].custo_real_entrega > 0 && (
+                            <span
+                              className={
+                                deliveryResultsMap[order.id].resultado_entrega >= 0
+                                  ? 'text-emerald-700'
+                                  : 'text-red-600'
+                              }
+                            >
+                              {' '}
+                              · Ent.:{' '}
+                              {formatBRL(deliveryResultsMap[order.id].resultado_entrega)}
+                            </span>
+                          )}
                       </p>
                     </div>
 
