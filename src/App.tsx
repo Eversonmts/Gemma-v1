@@ -1061,7 +1061,7 @@ export default function App() {
     .join('');
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-canvas text-ink flex">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink flex">
       <Toaster position="top-center" toastOptions={toasterOptions} />
       <OfflineIndicator />
 
