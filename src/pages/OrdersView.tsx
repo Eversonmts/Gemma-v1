@@ -5,6 +5,7 @@ import {
   ChevronRight,
   History,
   MessageCircle,
+  Package,
   Plus,
   Search,
   SlidersHorizontal,
@@ -49,6 +50,11 @@ import {
   OrderAdjustSheet,
 } from '../components/OrderAdjustSheet';
 import { OrderDetailModal } from '../components/OrderDetailModal';
+import {
+  matchesDispatchDate,
+  OrderDispatchModal,
+  ProductDispatchSpec,
+} from '../components/OrderDispatchModal';
 import { OrderQueueCard } from '../components/OrderQueueCard';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -161,12 +167,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     !isDriver && (!currentUser || isSeller || Boolean(currentUser.ver_historico_geral));
 
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [products, setProducts] = useState<ProductDispatchSpec[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [sellers, setSellers] = useState<SellerOption[]>([]);
   const [deliveryResultsMap, setDeliveryResultsMap] = useState<
     Record<string, FinanceiroResultadoEntrega>
   >({});
   const [loading, setLoading] = useState(true);
+  const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
 
   const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
   const [queueFilter, setQueueFilter] = useState<OrderStatus>('pendente');
@@ -266,8 +274,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         query = query.eq('vendedor_id', currentUser.id);
       }
 
-      const [ordersRes, deliveryRes, driversRes, sellersRes] = await Promise.all([
+      const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes] = await Promise.all([
         query,
+        supabase
+          .from('produtos')
+          .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit'),
         isAdmin
           ? fetchFinanceiroResultadoEntregas()
           : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
@@ -296,6 +307,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
       setSupabaseError(null);
       setOrders(sortOrdersByQueue((ordersRes.data || []) as unknown as Pedido[]));
+      if (!productsRes.error && productsRes.data) {
+        setProducts(productsRes.data as ProductDispatchSpec[]);
+      }
 
       if (deliveryRes.ok && deliveryRes.data) {
         const nextMap: Record<string, FinanceiroResultadoEntrega> = {};
@@ -386,6 +400,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   }, [roleScopedOrders]);
 
   const today = todayISO();
+
+  const todayActiveDispatchCount = useMemo(
+    () =>
+      roleScopedOrders.filter(
+        (o) =>
+          (o.status === 'pendente' || o.status === 'em_rota') &&
+          matchesDispatchDate(o, 'hoje', today, today)
+      ).length,
+    [roleScopedOrders, today]
+  );
 
   const matchesDateForOrder = useCallback(
     (order: Pedido): boolean => {
@@ -962,10 +986,26 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
           <button
             type="button"
+            onClick={() => {
+              setFiltersOpen(false);
+              setDispatchModalOpen(true);
+            }}
+            title="Ordem de Saída e Separação de Carga"
+            className="h-10 px-2 sm:px-2.5 rounded-xl border border-border bg-surface hover:border-primary/40 text-ink inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Package className="w-3.5 h-3.5 text-primary shrink-0" />
+            <span>Ordem de Saída</span>
+            <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-primary-soft text-primary shrink-0">
+              {todayActiveDispatchCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
             aria-label="Filtros avançados"
             aria-expanded={filtersOpen}
             onClick={() => setFiltersOpen((prev) => !prev)}
-            className={`relative h-10 min-w-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+            className={`relative h-10 min-w-[40px] px-2.5 sm:px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
               filtersOpen || activeAdvancedFilterCount > 0
                 ? 'bg-primary text-white border-primary'
                 : 'bg-surface text-ink border-border hover:border-primary/40'
@@ -1388,6 +1428,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           setCompletionError(null);
         }}
         onConfirm={handleConfirmCompletion}
+      />
+
+      <OrderDispatchModal
+        open={dispatchModalOpen}
+        onClose={() => setDispatchModalOpen(false)}
+        orders={roleScopedOrders}
+        products={products}
       />
     </div>
   );
