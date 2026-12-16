@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BadgeCheck,
   Bot,
   Check,
   Copy,
   ExternalLink,
   FlaskConical,
+  Globe,
   ImagePlus,
   Link2,
   MapPin,
@@ -33,7 +35,7 @@ import {
   SellerChatLinkItem,
   TaxaEntregaBairro,
 } from '../lib/publicChatApi';
-import { formatBRL } from '../lib/format';
+import { cleanPhoneDigits, formatBRL } from '../lib/format';
 import {
   SupabaseErrorAlert,
   SupabaseErrorState,
@@ -58,6 +60,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
   // Editable form state (configuracao_atendimento_ia where id = 1)
   const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
   const [fotoPerfilUrl, setFotoPerfilUrl] = useState('');
+  const [telefoneContato, setTelefoneContato] = useState('');
   const [previewAvatarError, setPreviewAvatarError] = useState(false);
   const [usarIaGoogle, setUsarIaGoogle] = useState(false);
   const [mensagemBoasVindas, setMensagemBoasVindas] = useState(
@@ -91,6 +94,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
   const applyConfigToForm = useCallback((cfg: ConfiguracaoAtendimentoIA) => {
     setNomeAtendente(cfg.nome_atendente);
     setFotoPerfilUrl(cfg.foto_perfil_url || '');
+    setTelefoneContato(cfg.telefone_contato || '');
     setPreviewAvatarError(false);
     setUsarIaGoogle(cfg.usar_ia_google);
     setMensagemBoasVindas(cfg.mensagem_boas_vindas);
@@ -149,6 +153,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
     const res = await saveAdminChatConfig({
       nome_atendente: nomeAtendente,
       foto_perfil_url: fotoPerfilUrl.trim() || null,
+      telefone_contato: telefoneContato.trim() || null,
       usar_ia_google: usarIaGoogle,
       mensagem_boas_vindas: mensagemBoasVindas,
       prompt_instrucoes_vendas: promptInstrucoes,
@@ -396,7 +401,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                 </Badge>
               </div>
 
-              {/* Nome do Atendente / Loja + Taxa Fallback */}
+              {/* Nome do Atendente / Loja + Telefone + Taxa Fallback */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
@@ -413,22 +418,39 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
-                    Taxa de Entrega Padrão (Fallback)
+                    Telefone / WhatsApp para Ligação no Chat
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    inputMode="decimal"
-                    value={taxaFallbackInput}
-                    onChange={(e) => setTaxaFallbackInput(e.target.value)}
-                    placeholder="Ex: 10,00"
-                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                    type="tel"
+                    inputMode="tel"
+                    value={telefoneContato}
+                    onChange={(e) => setTelefoneContato(e.target.value)}
+                    placeholder="Ex: (11) 99999-9999"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                   />
                   <p className="text-[11px] text-muted mt-1">
-                    Usada quando o bairro do cliente não estiver na tabela ao lado.
+                    Ativa o botão de ligação no cabeçalho do chat (deixe vazio para ocultar).
                   </p>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
+                  Taxa de Entrega Padrão (Fallback)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={taxaFallbackInput}
+                  onChange={(e) => setTaxaFallbackInput(e.target.value)}
+                  placeholder="Ex: 10,00"
+                  className="w-full sm:max-w-xs min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                />
+                <p className="text-[11px] text-muted mt-1">
+                  Usada quando o bairro do cliente não estiver na tabela ao lado.
+                </p>
               </div>
 
               {/* Foto de Perfil do Chat (URL da Logo) + Upload + Live WhatsApp Preview */}
@@ -507,16 +529,21 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                           </div>
                         )}
                         <div className="min-w-0">
-                          <p className="text-sm font-bold leading-tight truncate">
-                            {nomeAtendente.trim() || 'Atendimento Oficial'}
-                          </p>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <p className="text-sm font-bold leading-tight truncate">
+                              {nomeAtendente.trim() || 'Atendimento Oficial'}
+                            </p>
+                            <BadgeCheck className="w-4 h-4 text-white fill-[#1D9BF0] shrink-0" />
+                          </div>
                           <p className="text-[11px] text-emerald-200 leading-tight mt-0.5">
                             online
                           </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2 text-white/80 shrink-0">
-                        <Phone className="w-4 h-4" />
+                        {cleanPhoneDigits(telefoneContato).length >= 8 && (
+                          <Phone className="w-4 h-4" />
+                        )}
                         <MoreVertical className="w-4 h-4" />
                       </div>
                     </div>
@@ -900,6 +927,18 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                   })}
                 </div>
               )}
+
+              {/* Dica discreta sobre domínio curto */}
+              <div className="p-3 rounded-xl bg-surface-2/80 border border-border flex items-start gap-2 text-[11px] text-muted">
+                <Globe className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  <strong className="text-ink">Dica para anúncios:</strong> conectar um domínio
+                  personalizado curto (ex.:{' '}
+                  <span className="font-mono text-ink">pedido.sualoja.com.br</span>) no painel
+                  da Vercel/Netlify deixa o topo do link ainda mais limpo e profissional no
+                  Instagram e Facebook.
+                </p>
+              </div>
             </GemaCard>
           </div>
         </div>

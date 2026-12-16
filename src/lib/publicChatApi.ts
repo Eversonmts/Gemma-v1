@@ -6,6 +6,7 @@ export interface ConfiguracaoAtendimentoIA {
   id: number;
   nome_atendente: string;
   foto_perfil_url?: string | null;
+  telefone_contato?: string | null;
   usar_ia_google: boolean;
   mensagem_boas_vindas: string;
   prompt_instrucoes_vendas: string;
@@ -74,6 +75,7 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   id: 1,
   nome_atendente: 'Atendimento Oficial',
   foto_perfil_url: null,
+  telefone_contato: null,
   usar_ia_google: false,
   mensagem_boas_vindas:
     'Olá! Seja bem-vindo(a)! 😊 Estou aqui para te ajudar a fazer seu pedido rapidinho. Qual produto ou kit você gostaria de pedir hoje?',
@@ -94,12 +96,17 @@ export function slugifySellerName(value: string): string {
 
 function normalizeConfigRow(raw: Record<string, any> | null | undefined): ConfiguracaoAtendimentoIA {
   if (!raw) return { ...DEFAULT_CHAT_CONFIG };
+  const phone =
+    String(
+      raw.telefone_contato || raw.whatsapp_loja || raw.telefone_loja || raw.whatsapp || ''
+    ).trim() || null;
   return {
     id: Number(raw.id ?? 1) || 1,
     nome_atendente:
       String(raw.nome_atendente || '').trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
     foto_perfil_url:
       String(raw.foto_perfil_url || raw.avatar_url || raw.logo_url || '').trim() || null,
+    telefone_contato: phone,
     usar_ia_google: Boolean(raw.usar_ia_google),
     mensagem_boas_vindas:
       String(raw.mensagem_boas_vindas || '').trim() ||
@@ -111,8 +118,7 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
       0,
       Number(raw.taxa_entrega_padrao_fallback ?? DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback) || 0
     ),
-    whatsapp_loja:
-      raw.whatsapp_loja || raw.telefone_loja || raw.whatsapp || null,
+    whatsapp_loja: phone,
   };
 }
 
@@ -151,6 +157,7 @@ export async function saveAdminChatConfig(
       id: 1,
       nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
       foto_perfil_url: input.foto_perfil_url ? input.foto_perfil_url.trim() : null,
+      telefone_contato: input.telefone_contato ? input.telefone_contato.trim() : null,
       usar_ia_google: Boolean(input.usar_ia_google),
       mensagem_boas_vindas:
         input.mensagem_boas_vindas.trim() || DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
@@ -357,18 +364,25 @@ export async function fetchPublicChatContext(): Promise<
       } else if (configRes.error) {
         return { ok: false, error: extractSupabaseError(configRes.error) };
       }
-    } else if (configRow.foto_perfil_url === undefined) {
-      // View configuracao_chat_publico may not yet expose foto_perfil_url; enrich quietly if readable
-      const photoRes = await supabase
+    } else if (
+      configRow.foto_perfil_url === undefined ||
+      configRow.telefone_contato === undefined
+    ) {
+      // View configuracao_chat_publico may not yet expose foto_perfil_url / telefone_contato; enrich quietly if readable
+      const extraRes = await supabase
         .from('configuracao_atendimento_ia')
-        .select('foto_perfil_url')
+        .select('foto_perfil_url, telefone_contato')
         .eq('id', 1)
         .limit(1)
         .maybeSingle();
-      if (!photoRes.error && photoRes.data) {
+      if (!extraRes.error && extraRes.data) {
+        const extra = extraRes.data as Record<string, any>;
         configRow = {
           ...configRow,
-          foto_perfil_url: (photoRes.data as Record<string, any>).foto_perfil_url ?? null,
+          foto_perfil_url:
+            configRow.foto_perfil_url ?? extra.foto_perfil_url ?? null,
+          telefone_contato:
+            configRow.telefone_contato ?? extra.telefone_contato ?? null,
         };
       }
     }

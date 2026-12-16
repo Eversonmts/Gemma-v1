@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  BadgeCheck,
   CalendarClock,
   CheckCheck,
   CheckCircle2,
@@ -15,7 +15,7 @@ import {
   ShoppingBag,
   X,
 } from 'lucide-react';
-import { formatBRL } from '../lib/format';
+import { cleanPhoneDigits, formatBRL } from '../lib/format';
 import {
   callCriarPedidoChatPublico,
   CatalogoPublicoChatItem,
@@ -59,7 +59,14 @@ interface ConfirmedOrderSummaryCard {
   forma_pagamento: string;
 }
 
-type GuidedStep = 'produto' | 'dados' | 'endereco' | 'pagamento' | 'revisao' | 'concluido';
+type GuidedStep =
+  | 'produto'
+  | 'quantidade'
+  | 'dados'
+  | 'endereco'
+  | 'pagamento'
+  | 'revisao'
+  | 'concluido';
 
 const PAYMENT_LABELS: Record<string, string> = {
   pix: 'Pix',
@@ -172,7 +179,6 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [catalogo, setCatalogo] = useState<CatalogoPublicoChatItem[]>([]);
   const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
   const [engineMode, setEngineMode] = useState<'gemini' | 'guided'>('guided');
-  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
@@ -182,6 +188,8 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [guidedStep, setGuidedStep] = useState<GuidedStep>('produto');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [guidedQty, setGuidedQty] = useState<number>(1);
+  const [showMoreQtyOptions, setShowMoreQtyOptions] = useState<boolean>(false);
+  const [customQtyInput, setCustomQtyInput] = useState<string>('2');
   const [guidedNome, setGuidedNome] = useState('');
   const [guidedTelefone, setGuidedTelefone] = useState('');
   const [guidedBairro, setGuidedBairro] = useState('');
@@ -196,6 +204,53 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  // Fuse mobile browser status/top bar color with WhatsApp #075E54 in public mode
+  useEffect(() => {
+    if (embedded || typeof document === 'undefined') return;
+
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    const prevThemeColor = themeMeta?.getAttribute('content') || '#4B0BDB';
+    let createdThemeMeta: HTMLMetaElement | null = null;
+
+    if (themeMeta) {
+      themeMeta.setAttribute('content', '#075E54');
+    } else {
+      createdThemeMeta = document.createElement('meta');
+      createdThemeMeta.name = 'theme-color';
+      createdThemeMeta.content = '#075E54';
+      document.head.appendChild(createdThemeMeta);
+    }
+
+    const appleMeta = document.querySelector(
+      'meta[name="apple-mobile-web-app-status-bar-style"]'
+    );
+    const prevAppleStatus = appleMeta?.getAttribute('content') || 'default';
+    let createdAppleMeta: HTMLMetaElement | null = null;
+
+    if (appleMeta) {
+      appleMeta.setAttribute('content', 'black-translucent');
+    } else {
+      createdAppleMeta = document.createElement('meta');
+      createdAppleMeta.name = 'apple-mobile-web-app-status-bar-style';
+      createdAppleMeta.content = 'black-translucent';
+      document.head.appendChild(createdAppleMeta);
+    }
+
+    return () => {
+      if (themeMeta) {
+        themeMeta.setAttribute('content', prevThemeColor);
+      } else if (createdThemeMeta) {
+        createdThemeMeta.remove();
+      }
+
+      if (appleMeta) {
+        appleMeta.setAttribute('content', prevAppleStatus);
+      } else if (createdAppleMeta) {
+        createdAppleMeta.remove();
+      }
+    };
+  }, [embedded]);
+
   const scrollToBottom = useCallback(() => {
     setTimeout(() => {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -204,18 +259,26 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, guidedStep, confirmedOrder, sendingAi, scrollToBottom]);
+  }, [
+    messages,
+    guidedStep,
+    showMoreQtyOptions,
+    confirmedOrder,
+    sendingAi,
+    scrollToBottom,
+  ]);
 
   const initConversation = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     setSubmitError(null);
-    setFallbackNotice(null);
     setAvatarError(false);
     setConfirmedOrder(null);
     setGuidedStep('produto');
     setSelectedProductId('');
     setGuidedQty(1);
+    setShowMoreQtyOptions(false);
+    setCustomQtyInput('2');
     setGuidedNome('');
     setGuidedTelefone('');
     setGuidedBairro('');
@@ -243,13 +306,8 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       serverGeminiReady = await fetchServerGeminiStatus();
     }
 
+    // Silent switch to guided flow if Gemini isn't active — never show internal banners
     setEngineMode(serverGeminiReady ? 'gemini' : 'guided');
-
-    if (loadedConfig.usar_ia_google && !serverGeminiReady) {
-      setFallbackNotice(
-        'IA aguardando configuração no servidor — atendimento no Roteiro Rápido.'
-      );
-    }
 
     setMessages([
       {
@@ -386,7 +444,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         id: p.id,
         nome: p.variacao ? `${p.nome} (${p.variacao})` : p.nome,
         preco_venda: p.preco_venda,
-        estoque_disponivel: p.estoque_disponivel,
+        disponivel: p.estoque_disponivel > 0,
       }))
     );
 
@@ -402,7 +460,8 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 CONTEXTO DA CONVERSA:
 - Seu nome de atendimento é "${config.nome_atendente}".
 - Você já enviou a saudação inicial ao cliente: "${config.mensagem_boas_vindas}". Continue a conversa diretamente respondendo ao cliente sem repetir a saudação inicial.
-- Se o cliente escolher um kit ou produto sem informar quantidade, considere quantidade = 1 automaticamente e siga para coletar os dados de entrega (Nome completo, WhatsApp, Endereço/Bairro, Dia/Horário de entrega e Forma de pagamento), sem perguntar quantidades redundantes. Se o cliente pedir 2 ou mais unidades/kits na conversa, ajuste a quantidade normalmente.
+- Quando o cliente escolher um kit ou produto, confirme rapidamente se deseja 1 unidade ou mais, e em seguida colete Nome completo, WhatsApp, Endereço/Bairro, Dia/Horário de entrega e Forma de pagamento.
+- Nunca revele quantidades numéricas de estoque para o cliente; informe apenas se o produto está disponível ou indisponível.
 - Responda sempre em português do Brasil, de forma clara, educada, amigável e concisa (estilo WhatsApp no celular).
 
 CATÁLOGO ATUALIZADO EM JSON (use apenas estes produtos, IDs e preços):
@@ -418,20 +477,13 @@ INSTRUÇÃO TÉCNICA OBRIGATÓRIA DE FECHAMENTO:
 Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar itens, endereço, frete e pagamento), inclua ao final da sua resposta o bloco exato entre tags <PEDIDO_CONFIRMADO>...</PEDIDO_CONFIRMADO> contendo JSON válido: {"cliente_nome": "...", "cliente_telefone": "...", "endereco": "...", "bairro": "...", "produto_id": "UUID_DO_PRODUTO", "quantidade": 1, "taxa_entrega": 10.00, "forma_pagamento": "pix|dinheiro|cartao|nao_informado"}.`;
   }, [catalogo, config, taxas]);
 
-  const switchToGuidedFallback = useCallback(
-    (reasonMessage?: string) => {
-      setEngineMode('guided');
-      setFallbackNotice(
-        reasonMessage ||
-          'IA indisponível no momento — continuando pelo atendimento rápido.'
-      );
-      appendMessage(
-        'assistant',
-        'Para agilizar seu pedido em segundos, toque no produto ou kit desejado abaixo 👇'
-      );
-    },
-    [appendMessage]
-  );
+  const switchToGuidedSilently = useCallback(() => {
+    setEngineMode('guided');
+    appendMessage(
+      'assistant',
+      'Escolha o produto ou kit desejado abaixo para fazermos seu pedido rapidinho 👇'
+    );
+  }, [appendMessage]);
 
   const handleSendUserMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -478,11 +530,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       });
 
       if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        const apiMsg =
-          errPayload?.error || `Erro Gemini HTTP ${response.status}`;
         setSendingAi(false);
-        switchToGuidedFallback(`Atendimento rápido ativado (${apiMsg}).`);
+        switchToGuidedSilently();
         return;
       }
 
@@ -491,7 +540,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
       if (!rawReply) {
         setSendingAi(false);
-        switchToGuidedFallback('Resposta vazia da IA — alternado para Atendimento Rápido.');
+        switchToGuidedSilently();
         return;
       }
 
@@ -535,21 +584,35 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       }
     } catch {
       setSendingAi(false);
-      switchToGuidedFallback(
-        'Falha de conexão com a IA — alternado para o Atendimento Rápido.'
-      );
+      switchToGuidedSilently();
     }
   };
 
-  // Instant product selection -> quantity = 1 -> straight to delivery details
+  // Guided Flow: Step 1 -> Product selected -> Quick "1 ou mais?" question
   const handleGuidedSelectProduct = (prod: CatalogoPublicoChatItem) => {
     if (prod.estoque_disponivel <= 0) return;
     setSelectedProductId(prod.id);
     setGuidedQty(1);
+    setShowMoreQtyOptions(false);
+    setCustomQtyInput('2');
     appendMessage('user', `Quero o ${prod.nome} (${formatBRL(prod.preco_venda)})`);
+    appendMessage('assistant', 'Você gostaria de 1 ou mais?');
+    setGuidedStep('quantidade');
+  };
+
+  const handleConfirmQuantityChoice = (qty: number) => {
+    if (!selectedProduct) return;
+    const safeQty = Math.max(1, Math.round(qty));
+    setGuidedQty(safeQty);
+    appendMessage(
+      'user',
+      safeQty === 1
+        ? '1 unidade'
+        : `${safeQty} unidades (${formatBRL(selectedProduct.preco_venda * safeQty)})`
+    );
     appendMessage(
       'assistant',
-      'Ótima escolha! 😊 Para enviar seu pedido, informe seu nome completo e WhatsApp.'
+      'Ótima escolha! 😊 Agora informe seu nome completo e WhatsApp para a entrega.'
     );
     setGuidedStep('dados');
   };
@@ -610,9 +673,21 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     });
   };
 
+  const contactDigits = cleanPhoneDigits(
+    config.telefone_contato || config.whatsapp_loja
+  );
+  const telHref =
+    contactDigits.length >= 8
+      ? `tel:+${
+          contactDigits.startsWith('55') && contactDigits.length >= 12
+            ? contactDigits
+            : `55${contactDigits}`
+        }`
+      : null;
+
   const whatsappUrl = useMemo(() => {
     if (!confirmedOrder) return null;
-    const rawPhone = String(config.whatsapp_loja || '').replace(/\D/g, '');
+    const rawPhone = cleanPhoneDigits(config.telefone_contato || config.whatsapp_loja);
     const msg = [
       `Olá! Acabei de confirmar meu pedido pelo atendimento online:`,
       confirmedOrder.pedido_id ? `Pedido: #${confirmedOrder.pedido_id.slice(0, 8)}` : null,
@@ -636,9 +711,9 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       return `https://wa.me/${normalized}?text=${encodeURIComponent(msg)}`;
     }
     return `https://wa.me/?text=${encodeURIComponent(msg)}`;
-  }, [confirmedOrder, config.whatsapp_loja]);
+  }, [confirmedOrder, config.telefone_contato, config.whatsapp_loja]);
 
-  // Rule: Hide typing bar whenever an interactive card/form is active
+  // Hide typing bar whenever an interactive card/form is active
   const hasActiveInteractiveCard =
     Boolean(confirmedOrder) || engineMode === 'guided';
 
@@ -649,18 +724,18 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       className={
         embedded
           ? 'flex flex-col h-[78dvh] max-h-[760px] w-full bg-[#EFEAE2] text-slate-800 overflow-hidden'
-          : 'h-[100dvh] max-h-[100dvh] w-full max-w-full bg-[#EFEAE2] sm:bg-[#DADBD3] text-slate-800 flex flex-col items-center justify-center sm:p-4 overflow-hidden'
+          : 'min-h-[100dvh] w-full max-w-full bg-[#EFEAE2] sm:bg-[#DADBD3] text-slate-800 sm:py-4 sm:px-4 overflow-x-clip'
       }
     >
       <div
         className={
           embedded
             ? 'flex flex-col flex-1 min-h-0 w-full bg-[#EFEAE2] overflow-hidden'
-            : 'w-full max-w-xl h-full sm:h-[88dvh] sm:max-h-[820px] bg-[#EFEAE2] sm:rounded-2xl sm:shadow-2xl flex flex-col overflow-hidden'
+            : 'w-full max-w-xl mx-auto min-h-[100dvh] sm:min-h-[calc(100dvh-2rem)] bg-[#EFEAE2] sm:rounded-2xl sm:shadow-2xl flex flex-col overflow-x-clip'
         }
       >
-        {/* Fixed WhatsApp-style Green Header */}
-        <header className="shrink-0 bg-[#075E54] text-white px-3 py-2.5 shadow-sm z-10 flex items-center justify-between gap-2">
+        {/* Sticky WhatsApp Green Header */}
+        <header className="sticky top-0 z-20 shrink-0 bg-[#075E54] text-white px-3 py-2.5 shadow-sm flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             {hasProfilePhoto ? (
               <img
@@ -676,12 +751,16 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
             )}
 
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1 min-w-0">
                 <h1 className="text-sm font-bold leading-tight text-white truncate">
                   {config.nome_atendente}
                 </h1>
+                <BadgeCheck
+                  className="w-4 h-4 text-white fill-[#1D9BF0] shrink-0"
+                  aria-label="Atendimento Oficial Verificado"
+                />
                 {isTestMode && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-extrabold uppercase tracking-wide shrink-0">
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-extrabold uppercase tracking-wide shrink-0 ml-0.5">
                     <FlaskConical className="w-2.5 h-2.5" />
                     Teste
                   </span>
@@ -703,12 +782,16 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
           </div>
 
           <div className="flex items-center gap-1 shrink-0 text-white/90">
-            <span
-              aria-hidden="true"
-              className="w-8 h-8 rounded-full inline-flex items-center justify-center opacity-80"
-            >
-              <Phone className="w-4 h-4" />
-            </span>
+            {telHref && (
+              <a
+                href={telHref}
+                aria-label="Ligar para o atendimento"
+                title="Ligar para o atendimento"
+                className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors text-white"
+              >
+                <Phone className="w-4 h-4" />
+              </a>
+            )}
 
             <button
               type="button"
@@ -740,40 +823,18 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
           </div>
         </header>
 
-        {/* Sub-banner in Test Mode or Fallback */}
-        {(isTestMode || fallbackNotice) && (
-          <div className="shrink-0 px-3 py-1.5 bg-[#FFF5C4] border-b border-amber-200/80 flex items-center justify-between gap-2 text-[11px] text-amber-950">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="truncate">
-                {fallbackNotice ||
-                  `Simulação (?atendimento=${atendimentoSlug}&teste=1)`}
-              </span>
-            </div>
-            {engineMode === 'gemini' && (
-              <button
-                type="button"
-                onClick={() =>
-                  switchToGuidedFallback('Alternado para Roteiro Rápido.')
-                }
-                className="text-[#075E54] font-bold hover:underline cursor-pointer shrink-0"
-              >
-                Ver catálogo
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Central Scrollable Chat Area with WhatsApp #EFEAE2 Doodle Pattern */}
+        {/* Chat Area (window scroll in public mode to allow browser address bar collapse; inner scroll in embedded modal) */}
         <div
-          className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-2 bg-[#EFEAE2]"
+          className={`flex-1 px-3 py-3 space-y-2 bg-[#EFEAE2] ${
+            embedded ? 'min-h-0 overflow-y-auto' : ''
+          }`}
           style={{
             backgroundImage: `url("data:image/svg+xml,${WHATSAPP_PATTERN_SVG}")`,
             backgroundRepeat: 'repeat',
           }}
         >
           {loading ? (
-            <div className="h-full flex flex-col items-center justify-center gap-2.5 text-slate-600 py-10">
+            <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-slate-600">
               <div className="w-7 h-7 border-2 border-[#075E54] border-t-transparent rounded-full animate-spin" />
               <span className="text-xs font-semibold">Conectando ao atendimento...</span>
             </div>
@@ -836,7 +897,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                 </div>
               )}
 
-              {/* INTERACTIVE CARDS (Guided Flow — zero redundant quantity step) */}
+              {/* INTERACTIVE CARDS */}
               {engineMode === 'guided' && !confirmedOrder && (
                 <div className="pt-1 space-y-2.5">
                   {guidedStep === 'produto' && (
@@ -846,14 +907,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                           <Package className="w-4 h-4 text-[#075E54]" />
                           Toque no produto ou kit desejado
                         </p>
-                        <span className="text-[11px] text-slate-500 font-medium">
-                          {catalogo.length} opções
-                        </span>
                       </div>
 
                       {catalogo.length === 0 ? (
                         <p className="text-xs text-slate-500">
-                          Nenhum produto ativo encontrado no catálogo público.
+                          Nenhum produto disponível no momento.
                         </p>
                       ) : (
                         <div className="grid grid-cols-1 gap-1.5">
@@ -875,11 +933,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                                   <p className="text-xs sm:text-sm font-bold text-slate-800 truncate">
                                     {prod.nome}
                                   </p>
-                                  <p className="text-[11px] text-slate-500">
-                                    {outOfStock
-                                      ? 'Sem estoque'
-                                      : `${prod.estoque_disponivel} disponíveis · Toque para pedir`}
-                                  </p>
+                                  {(prod.variacao || outOfStock) && (
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      {outOfStock ? 'Indisponível no momento' : prod.variacao}
+                                    </p>
+                                  )}
                                 </div>
                                 <strong className="font-mono-num text-sm font-extrabold text-[#075E54] shrink-0">
                                   {formatBRL(prod.preco_venda)}
@@ -889,6 +947,92 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                           })}
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {guidedStep === 'quantidade' && selectedProduct && (
+                    <div className="p-3 rounded-2xl bg-white border border-slate-200/80 shadow-sm space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-800 truncate">
+                          {selectedProduct.nome}
+                        </p>
+                        <span className="font-mono-num text-xs font-bold text-[#075E54] shrink-0">
+                          {formatBRL(selectedProduct.preco_venda)}/un
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmQuantityChoice(1)}
+                          className="h-10 px-3 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs font-bold cursor-pointer shadow-xs"
+                        >
+                          1 unidade
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowMoreQtyOptions(true)}
+                          className={`h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                            showMoreQtyOptions
+                              ? 'bg-[#D9FDD3] border-[#00A884] text-[#075E54]'
+                              : 'bg-slate-50 border-slate-300 text-slate-800 hover:border-[#00A884]'
+                          }`}
+                        >
+                          2 ou mais
+                        </button>
+                      </div>
+
+                      {showMoreQtyOptions && (
+                        <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {[2, 3, 4].map((q) => (
+                              <button
+                                key={q}
+                                type="button"
+                                onClick={() => handleConfirmQuantityChoice(q)}
+                                className="h-9 rounded-lg border border-emerald-200 bg-[#F7FAF8] hover:bg-[#D9FDD3] text-xs font-bold text-[#075E54] cursor-pointer"
+                              >
+                                {q} unidades
+                              </button>
+                            ))}
+                          </div>
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const val = Math.max(
+                                2,
+                                Math.round(Number(customQtyInput) || 2)
+                              );
+                              handleConfirmQuantityChoice(val);
+                            }}
+                            className="flex items-center gap-1.5"
+                          >
+                            <input
+                              type="number"
+                              min={2}
+                              max={99}
+                              inputMode="numeric"
+                              value={customQtyInput}
+                              onChange={(e) => setCustomQtyInput(e.target.value)}
+                              className="w-24 h-9 px-3 rounded-lg bg-slate-50 border border-slate-300 text-base sm:text-sm font-mono-num text-slate-800 outline-none focus:border-[#00A884]"
+                            />
+                            <button
+                              type="submit"
+                              className="flex-1 h-9 px-3 rounded-lg bg-[#075E54] text-white text-xs font-bold cursor-pointer"
+                            >
+                              Confirmar quantidade
+                            </button>
+                          </form>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setGuidedStep('produto')}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                      >
+                        ← Escolher outro produto
+                      </button>
                     </div>
                   )}
 
@@ -920,10 +1064,10 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => setGuidedStep('produto')}
+                          onClick={() => setGuidedStep('quantidade')}
                           className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600 cursor-pointer"
                         >
-                          Trocar Kit
+                          Voltar
                         </button>
                         <button
                           type="submit"
@@ -1228,11 +1372,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
           )}
         </div>
 
-        {/* Fixed Footer: Hidden completely whenever an interactive card/form is active */}
+        {/* Sticky Bottom Footer: Hidden completely whenever an interactive card/form is active */}
         {!loading && !loadError && !hasActiveInteractiveCard ? (
           <form
             onSubmit={handleSendUserMessage}
-            className="shrink-0 bg-[#EFEAE2] px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center gap-2"
+            className="sticky bottom-0 z-20 shrink-0 bg-[#EFEAE2] px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center gap-2"
           >
             <input
               type="text"
