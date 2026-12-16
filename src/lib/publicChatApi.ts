@@ -1,0 +1,534 @@
+import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
+import { PaymentMethod } from '../types/gema';
+import { supabase } from './supabase';
+
+export interface ConfiguracaoAtendimentoIA {
+  id: number;
+  nome_atendente: string;
+  usar_ia_google: boolean;
+  gemini_api_key: string;
+  mensagem_boas_vindas: string;
+  prompt_instrucoes_vendas: string;
+  taxa_entrega_padrao_fallback: number;
+  whatsapp_loja?: string | null;
+}
+
+export interface TaxaEntregaBairro {
+  id: string;
+  bairro_ou_regiao: string;
+  valor_taxa: number;
+}
+
+export interface CatalogoPublicoChatItem {
+  id: string;
+  nome: string;
+  variacao?: string | null;
+  preco_venda: number;
+  estoque_disponivel: number;
+  tipo_produto?: string | null;
+}
+
+export interface SellerChatLinkItem {
+  id: string;
+  nome: string;
+  slug: string;
+}
+
+export interface PublicChatOrderPayload {
+  atendimento_slug: string;
+  cliente_nome: string;
+  cliente_telefone: string;
+  endereco: string;
+  bairro: string;
+  produto_id: string;
+  quantidade: number;
+  taxa_entrega: number;
+  forma_pagamento: PaymentMethod | 'nao_informado';
+}
+
+export interface PublicChatCreatedOrderResult {
+  pedido_id?: string | null;
+  vendedor_nome?: string | null;
+  valor_produtos?: number;
+  taxa_entrega?: number;
+  valor_total?: number;
+  raw?: unknown;
+}
+
+export interface PublicChatApiResult<T> {
+  ok: boolean;
+  data?: T;
+  error?: SupabaseErrorState;
+}
+
+export const DEFAULT_SALES_PROMPT = `Você é um atendente comercial simpático, ágil e objetivo da nossa loja.
+Conduza o cliente passo a passo até o fechamento do pedido:
+1. Apresente os kits/produtos disponíveis do catálogo com os preços corretos e ajude o cliente a escolher a melhor opção e a quantidade.
+2. Pergunte o nome completo e o telefone/WhatsApp com DDD.
+3. Pergunte o bairro e o endereço completo (rua, número, complemento/ponto de referência) e informe o valor exato da taxa de entrega usando a tabela de bairros (ou a taxa padrão quando o bairro não estiver listado).
+4. Pergunte a forma de pagamento preferida (Pix, Dinheiro ou Cartão).
+5. Antes de finalizar, apresente um resumo claro com produto, quantidade, endereço, taxa de entrega, valor total e pagamento, pedindo a confirmação final do cliente.
+Nunca invente produtos, preços ou taxas fora dos dados informados.`;
+
+export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
+  id: 1,
+  nome_atendente: 'Atendimento Oficial',
+  usar_ia_google: false,
+  gemini_api_key: '',
+  mensagem_boas_vindas:
+    'Olá! Seja bem-vindo(a)! 😊 Estou aqui para te ajudar a fazer seu pedido rapidinho. Qual produto ou kit você gostaria de pedir hoje?',
+  prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
+  taxa_entrega_padrao_fallback: 10,
+  whatsapp_loja: null,
+};
+
+export function slugifySellerName(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function normalizeConfigRow(raw: Record<string, any> | null | undefined): ConfiguracaoAtendimentoIA {
+  if (!raw) return { ...DEFAULT_CHAT_CONFIG };
+  return {
+    id: Number(raw.id ?? 1) || 1,
+    nome_atendente:
+      String(raw.nome_atendente || '').trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
+    usar_ia_google: Boolean(raw.usar_ia_google),
+    gemini_api_key: String(raw.gemini_api_key || ''),
+    mensagem_boas_vindas:
+      String(raw.mensagem_boas_vindas || '').trim() ||
+      DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
+    prompt_instrucoes_vendas:
+      String(raw.prompt_instrucoes_vendas || '').trim() ||
+      DEFAULT_CHAT_CONFIG.prompt_instrucoes_vendas,
+    taxa_entrega_padrao_fallback: Math.max(
+      0,
+      Number(raw.taxa_entrega_padrao_fallback ?? DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback) || 0
+    ),
+    whatsapp_loja:
+      raw.whatsapp_loja || raw.telefone_loja || raw.whatsapp || null,
+  };
+}
+
+export async function fetchAdminChatConfig(): Promise<
+  PublicChatApiResult<ConfiguracaoAtendimentoIA>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('configuracao_atendimento_ia')
+      .select('*')
+      .eq('id', 1)
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return {
+      ok: true,
+      data: normalizeConfigRow(data as Record<string, any> | null),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar configuração de atendimento IA.'),
+    };
+  }
+}
+
+export async function saveAdminChatConfig(
+  input: Omit<ConfiguracaoAtendimentoIA, 'id'>
+): Promise<PublicChatApiResult<ConfiguracaoAtendimentoIA>> {
+  try {
+    const payload = {
+      id: 1,
+      nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
+      usar_ia_google: Boolean(input.usar_ia_google),
+      gemini_api_key: input.gemini_api_key.trim() || null,
+      mensagem_boas_vindas:
+        input.mensagem_boas_vindas.trim() || DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
+      prompt_instrucoes_vendas:
+        input.prompt_instrucoes_vendas.trim() || DEFAULT_SALES_PROMPT,
+      taxa_entrega_padrao_fallback: Math.max(
+        0,
+        Number(Number(input.taxa_entrega_padrao_fallback || 0).toFixed(2))
+      ),
+    };
+
+    const { data, error } = await supabase
+      .from('configuracao_atendimento_ia')
+      .upsert([payload], { onConflict: 'id' })
+      .select('*')
+      .single();
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return {
+      ok: true,
+      data: normalizeConfigRow(data as Record<string, any>),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao salvar configurações do atendente.'),
+    };
+  }
+}
+
+export async function fetchTaxasEntregaBairros(): Promise<
+  PublicChatApiResult<TaxaEntregaBairro[]>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('taxas_entrega_bairros')
+      .select('*')
+      .order('bairro_ou_regiao', { ascending: true });
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    const normalized = ((data || []) as Record<string, any>[]).map((row) => ({
+      id: String(row.id),
+      bairro_ou_regiao: String(row.bairro_ou_regiao ?? row.bairro ?? ''),
+      valor_taxa: Math.max(0, Number(row.valor_taxa ?? row.taxa ?? 0) || 0),
+    }));
+
+    return { ok: true, data: normalized };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar taxas por bairro.'),
+    };
+  }
+}
+
+export async function saveTaxaEntregaBairro(input: {
+  id?: string;
+  bairro_ou_regiao: string;
+  valor_taxa: number;
+}): Promise<PublicChatApiResult<TaxaEntregaBairro>> {
+  const bairro = input.bairro_ou_regiao.trim();
+  if (!bairro) {
+    return {
+      ok: false,
+      error: { message: 'Informe o nome do bairro ou região.', details: null },
+    };
+  }
+
+  const valor = Math.max(0, Number(Number(input.valor_taxa || 0).toFixed(2)));
+
+  try {
+    if (input.id) {
+      const { data, error } = await supabase
+        .from('taxas_entrega_bairros')
+        .update({ bairro_ou_regiao: bairro, valor_taxa: valor })
+        .eq('id', input.id)
+        .select('*')
+        .single();
+
+      if (error) return { ok: false, error: extractSupabaseError(error) };
+      return {
+        ok: true,
+        data: {
+          id: String((data as any).id),
+          bairro_ou_regiao: String((data as any).bairro_ou_regiao),
+          valor_taxa: Number((data as any).valor_taxa) || 0,
+        },
+      };
+    }
+
+    const { data, error } = await supabase
+      .from('taxas_entrega_bairros')
+      .insert([{ bairro_ou_regiao: bairro, valor_taxa: valor }])
+      .select('*')
+      .single();
+
+    if (error) return { ok: false, error: extractSupabaseError(error) };
+    return {
+      ok: true,
+      data: {
+        id: String((data as any).id),
+        bairro_ou_regiao: String((data as any).bairro_ou_regiao),
+        valor_taxa: Number((data as any).valor_taxa) || 0,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao salvar taxa de bairro.'),
+    };
+  }
+}
+
+export async function deleteTaxaEntregaBairro(
+  id: string
+): Promise<PublicChatApiResult<null>> {
+  try {
+    const { error } = await supabase
+      .from('taxas_entrega_bairros')
+      .delete()
+      .eq('id', id);
+
+    if (error) return { ok: false, error: extractSupabaseError(error) };
+    return { ok: true, data: null };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao remover taxa de bairro.'),
+    };
+  }
+}
+
+export async function fetchSellersForChatLinks(): Promise<
+  PublicChatApiResult<SellerChatLinkItem[]>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('usuarios_equipe')
+      .select('*')
+      .eq('perfil', 'vendedor')
+      .eq('ativo', true)
+      .order('nome', { ascending: true });
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    const items: SellerChatLinkItem[] = ((data || []) as Record<string, any>[]).map(
+      (row) => {
+        const explicitSlug = String(
+          row.slug || row.slug_atendimento || row.codigo_vendedor || ''
+        ).trim();
+        const fallbackSlug = slugifySellerName(String(row.nome || '')) || String(row.id);
+        return {
+          id: String(row.id),
+          nome: String(row.nome || 'Vendedor'),
+          slug: explicitSlug || fallbackSlug,
+        };
+      }
+    );
+
+    return { ok: true, data: items };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar links dos vendedores.'),
+    };
+  }
+}
+
+export async function fetchPublicChatContext(): Promise<
+  PublicChatApiResult<{
+    config: ConfiguracaoAtendimentoIA;
+    catalogo: CatalogoPublicoChatItem[];
+    taxas: TaxaEntregaBairro[];
+  }>
+> {
+  try {
+    const [configRes, catalogRes, taxasRes] = await Promise.all([
+      supabase.from('configuracao_chat_publico').select('*').limit(1).maybeSingle(),
+      supabase.from('catalogo_publico_chat').select('*'),
+      supabase
+        .from('taxas_entrega_bairros')
+        .select('*')
+        .order('bairro_ou_regiao', { ascending: true }),
+    ]);
+
+    let configRow = configRes.data as Record<string, any> | null;
+    if (configRes.error || !configRow) {
+      const fallbackRes = await supabase
+        .from('configuracao_atendimento_ia')
+        .select('*')
+        .eq('id', 1)
+        .limit(1)
+        .maybeSingle();
+      if (!fallbackRes.error && fallbackRes.data) {
+        configRow = fallbackRes.data as Record<string, any>;
+      } else if (configRes.error) {
+        return { ok: false, error: extractSupabaseError(configRes.error) };
+      }
+    }
+
+    if (catalogRes.error) {
+      return { ok: false, error: extractSupabaseError(catalogRes.error) };
+    }
+
+    const catalogo: CatalogoPublicoChatItem[] = (
+      (catalogRes.data || []) as Record<string, any>[]
+    ).map((item) => ({
+      id: String(item.id),
+      nome: String(item.nome || 'Produto'),
+      variacao: item.variacao ? String(item.variacao) : null,
+      preco_venda: Math.max(0, Number(item.preco_venda ?? 0) || 0),
+      estoque_disponivel: Math.max(
+        0,
+        Number(item.estoque_disponivel ?? item.estoque_atual ?? 0) || 0
+      ),
+      tipo_produto: item.tipo_produto ? String(item.tipo_produto) : null,
+    }));
+
+    const taxas: TaxaEntregaBairro[] = (
+      (taxasRes.data || []) as Record<string, any>[]
+    ).map((row) => ({
+      id: String(row.id),
+      bairro_ou_regiao: String(row.bairro_ou_regiao ?? row.bairro ?? ''),
+      valor_taxa: Math.max(0, Number(row.valor_taxa ?? row.taxa ?? 0) || 0),
+    }));
+
+    return {
+      ok: true,
+      data: {
+        config: normalizeConfigRow(configRow),
+        catalogo,
+        taxas,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao carregar atendimento público.'),
+    };
+  }
+}
+
+export async function fetchGeminiChatApiKey(): Promise<string> {
+  try {
+    const { data, error } = await supabase.rpc('obter_chave_gemini_chat');
+    if (error || data === null || data === undefined) return '';
+
+    if (typeof data === 'string') {
+      return data.trim();
+    }
+    if (Array.isArray(data) && data.length > 0) {
+      const first = data[0];
+      if (typeof first === 'string') return first.trim();
+      if (first && typeof first === 'object') {
+        const obj = first as Record<string, unknown>;
+        return String(
+          obj.gemini_api_key || obj.obter_chave_gemini_chat || obj.api_key || obj.key || obj.chave || ''
+        ).trim();
+      }
+    }
+    if (typeof data === 'object') {
+      const obj = data as Record<string, unknown>;
+      return String(
+        obj.gemini_api_key || obj.obter_chave_gemini_chat || obj.api_key || obj.key || obj.chave || ''
+      ).trim();
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export async function callCriarPedidoChatPublico(
+  input: PublicChatOrderPayload
+): Promise<PublicChatApiResult<PublicChatCreatedOrderResult>> {
+  const cleanSlug = String(input.atendimento_slug || 'loja').trim() || 'loja';
+  const baseFields = {
+    p_cliente_nome: input.cliente_nome.trim(),
+    p_cliente_telefone: input.cliente_telefone.trim(),
+    p_endereco: input.endereco.trim(),
+    p_bairro: input.bairro.trim(),
+    p_produto_id: input.produto_id,
+    p_quantidade: Math.max(1, Math.round(Number(input.quantidade) || 1)),
+    p_taxa_entrega: Math.max(0, Number(Number(input.taxa_entrega || 0).toFixed(2))),
+    p_forma_pagamento: input.forma_pagamento || 'nao_informado',
+  };
+
+  const candidates: Array<Record<string, unknown>> = [
+    { p_vendedor_slug: cleanSlug, ...baseFields },
+    { p_slug: cleanSlug, ...baseFields },
+    { p_atendimento_slug: cleanSlug, ...baseFields },
+    { p_slug_atendimento: cleanSlug, ...baseFields },
+  ];
+
+  let lastError: any = null;
+
+  for (const args of candidates) {
+    const { data, error } = await supabase.rpc('criar_pedido_chat_publico', args);
+    if (!error) {
+      const obj =
+        data && typeof data === 'object' && !Array.isArray(data)
+          ? (data as Record<string, unknown>)
+          : Array.isArray(data) && data[0] && typeof data[0] === 'object'
+          ? (data[0] as Record<string, unknown>)
+          : null;
+
+      return {
+        ok: true,
+        data: {
+          pedido_id:
+            typeof data === 'string'
+              ? data
+              : obj
+              ? String(obj.pedido_id || obj.id || '') || null
+              : null,
+          vendedor_nome: obj?.vendedor_nome ? String(obj.vendedor_nome) : null,
+          valor_produtos:
+            obj?.valor_produtos !== undefined ? Number(obj.valor_produtos) : undefined,
+          taxa_entrega:
+            obj?.taxa_entrega !== undefined ? Number(obj.taxa_entrega) : undefined,
+          valor_total:
+            obj?.valor_total !== undefined ? Number(obj.valor_total) : undefined,
+          raw: data,
+        },
+      };
+    }
+
+    lastError = error;
+    const errMsg = String(error.message || '');
+    const isSignatureMismatch =
+      error.code === 'PGRST202' ||
+      errMsg.includes('Could not find the function') ||
+      errMsg.includes('schema cache');
+
+    if (!isSignatureMismatch) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+  }
+
+  return {
+    ok: false,
+    error: extractSupabaseError(
+      lastError,
+      'Não foi possível registrar o pedido via criar_pedido_chat_publico.'
+    ),
+  };
+}
+
+export function resolveDeliveryFeeForBairro(
+  bairroInput: string,
+  taxas: TaxaEntregaBairro[],
+  fallbackTaxa: number
+): number {
+  const norm = (val: string) =>
+    String(val || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+  const target = norm(bairroInput);
+  if (!target) return Math.max(0, Number(fallbackTaxa) || 0);
+
+  const exact = taxas.find((t) => norm(t.bairro_ou_regiao) === target);
+  if (exact) return Math.max(0, Number(exact.valor_taxa) || 0);
+
+  const partial = taxas.find((t) => {
+    const candidate = norm(t.bairro_ou_regiao);
+    return candidate && (target.includes(candidate) || candidate.includes(target));
+  });
+  if (partial) return Math.max(0, Number(partial.valor_taxa) || 0);
+
+  return Math.max(0, Number(fallbackTaxa) || 0);
+}

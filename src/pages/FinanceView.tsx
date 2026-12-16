@@ -4,6 +4,7 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Award,
+  Bot,
   Boxes,
   CheckCircle2,
   Eye,
@@ -69,6 +70,7 @@ import { ModalShell } from '../components/ui/Modal';
 import { SparklineBars } from '../components/ui/Charts';
 import { EmptyState } from '../components/ui/EmptyState';
 import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
+import { AdminAIChatPanel } from '../components/AdminAIChatPanel';
 
 interface FinanceViewProps {
   refreshTrigger: number;
@@ -78,7 +80,12 @@ interface FinanceViewProps {
   onOpenResellers: () => void;
 }
 
-type FinanceSubTab = 'extrato' | 'vendedores' | 'fiado' | 'despesas';
+type FinanceSubTab =
+  | 'extrato'
+  | 'vendedores'
+  | 'fiado'
+  | 'despesas'
+  | 'atendimento_ia';
 type AccountFilter = 'todas' | 'mercadorias' | 'entregas' | 'pendente';
 type TypeFilter = 'todos' | 'entrada' | 'saida' | 'estorno';
 type ExtractPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
@@ -704,10 +711,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* 4 Prominent Top Primary Navigation Buttons (Sem submenus escondidos) */}
+      {/* Prominent Top Primary Navigation Buttons (Sem submenus escondidos) */}
       <div
         className={`grid grid-cols-2 gap-3 ${
-          isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+          isAdmin ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-3'
         }`}
       >
         {(
@@ -758,6 +765,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   : ('neutral' as const),
               icon: <Receipt className="w-5 h-5" />,
             },
+            ...(isAdmin
+              ? [
+                  {
+                    id: 'atendimento_ia' as FinanceSubTab,
+                    label: 'Atendimento IA & Links',
+                    helper: 'Chat público com Gemini',
+                    badge: 'IA 24h',
+                    badgeTone: 'purple' as const,
+                    icon: <Bot className="w-5 h-5" />,
+                  },
+                ]
+              : []),
           ] as const
         ).map((nav) => {
           const active = activeSubTab === nav.id;
@@ -1833,6 +1852,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             onDataChanged();
           }}
         />
+      )}
+
+      {/* TAB 5: ATENDIMENTO IA & LINKS DE VENDA (ADMIN ONLY) */}
+      {isAdmin && activeSubTab === 'atendimento_ia' && (
+        <AdminAIChatPanel refreshTrigger={refreshTrigger} />
       )}
 
       {/* MODAL: NOVO LANÇAMENTO (DESPESA / ENTRADA VIA RPC) */}

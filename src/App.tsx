@@ -41,6 +41,7 @@ import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
+import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -866,6 +867,30 @@ export default function App() {
       fontWeight: 600,
     },
   };
+
+  const publicChatRoute = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const slug = params.get('atendimento')?.trim();
+    if (!slug) return null;
+    return {
+      slug,
+      isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
+    };
+  }, []);
+
+  if (publicChatRoute && recoveryMode === 'none') {
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <PublicChatOrderView
+          atendimentoSlug={publicChatRoute.slug}
+          isTestMode={publicChatRoute.isTestMode}
+        />
+      </>
+    );
+  }
 
   if (authLoading) {
     return (
