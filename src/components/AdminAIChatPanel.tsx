@@ -1,19 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
   Copy,
   ExternalLink,
   FlaskConical,
+  ImagePlus,
   Link2,
   MapPin,
+  MoreVertical,
   Pencil,
+  Phone,
   Plus,
   RotateCcw,
   Save,
   Sparkles,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
@@ -53,12 +57,15 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
 
   // Editable form state (configuracao_atendimento_ia where id = 1)
   const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
+  const [fotoPerfilUrl, setFotoPerfilUrl] = useState('');
+  const [previewAvatarError, setPreviewAvatarError] = useState(false);
   const [usarIaGoogle, setUsarIaGoogle] = useState(false);
   const [mensagemBoasVindas, setMensagemBoasVindas] = useState(
     DEFAULT_CHAT_CONFIG.mensagem_boas_vindas
   );
   const [promptInstrucoes, setPromptInstrucoes] = useState(DEFAULT_SALES_PROMPT);
   const [taxaFallbackInput, setTaxaFallbackInput] = useState('10');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Neighborhood fees (taxas_entrega_bairros)
   const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
@@ -83,6 +90,8 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
 
   const applyConfigToForm = useCallback((cfg: ConfiguracaoAtendimentoIA) => {
     setNomeAtendente(cfg.nome_atendente);
+    setFotoPerfilUrl(cfg.foto_perfil_url || '');
+    setPreviewAvatarError(false);
     setUsarIaGoogle(cfg.usar_ia_google);
     setMensagemBoasVindas(cfg.mensagem_boas_vindas);
     setPromptInstrucoes(cfg.prompt_instrucoes_vendas || DEFAULT_SALES_PROMPT);
@@ -139,6 +148,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
 
     const res = await saveAdminChatConfig({
       nome_atendente: nomeAtendente,
+      foto_perfil_url: fotoPerfilUrl.trim() || null,
       usar_ia_google: usarIaGoogle,
       mensagem_boas_vindas: mensagemBoasVindas,
       prompt_instrucoes_vendas: promptInstrucoes,
@@ -156,6 +166,42 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
 
     applyConfigToForm(res.data);
     toast.success('Configurações do atendente salvas com sucesso!');
+  };
+
+  const handlePhotoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Selecione um arquivo de imagem válido (JPG, PNG, WebP).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 220;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.84);
+        setFotoPerfilUrl(compressed);
+        setPreviewAvatarError(false);
+        toast.success('Logo carregada! Clique em Salvar para publicar.');
+      };
+      img.onerror = () => {
+        toast.error('Não foi possível processar esta imagem.');
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleAddTaxa = async (e: React.FormEvent) => {
@@ -350,17 +396,17 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                 </Badge>
               </div>
 
-              {/* Nome do Atendente + Switch Google Gemini */}
+              {/* Nome do Atendente / Loja + Taxa Fallback */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
-                    Nome do Atendente Padrão
+                    Nome do Atendente / Loja
                   </label>
                   <input
                     type="text"
                     value={nomeAtendente}
                     onChange={(e) => setNomeAtendente(e.target.value)}
-                    placeholder="Ex: Atendimento Oficial"
+                    placeholder="Ex: Sabor Caipira · Atendimento"
                     className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                   />
                 </div>
@@ -382,6 +428,99 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                   <p className="text-[11px] text-muted mt-1">
                     Usada quando o bairro do cliente não estiver na tabela ao lado.
                   </p>
+                </div>
+              </div>
+
+              {/* Foto de Perfil do Chat (URL da Logo) + Upload + Live WhatsApp Preview */}
+              <div className="p-3.5 rounded-2xl border border-border bg-surface-2/60 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted">
+                    Foto de Perfil do Chat (URL da Logo)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePhotoFileUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="h-8 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>Enviar Logo</span>
+                    </button>
+                    {fotoPerfilUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFotoPerfilUrl('');
+                          setPreviewAvatarError(false);
+                        }}
+                        className="h-8 px-2 rounded-lg border border-border bg-surface text-muted hover:text-danger text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        title="Remover foto"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Limpar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={fotoPerfilUrl}
+                  onChange={(e) => {
+                    setFotoPerfilUrl(e.target.value);
+                    setPreviewAvatarError(false);
+                  }}
+                  placeholder="https://... (cole a URL da logo ou clique em Enviar Logo)"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-surface border border-border text-base sm:text-xs text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                />
+
+                {/* Preview em tempo real do cabeçalho estilo WhatsApp */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Preview em tempo real (Cabeçalho WhatsApp)
+                  </span>
+                  <div className="rounded-xl overflow-hidden border border-border shadow-sm">
+                    <div className="bg-[#075E54] text-white px-3 py-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {fotoPerfilUrl && !previewAvatarError ? (
+                          <img
+                            src={fotoPerfilUrl}
+                            alt={nomeAtendente || 'Preview'}
+                            onError={() => setPreviewAvatarError(true)}
+                            className="w-10 h-10 rounded-full object-cover border border-white/20 shrink-0 bg-emerald-800"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-full bg-emerald-600 border border-white/20 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
+                            {(nomeAtendente || 'AT')
+                              .trim()
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0]?.toUpperCase() || '')
+                              .join('') || 'AT'}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold leading-tight truncate">
+                            {nomeAtendente.trim() || 'Atendimento Oficial'}
+                          </p>
+                          <p className="text-[11px] text-emerald-200 leading-tight mt-0.5">
+                            online
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 text-white/80 shrink-0">
+                        <Phone className="w-4 h-4" />
+                        <MoreVertical className="w-4 h-4" />
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 

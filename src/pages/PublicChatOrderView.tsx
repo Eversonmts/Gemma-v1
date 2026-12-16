@@ -1,19 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Bot,
+  CalendarClock,
+  CheckCheck,
   CheckCircle2,
   FlaskConical,
   MapPin,
   MessageCircle,
-  Minus,
+  MoreVertical,
   Package,
-  Plus,
+  Phone,
   RefreshCw,
   Send,
   ShoppingBag,
-  Sparkles,
-  User,
   X,
 } from 'lucide-react';
 import { formatBRL } from '../lib/format';
@@ -30,7 +29,6 @@ import {
 } from '../lib/publicChatApi';
 import { PaymentMethod } from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
-import { GemaLogo } from '../components/ui/GemaLogo';
 
 interface PublicChatOrderViewProps {
   atendimentoSlug?: string;
@@ -52,6 +50,7 @@ interface ConfirmedOrderSummaryCard {
   cliente_telefone: string;
   endereco: string;
   bairro: string;
+  entrega_horario?: string;
   produto_nome: string;
   quantidade: number;
   valor_produtos: number;
@@ -69,11 +68,27 @@ const PAYMENT_LABELS: Record<string, string> = {
   nao_informado: 'Combinar na entrega',
 };
 
+const DELIVERY_TIME_OPTIONS = ['Hoje (Próxima rota)', 'Amanhã', 'Combinar horário'];
+
+const WHATSAPP_PATTERN_SVG = encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" fill="none"><g stroke="#075E54" stroke-opacity="0.06" stroke-width="1.2"><circle cx="16" cy="16" r="6"/><path d="M56 12l6 6-6 6-6-6z"/><path d="M14 54c4-4 10-4 14 0"/><circle cx="60" cy="58" r="5"/><path d="M36 32h8v8h-8z" transform="rotate(15 40 36)"/></g></svg>`
+);
+
 function nowTimeLabel(): string {
   return new Intl.DateTimeFormat('pt-BR', {
     hour: '2-digit',
     minute: '2-digit',
   }).format(new Date());
+}
+
+function getInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'AT';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 function normalizePaymentMethod(raw: unknown): PaymentMethod {
@@ -153,6 +168,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [submitError, setSubmitError] = useState<SupabaseErrorState | null>(null);
 
   const [config, setConfig] = useState<ConfiguracaoAtendimentoIA>(DEFAULT_CHAT_CONFIG);
+  const [avatarError, setAvatarError] = useState(false);
   const [catalogo, setCatalogo] = useState<CatalogoPublicoChatItem[]>([]);
   const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
   const [engineMode, setEngineMode] = useState<'gemini' | 'guided'>('guided');
@@ -162,7 +178,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [inputText, setInputText] = useState('');
   const [sendingAi, setSendingAi] = useState(false);
 
-  // Guided Fallback Flow State
+  // Guided Interactive Flow State
   const [guidedStep, setGuidedStep] = useState<GuidedStep>('produto');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [guidedQty, setGuidedQty] = useState<number>(1);
@@ -171,6 +187,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [guidedBairro, setGuidedBairro] = useState('');
   const [guidedOutroBairro, setGuidedOutroBairro] = useState(false);
   const [guidedEndereco, setGuidedEndereco] = useState('');
+  const [guidedHorario, setGuidedHorario] = useState(DELIVERY_TIME_OPTIONS[0]);
   const [guidedPagamento, setGuidedPagamento] = useState<PaymentMethod>('pix');
 
   const [submittingOrder, setSubmittingOrder] = useState(false);
@@ -194,6 +211,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     setLoadError(null);
     setSubmitError(null);
     setFallbackNotice(null);
+    setAvatarError(false);
     setConfirmedOrder(null);
     setGuidedStep('produto');
     setSelectedProductId('');
@@ -203,6 +221,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     setGuidedBairro('');
     setGuidedOutroBairro(false);
     setGuidedEndereco('');
+    setGuidedHorario(DELIVERY_TIME_OPTIONS[0]);
     setGuidedPagamento('pix');
 
     const res = await fetchPublicChatContext();
@@ -228,7 +247,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
     if (loadedConfig.usar_ia_google && !serverGeminiReady) {
       setFallbackNotice(
-        'IA aguardando configuração no servidor — atendimento operando no Roteiro Guiado.'
+        'IA aguardando configuração no servidor — atendimento no Roteiro Rápido.'
       );
     }
 
@@ -280,6 +299,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       cliente_telefone: string;
       endereco: string;
       bairro: string;
+      entrega_horario?: string;
       produto_id: string;
       quantidade: number;
       taxa_entrega: number;
@@ -302,11 +322,15 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         Number(Number(params.taxa_entrega ?? config.taxa_entrega_padrao_fallback).toFixed(2))
       );
 
+      const addressWithSchedule = params.entrega_horario
+        ? `${params.endereco} (${params.entrega_horario})`
+        : params.endereco;
+
       const rpcRes = await callCriarPedidoChatPublico({
         atendimento_slug: atendimentoSlug || 'loja',
         cliente_nome: params.cliente_nome,
         cliente_telefone: params.cliente_telefone,
-        endereco: params.endereco,
+        endereco: addressWithSchedule,
         bairro: params.bairro,
         produto_id: effectiveProductId,
         quantidade: qty,
@@ -342,6 +366,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         cliente_telefone: params.cliente_telefone,
         endereco: params.endereco,
         bairro: params.bairro,
+        entrega_horario: params.entrega_horario,
         produto_nome: prod?.nome || 'Produto selecionado',
         quantidade: qty,
         valor_produtos: finalProdutos,
@@ -377,7 +402,8 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 CONTEXTO DA CONVERSA:
 - Seu nome de atendimento é "${config.nome_atendente}".
 - Você já enviou a saudação inicial ao cliente: "${config.mensagem_boas_vindas}". Continue a conversa diretamente respondendo ao cliente sem repetir a saudação inicial.
-- Responda sempre em português do Brasil, de forma clara, educada, amigável e concisa (ideal para chat de celular).
+- Se o cliente escolher um kit ou produto sem informar quantidade, considere quantidade = 1 automaticamente e siga para coletar os dados de entrega (Nome completo, WhatsApp, Endereço/Bairro, Dia/Horário de entrega e Forma de pagamento), sem perguntar quantidades redundantes. Se o cliente pedir 2 ou mais unidades/kits na conversa, ajuste a quantidade normalmente.
+- Responda sempre em português do Brasil, de forma clara, educada, amigável e concisa (estilo WhatsApp no celular).
 
 CATÁLOGO ATUALIZADO EM JSON (use apenas estes produtos, IDs e preços):
 ${catalogJson}
@@ -397,11 +423,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       setEngineMode('guided');
       setFallbackNotice(
         reasonMessage ||
-          'IA indisponível no momento — continuando pelo Roteiro Guiado automático.'
+          'IA indisponível no momento — continuando pelo atendimento rápido.'
       );
       appendMessage(
         'assistant',
-        'Para agilizar seu atendimento com segurança, preparei os botões rápidos abaixo! Escolha seu produto e quantidade para finalizar seu pedido em segundos:'
+        'Para agilizar seu pedido em segundos, toque no produto ou kit desejado abaixo 👇'
       );
     },
     [appendMessage]
@@ -427,14 +453,14 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     if (engineMode !== 'gemini') {
       appendMessage(
         'assistant',
-        'Use os botões do roteiro abaixo para escolher o produto, preencher seus dados e confirmar seu pedido rapidinho!'
+        'Use as opções abaixo para concluir seu pedido rapidinho! 😊'
       );
       return;
     }
 
-    // Build Gemini message history starting from first user turn
     const firstUserIdx = nextHistory.findIndex((m) => m.role === 'user');
-    const conversationalSlice = firstUserIdx >= 0 ? nextHistory.slice(firstUserIdx) : [nextUserMsg];
+    const conversationalSlice =
+      firstUserIdx >= 0 ? nextHistory.slice(firstUserIdx) : [nextUserMsg];
     const payloadMessages = conversationalSlice.map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
       text: m.text,
@@ -456,7 +482,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         const apiMsg =
           errPayload?.error || `Erro Gemini HTTP ${response.status}`;
         setSendingAi(false);
-        switchToGuidedFallback(`Fallback automático ativado (${apiMsg}).`);
+        switchToGuidedFallback(`Atendimento rápido ativado (${apiMsg}).`);
         return;
       }
 
@@ -465,7 +491,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
       if (!rawReply) {
         setSendingAi(false);
-        switchToGuidedFallback('Resposta vazia da IA — alternado para Roteiro Guiado.');
+        switchToGuidedFallback('Resposta vazia da IA — alternado para Atendimento Rápido.');
         return;
       }
 
@@ -478,7 +504,9 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         const matchedProd =
           catalogo.find((p) => p.id === rawProdId) ||
           catalogo.find((p) =>
-            p.nome.toLowerCase().includes(String(orderJson.produto_nome || '').toLowerCase())
+            p.nome
+              .toLowerCase()
+              .includes(String(orderJson.produto_nome || '').toLowerCase())
           ) ||
           catalogo[0];
 
@@ -495,7 +523,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
         await finalizeOrderViaRpc({
           cliente_nome: String(orderJson.cliente_nome || '').trim() || 'Cliente Chat',
-          cliente_telefone: String(orderJson.cliente_telefone || '').trim() || 'Não informado',
+          cliente_telefone:
+            String(orderJson.cliente_telefone || '').trim() || 'Não informado',
           endereco: String(orderJson.endereco || '').trim() || 'A confirmar',
           bairro: bairroStr,
           produto_id: matchedProd?.id || rawProdId,
@@ -507,27 +536,21 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     } catch {
       setSendingAi(false);
       switchToGuidedFallback(
-        'Falha de conexão com o Gemini — alternado para o Roteiro Guiado automático.'
+        'Falha de conexão com a IA — alternado para o Atendimento Rápido.'
       );
     }
   };
 
-  // Guided Mode Handlers
+  // Instant product selection -> quantity = 1 -> straight to delivery details
   const handleGuidedSelectProduct = (prod: CatalogoPublicoChatItem) => {
     if (prod.estoque_disponivel <= 0) return;
     setSelectedProductId(prod.id);
     setGuidedQty(1);
-  };
-
-  const handleGuidedConfirmProduct = () => {
-    if (!selectedProduct) return;
+    appendMessage('user', `Quero o ${prod.nome} (${formatBRL(prod.preco_venda)})`);
     appendMessage(
-      'user',
-      `Quero ${guidedQty}x ${selectedProduct.nome} (${formatBRL(
-        selectedProduct.preco_venda * guidedQty
-      )})`
+      'assistant',
+      'Ótima escolha! 😊 Para enviar seu pedido, informe seu nome completo e WhatsApp.'
     );
-    appendMessage('assistant', 'Ótima escolha! Agora informe seu nome e telefone/WhatsApp.');
     setGuidedStep('dados');
   };
 
@@ -535,7 +558,10 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     e.preventDefault();
     if (!guidedNome.trim() || !guidedTelefone.trim()) return;
     appendMessage('user', `${guidedNome.trim()} · ${guidedTelefone.trim()}`);
-    appendMessage('assistant', 'Perfeito! Qual o seu bairro e endereço completo para entrega?');
+    appendMessage(
+      'assistant',
+      'Perfeito! Qual o seu bairro, endereço completo e melhor dia/horário para entrega?'
+    );
     setGuidedStep('endereco');
   };
 
@@ -551,7 +577,9 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     );
     appendMessage(
       'user',
-      `${enderecoFinal}, Bairro ${bairroFinal} (Taxa: ${formatBRL(fee)})`
+      `${enderecoFinal}, Bairro ${bairroFinal} · ${guidedHorario} (Taxa: ${formatBRL(
+        fee
+      )})`
     );
     appendMessage('assistant', 'Como você prefere realizar o pagamento na entrega?');
     setGuidedStep('pagamento');
@@ -574,6 +602,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       cliente_telefone: guidedTelefone.trim(),
       endereco: guidedEndereco.trim(),
       bairro: guidedBairro.trim(),
+      entrega_horario: guidedHorario,
       produto_id: selectedProduct.id,
       quantidade: guidedQty,
       taxa_entrega: guidedDeliveryFee,
@@ -590,9 +619,14 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       `Cliente: ${confirmedOrder.cliente_nome}`,
       `Item: ${confirmedOrder.quantidade}x ${confirmedOrder.produto_nome}`,
       `Endereço: ${confirmedOrder.endereco} - ${confirmedOrder.bairro}`,
+      confirmedOrder.entrega_horario
+        ? `Dia/Horário: ${confirmedOrder.entrega_horario}`
+        : null,
       `Taxa de entrega: ${formatBRL(confirmedOrder.taxa_entrega)}`,
       `Total: ${formatBRL(confirmedOrder.valor_total)}`,
-      `Pagamento: ${PAYMENT_LABELS[confirmedOrder.forma_pagamento] || confirmedOrder.forma_pagamento}`,
+      `Pagamento: ${
+        PAYMENT_LABELS[confirmedOrder.forma_pagamento] || confirmedOrder.forma_pagamento
+      }`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -604,110 +638,144 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     return `https://wa.me/?text=${encodeURIComponent(msg)}`;
   }, [confirmedOrder, config.whatsapp_loja]);
 
+  // Rule: Hide typing bar whenever an interactive card/form is active
+  const hasActiveInteractiveCard =
+    Boolean(confirmedOrder) || engineMode === 'guided';
+
+  const hasProfilePhoto = Boolean(config.foto_perfil_url && !avatarError);
+
   return (
     <div
       className={
         embedded
-          ? 'flex flex-col h-[78vh] max-h-[760px] w-full bg-canvas text-ink overflow-hidden'
-          : 'min-h-screen w-full max-w-full bg-canvas text-ink flex flex-col items-center justify-center sm:p-4 overflow-x-hidden'
+          ? 'flex flex-col h-[78dvh] max-h-[760px] w-full bg-[#EFEAE2] text-slate-800 overflow-hidden'
+          : 'h-[100dvh] max-h-[100dvh] w-full max-w-full bg-[#EFEAE2] sm:bg-[#DADBD3] text-slate-800 flex flex-col items-center justify-center sm:p-4 overflow-hidden'
       }
     >
       <div
         className={
           embedded
-            ? 'flex flex-col flex-1 min-h-0 w-full bg-surface'
-            : 'w-full max-w-xl h-screen sm:h-[88vh] sm:max-h-[820px] bg-surface sm:rounded-3xl sm:border sm:border-border gema-elevated-shadow flex flex-col overflow-hidden'
+            ? 'flex flex-col flex-1 min-h-0 w-full bg-[#EFEAE2] overflow-hidden'
+            : 'w-full max-w-xl h-full sm:h-[88dvh] sm:max-h-[820px] bg-[#EFEAE2] sm:rounded-2xl sm:shadow-2xl flex flex-col overflow-hidden'
         }
       >
-        {/* Header */}
-        <header className="gema-gradient text-white px-4 py-3.5 shrink-0 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-              {engineMode === 'gemini' ? (
-                <Sparkles className="w-5 h-5 text-white" />
-              ) : (
-                <Bot className="w-5 h-5 text-white" />
-              )}
-            </div>
+        {/* Fixed WhatsApp-style Green Header */}
+        <header className="shrink-0 bg-[#075E54] text-white px-3 py-2.5 shadow-sm z-10 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {hasProfilePhoto ? (
+              <img
+                src={config.foto_perfil_url || ''}
+                alt={config.nome_atendente}
+                onError={() => setAvatarError(true)}
+                className="w-10 h-10 rounded-full object-cover border border-white/20 shrink-0 bg-emerald-800"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-emerald-600 border border-white/20 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
+                {getInitials(config.nome_atendente)}
+              </div>
+            )}
+
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="font-display text-sm sm:text-base font-bold truncate">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="text-sm font-bold leading-tight text-white truncate">
                   {config.nome_atendente}
                 </h1>
                 {isTestMode && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wide shrink-0">
-                    <FlaskConical className="w-3 h-3" />
-                    Simulação
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-extrabold uppercase tracking-wide shrink-0">
+                    <FlaskConical className="w-2.5 h-2.5" />
+                    Teste
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-white/80 truncate flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block shrink-0" />
-                {engineMode === 'gemini'
-                  ? 'Atendimento Inteligente Google Gemini'
-                  : 'Atendimento Guiado Online'}
-                {atendimentoSlug && atendimentoSlug !== 'loja'
-                  ? ` · Consultor ${atendimentoSlug}`
-                  : ''}
+              <p className="text-[11px] text-emerald-200 truncate leading-tight mt-0.5">
+                {sendingAi ? (
+                  <span className="animate-pulse font-medium">digitando...</span>
+                ) : (
+                  <>
+                    online
+                    {atendimentoSlug && atendimentoSlug !== 'loja'
+                      ? ` · ${atendimentoSlug}`
+                      : ''}
+                  </>
+                )}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0 text-white/90">
+            <span
+              aria-hidden="true"
+              className="w-8 h-8 rounded-full inline-flex items-center justify-center opacity-80"
+            >
+              <Phone className="w-4 h-4" />
+            </span>
+
             <button
               type="button"
               onClick={() => void initConversation()}
               title="Reiniciar conversa"
               aria-label="Reiniciar conversa"
-              className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Reiniciar</span>
+              <RefreshCw className="w-4 h-4" />
             </button>
-            {onClosePreview && (
+
+            {onClosePreview ? (
               <button
                 type="button"
                 onClick={onClosePreview}
                 aria-label="Fechar simulação"
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center cursor-pointer transition-colors"
+                className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
+            ) : (
+              <span
+                aria-hidden="true"
+                className="w-7 h-8 rounded-full inline-flex items-center justify-center opacity-80"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </span>
             )}
           </div>
         </header>
 
         {/* Sub-banner in Test Mode or Fallback */}
         {(isTestMode || fallbackNotice) && (
-          <div className="px-4 py-2 bg-surface-2 border-b border-border flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1.5 text-muted min-w-0">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          <div className="shrink-0 px-3 py-1.5 bg-[#FFF5C4] border-b border-amber-200/80 flex items-center justify-between gap-2 text-[11px] text-amber-950">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span className="truncate">
                 {fallbackNotice ||
-                  `Modo de teste interno (?atendimento=${atendimentoSlug}&teste=1) — pedidos confirmados aqui testam o fluxo real.`}
+                  `Simulação (?atendimento=${atendimentoSlug}&teste=1)`}
               </span>
             </div>
             {engineMode === 'gemini' && (
               <button
                 type="button"
-                onClick={() => switchToGuidedFallback('Alternado manualmente para Roteiro Guiado.')}
-                className="text-primary font-semibold hover:underline cursor-pointer shrink-0"
+                onClick={() =>
+                  switchToGuidedFallback('Alternado para Roteiro Rápido.')
+                }
+                className="text-[#075E54] font-bold hover:underline cursor-pointer shrink-0"
               >
-                Testar Roteiro Guiado
+                Ver catálogo
               </button>
             )}
           </div>
         )}
 
-        {/* Chat Stream */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-4 space-y-3 bg-canvas/55">
+        {/* Central Scrollable Chat Area with WhatsApp #EFEAE2 Doodle Pattern */}
+        <div
+          className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-2 bg-[#EFEAE2]"
+          style={{
+            backgroundImage: `url("data:image/svg+xml,${WHATSAPP_PATTERN_SVG}")`,
+            backgroundRepeat: 'repeat',
+          }}
+        >
           {loading ? (
-            <div className="h-full flex flex-col items-center justify-center gap-3 text-muted py-12">
-              <GemaLogo size="sm" />
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-                <span>Conectando ao atendimento...</span>
-              </div>
+            <div className="h-full flex flex-col items-center justify-center gap-2.5 text-slate-600 py-10">
+              <div className="w-7 h-7 border-2 border-[#075E54] border-t-transparent rounded-full animate-spin" />
+              <span className="text-xs font-semibold">Conectando ao atendimento...</span>
             </div>
           ) : loadError ? (
             <div className="py-6 space-y-3">
@@ -715,7 +783,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
               <button
                 type="button"
                 onClick={() => void initConversation()}
-                className="w-full min-h-[44px] rounded-2xl gema-gradient text-white text-xs font-bold cursor-pointer"
+                className="w-full h-10 rounded-xl bg-[#075E54] text-white text-xs font-bold cursor-pointer"
               >
                 Tentar Novamente
               </button>
@@ -732,151 +800,93 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                 return (
                   <div
                     key={msg.id}
-                    className={`flex items-end gap-2 ${
-                      isUser ? 'justify-end' : 'justify-start'
-                    }`}
+                    className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                   >
-                    {!isUser && (
-                      <div className="w-7 h-7 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                        <Bot className="w-4 h-4" />
-                      </div>
-                    )}
-
                     <div
-                      className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                      className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-sm ${
                         isUser
-                          ? 'gema-gradient text-white rounded-br-sm'
-                          : 'bg-surface border border-border text-ink rounded-bl-sm'
+                          ? 'bg-[#D9FDD3] text-slate-900 rounded-tr-none ml-auto'
+                          : 'bg-white text-slate-800 rounded-tl-none'
                       }`}
                     >
                       <p>{msg.text}</p>
-                      <span
-                        className={`block text-[10px] mt-1 text-right ${
-                          isUser ? 'text-white/75' : 'text-muted'
-                        }`}
-                      >
-                        {msg.timestamp}
-                      </span>
-                    </div>
-
-                    {isUser && (
-                      <div className="w-7 h-7 rounded-xl bg-surface-2 border border-border text-muted flex items-center justify-center shrink-0">
-                        <User className="w-4 h-4" />
+                      <div className="flex items-center justify-end gap-1 mt-0.5 select-none">
+                        <span className="text-[10px] text-slate-500 tabular-nums">
+                          {msg.timestamp}
+                        </span>
+                        {isUser && (
+                          <CheckCheck
+                            className="w-3.5 h-3.5 text-[#53BDEB] shrink-0"
+                            aria-label="Lida"
+                          />
+                        )}
                       </div>
-                    )}
+                    </div>
                   </div>
                 );
               })}
 
               {sendingAi && (
-                <div className="flex items-end gap-2 justify-start">
-                  <div className="w-7 h-7 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                    <Bot className="w-4 h-4" />
-                  </div>
-                  <div className="bg-surface border border-border rounded-2xl rounded-bl-sm px-4 py-3 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-primary/70 animate-bounce" />
-                    <span className="w-2 h-2 rounded-full bg-primary/70 animate-bounce [animation-delay:150ms]" />
-                    <span className="w-2 h-2 rounded-full bg-primary/70 animate-bounce [animation-delay:300ms]" />
+                <div className="flex justify-start">
+                  <div className="bg-white rounded-2xl rounded-tl-none shadow-sm px-3.5 py-2.5 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-slate-400 animate-bounce" />
+                    <span className="w-2 h-2 rounded-full bg-slate-400 animate-bounce [animation-delay:150ms]" />
+                    <span className="w-2 h-2 rounded-full bg-slate-400 animate-bounce [animation-delay:300ms]" />
                   </div>
                 </div>
               )}
 
-              {/* GUIDED INTERACTIVE FALLBACK FLOW */}
+              {/* INTERACTIVE CARDS (Guided Flow — zero redundant quantity step) */}
               {engineMode === 'guided' && !confirmedOrder && (
-                <div className="pt-2 space-y-3">
+                <div className="pt-1 space-y-2.5">
                   {guidedStep === 'produto' && (
-                    <div className="p-3.5 rounded-2xl bg-surface border border-border space-y-3 gema-card-shadow">
+                    <div className="p-3 rounded-2xl bg-white border border-slate-200/80 shadow-sm space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold text-ink flex items-center gap-1.5">
-                          <Package className="w-4 h-4 text-primary" />
-                          Escolha seu produto ou kit
+                        <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Package className="w-4 h-4 text-[#075E54]" />
+                          Toque no produto ou kit desejado
                         </p>
-                        <span className="text-[11px] text-muted">
-                          {catalogo.length} disponíveis
+                        <span className="text-[11px] text-slate-500 font-medium">
+                          {catalogo.length} opções
                         </span>
                       </div>
 
                       {catalogo.length === 0 ? (
-                        <p className="text-xs text-muted">
+                        <p className="text-xs text-slate-500">
                           Nenhum produto ativo encontrado no catálogo público.
                         </p>
                       ) : (
-                        <div className="grid grid-cols-1 gap-2">
+                        <div className="grid grid-cols-1 gap-1.5">
                           {catalogo.map((prod) => {
                             const outOfStock = prod.estoque_disponivel <= 0;
-                            const selected = selectedProductId === prod.id;
                             return (
                               <button
                                 key={prod.id}
                                 type="button"
                                 disabled={outOfStock}
                                 onClick={() => handleGuidedSelectProduct(prod)}
-                                className={`min-h-[54px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all ${
+                                className={`min-h-[50px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-all ${
                                   outOfStock
-                                    ? 'bg-surface-2 border-border opacity-50 cursor-not-allowed'
-                                    : selected
-                                    ? 'border-primary bg-primary-soft shadow-xs cursor-pointer'
-                                    : 'bg-surface-2/60 border-border hover:border-primary/40 cursor-pointer'
+                                    ? 'bg-slate-100 border-slate-200 opacity-50 cursor-not-allowed'
+                                    : 'bg-[#F7FAF8] border-emerald-200/80 hover:border-[#00A884] hover:bg-[#E7FCEB] active:scale-[0.99] cursor-pointer'
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <p className="text-xs sm:text-sm font-bold text-ink truncate">
+                                  <p className="text-xs sm:text-sm font-bold text-slate-800 truncate">
                                     {prod.nome}
                                   </p>
-                                  <p className="text-[11px] text-muted">
+                                  <p className="text-[11px] text-slate-500">
                                     {outOfStock
                                       ? 'Sem estoque'
-                                      : `${prod.estoque_disponivel} em estoque`}
+                                      : `${prod.estoque_disponivel} disponíveis · Toque para pedir`}
                                   </p>
                                 </div>
-                                <strong className="font-mono-num text-sm font-extrabold text-primary shrink-0">
+                                <strong className="font-mono-num text-sm font-extrabold text-[#075E54] shrink-0">
                                   {formatBRL(prod.preco_venda)}
                                 </strong>
                               </button>
                             );
                           })}
-                        </div>
-                      )}
-
-                      {selectedProduct && (
-                        <div className="pt-2 border-t border-border flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-muted">Qtd:</span>
-                            <button
-                              type="button"
-                              onClick={() => setGuidedQty((q) => Math.max(1, q - 1))}
-                              className="w-9 h-9 rounded-xl border border-border bg-surface-2 flex items-center justify-center cursor-pointer"
-                              aria-label="Diminuir quantidade"
-                            >
-                              <Minus className="w-4 h-4" />
-                            </button>
-                            <span className="font-mono-num text-sm font-bold w-6 text-center">
-                              {guidedQty}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setGuidedQty((q) =>
-                                  Math.min(
-                                    Math.max(1, selectedProduct.estoque_disponivel),
-                                    q + 1
-                                  )
-                                )
-                              }
-                              className="w-9 h-9 rounded-xl border border-border bg-surface-2 flex items-center justify-center cursor-pointer"
-                              aria-label="Aumentar quantidade"
-                            >
-                              <Plus className="w-4 h-4" />
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={handleGuidedConfirmProduct}
-                            className="min-h-[42px] px-4 rounded-xl gema-gradient text-white text-xs font-bold cursor-pointer shadow-sm"
-                          >
-                            Continuar ({formatBRL(selectedProduct.preco_venda * guidedQty)})
-                          </button>
                         </div>
                       )}
                     </div>
@@ -885,37 +895,39 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   {guidedStep === 'dados' && (
                     <form
                       onSubmit={handleGuidedConfirmDados}
-                      className="p-3.5 rounded-2xl bg-surface border border-border space-y-3 gema-card-shadow"
+                      className="p-3 rounded-2xl bg-white border border-slate-200/80 shadow-sm space-y-2.5"
                     >
-                      <p className="text-xs font-bold text-ink">Seus dados para entrega</p>
+                      <p className="text-xs font-bold text-slate-800">
+                        Seus dados para entrega
+                      </p>
                       <input
                         type="text"
                         required
                         placeholder="Nome completo"
                         value={guidedNome}
                         onChange={(e) => setGuidedNome(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
+                        className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm text-slate-800 outline-none focus:border-[#00A884]"
                       />
                       <input
                         type="tel"
                         required
                         inputMode="tel"
-                        placeholder="WhatsApp / Telefone com DDD"
+                        placeholder="WhatsApp com DDD"
                         value={guidedTelefone}
                         onChange={(e) => setGuidedTelefone(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
+                        className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm text-slate-800 outline-none focus:border-[#00A884]"
                       />
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={() => setGuidedStep('produto')}
-                          className="min-h-[42px] px-3.5 rounded-xl border border-border text-xs font-semibold text-muted cursor-pointer"
+                          className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600 cursor-pointer"
                         >
-                          Voltar
+                          Trocar Kit
                         </button>
                         <button
                           type="submit"
-                          className="flex-1 min-h-[42px] rounded-xl gema-gradient text-white text-xs font-bold cursor-pointer"
+                          className="flex-1 h-10 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs font-bold cursor-pointer"
                         >
                           Continuar para Endereço
                         </button>
@@ -926,17 +938,17 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   {guidedStep === 'endereco' && (
                     <form
                       onSubmit={handleGuidedConfirmEndereco}
-                      className="p-3.5 rounded-2xl bg-surface border border-border space-y-3 gema-card-shadow"
+                      className="p-3 rounded-2xl bg-white border border-slate-200/80 shadow-sm space-y-2.5"
                     >
-                      <p className="text-xs font-bold text-ink flex items-center gap-1.5">
-                        <MapPin className="w-4 h-4 text-primary" />
-                        Bairro e Endereço
+                      <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 text-[#075E54]" />
+                        Endereço e Horário de Entrega
                       </p>
 
                       {taxas.length > 0 && (
-                        <div className="space-y-1.5">
-                          <span className="block text-[11px] font-semibold text-muted">
-                            Selecione seu bairro/região:
+                        <div className="space-y-1">
+                          <span className="block text-[11px] font-semibold text-slate-500">
+                            Selecione seu bairro:
                           </span>
                           <div className="flex flex-wrap gap-1.5">
                             {taxas.map((t) => {
@@ -952,10 +964,10 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                                     setGuidedOutroBairro(false);
                                     setGuidedBairro(t.bairro_ou_regiao);
                                   }}
-                                  className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
                                     active
-                                      ? 'bg-primary text-white border-primary'
-                                      : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                                      ? 'bg-[#075E54] text-white border-[#075E54]'
+                                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-[#00A884]'
                                   }`}
                                 >
                                   {t.bairro_ou_regiao} · {formatBRL(t.valor_taxa)}
@@ -968,13 +980,13 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                                 setGuidedOutroBairro(true);
                                 setGuidedBairro('');
                               }}
-                              className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                              className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
                                 guidedOutroBairro
-                                  ? 'bg-primary text-white border-primary'
-                                  : 'bg-surface-2 border-border text-muted hover:text-ink'
+                                  ? 'bg-[#075E54] text-white border-[#075E54]'
+                                  : 'bg-slate-50 border-slate-300 text-slate-600'
                               }`}
                             >
-                              Outro bairro ({formatBRL(config.taxa_entrega_padrao_fallback)})
+                              Outro ({formatBRL(config.taxa_entrega_padrao_fallback)})
                             </button>
                           </div>
                         </div>
@@ -987,7 +999,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                           placeholder="Digite o nome do seu bairro"
                           value={guidedBairro}
                           onChange={(e) => setGuidedBairro(e.target.value)}
-                          className="w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
+                          className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm text-slate-800 outline-none focus:border-[#00A884]"
                         />
                       )}
 
@@ -997,12 +1009,35 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                         placeholder="Rua, número e complemento / referência"
                         value={guidedEndereco}
                         onChange={(e) => setGuidedEndereco(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
+                        className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm text-slate-800 outline-none focus:border-[#00A884]"
                       />
 
-                      <div className="flex items-center justify-between text-xs bg-surface-2 px-3 py-2 rounded-xl border border-border">
-                        <span className="text-muted">Taxa de entrega estimada:</span>
-                        <strong className="font-mono-num text-ink">
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                          <CalendarClock className="w-3.5 h-3.5 text-[#075E54]" />
+                          Dia / Horário de entrega:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {DELIVERY_TIME_OPTIONS.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setGuidedHorario(opt)}
+                              className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                guidedHorario === opt
+                                  ? 'bg-[#D9FDD3] border-[#00A884] text-[#075E54]'
+                                  : 'bg-slate-50 border-slate-300 text-slate-600'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+                        <span className="text-slate-600">Taxa de entrega:</span>
+                        <strong className="font-mono-num text-slate-900">
                           {formatBRL(guidedDeliveryFee)}
                         </strong>
                       </div>
@@ -1011,14 +1046,14 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                         <button
                           type="button"
                           onClick={() => setGuidedStep('dados')}
-                          className="min-h-[42px] px-3.5 rounded-xl border border-border text-xs font-semibold text-muted cursor-pointer"
+                          className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600 cursor-pointer"
                         >
                           Voltar
                         </button>
                         <button
                           type="submit"
                           disabled={!guidedBairro.trim() || !guidedEndereco.trim()}
-                          className="flex-1 min-h-[42px] rounded-xl gema-gradient text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          className="flex-1 h-10 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
                           Escolher Pagamento
                         </button>
@@ -1027,9 +1062,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   )}
 
                   {guidedStep === 'pagamento' && (
-                    <div className="p-3.5 rounded-2xl bg-surface border border-border space-y-2.5 gema-card-shadow">
-                      <p className="text-xs font-bold text-ink">Forma de pagamento</p>
-                      <div className="grid grid-cols-2 gap-2">
+                    <div className="p-3 rounded-2xl bg-white border border-slate-200/80 shadow-sm space-y-2">
+                      <p className="text-xs font-bold text-slate-800">
+                        Forma de pagamento
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
                         {(
                           [
                             { id: 'pix', label: 'Pix' },
@@ -1042,7 +1079,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                             key={pm.id}
                             type="button"
                             onClick={() => handleGuidedSelectPayment(pm.id)}
-                            className="min-h-[44px] px-3 rounded-xl border border-border bg-surface-2 hover:border-primary hover:bg-primary-soft text-xs font-bold text-ink cursor-pointer transition-colors"
+                            className="h-10 px-3 rounded-xl border border-slate-300 bg-slate-50 hover:border-[#00A884] hover:bg-[#D9FDD3] text-xs font-bold text-slate-800 cursor-pointer transition-colors"
                           >
                             {pm.label}
                           </button>
@@ -1052,35 +1089,40 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   )}
 
                   {guidedStep === 'revisao' && selectedProduct && (
-                    <div className="p-4 rounded-2xl bg-surface border border-primary/40 space-y-3 gema-card-shadow">
+                    <div className="p-3.5 rounded-2xl bg-white border border-[#00A884]/50 shadow-sm space-y-2.5">
                       <div className="flex items-center gap-2">
-                        <ShoppingBag className="w-4 h-4 text-primary" />
-                        <p className="text-xs font-bold text-ink">Revisão do Pedido</p>
+                        <ShoppingBag className="w-4 h-4 text-[#075E54]" />
+                        <p className="text-xs font-bold text-slate-800">
+                          Revisão Final do Pedido
+                        </p>
                       </div>
-                      <div className="text-xs space-y-1 text-muted">
+                      <div className="text-xs space-y-1 text-slate-600">
                         <p>
-                          <strong className="text-ink">Item:</strong> {guidedQty}x{' '}
+                          <strong className="text-slate-900">Item:</strong> {guidedQty}x{' '}
                           {selectedProduct.nome} (
                           {formatBRL(selectedProduct.preco_venda * guidedQty)})
                         </p>
                         <p>
-                          <strong className="text-ink">Cliente:</strong> {guidedNome} ·{' '}
-                          {guidedTelefone}
+                          <strong className="text-slate-900">Cliente:</strong> {guidedNome}{' '}
+                          · {guidedTelefone}
                         </p>
                         <p>
-                          <strong className="text-ink">Endereço:</strong> {guidedEndereco},{' '}
-                          {guidedBairro}
+                          <strong className="text-slate-900">Endereço:</strong>{' '}
+                          {guidedEndereco}, {guidedBairro}
                         </p>
                         <p>
-                          <strong className="text-ink">Taxa de entrega:</strong>{' '}
-                          {formatBRL(guidedDeliveryFee)}
+                          <strong className="text-slate-900">Entrega:</strong>{' '}
+                          {guidedHorario} ({formatBRL(guidedDeliveryFee)})
                         </p>
                         <p>
-                          <strong className="text-ink">Pagamento:</strong>{' '}
+                          <strong className="text-slate-900">Pagamento:</strong>{' '}
                           {PAYMENT_LABELS[guidedPagamento] || guidedPagamento}
                         </p>
-                        <p className="pt-1 text-sm font-extrabold text-primary font-mono-num">
-                          Total: {formatBRL(selectedProduct.preco_venda * guidedQty + guidedDeliveryFee)}
+                        <p className="pt-1 text-sm font-extrabold text-[#075E54] font-mono-num">
+                          Total:{' '}
+                          {formatBRL(
+                            selectedProduct.preco_venda * guidedQty + guidedDeliveryFee
+                          )}
                         </p>
                       </div>
 
@@ -1089,7 +1131,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                           type="button"
                           disabled={submittingOrder}
                           onClick={() => setGuidedStep('pagamento')}
-                          className="min-h-[44px] px-3.5 rounded-xl border border-border text-xs font-semibold text-muted cursor-pointer"
+                          className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600 cursor-pointer"
                         >
                           Alterar
                         </button>
@@ -1097,7 +1139,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                           type="button"
                           disabled={submittingOrder}
                           onClick={() => void handleGuidedFinalSubmit()}
-                          className="flex-1 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                          className="flex-1 h-10 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
                         >
                           {submittingOrder ? 'Enviando pedido...' : '✅ Confirmar Pedido'}
                         </button>
@@ -1109,49 +1151,52 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
               {/* CONFIRMED ORDER SUCCESS CARD */}
               {confirmedOrder && (
-                <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/45 border border-emerald-300 dark:border-emerald-700/70 space-y-3 gema-card-shadow">
+                <div className="p-3.5 rounded-2xl bg-white border border-emerald-300 shadow-sm space-y-2.5">
                   <div className="flex items-start gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                      <CheckCircle2 className="w-5 h-5" />
+                    <div className="w-8 h-8 rounded-full bg-[#00A884] text-white flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <h2 className="font-display text-sm sm:text-base font-extrabold text-emerald-950 dark:text-emerald-100">
-                        ✅ Pedido Confirmado e Enviado para Separação!
+                      <h2 className="text-sm font-extrabold text-slate-900">
+                        Pedido Confirmado!
                       </h2>
                       {confirmedOrder.pedido_id && (
-                        <p className="text-[11px] font-mono-num text-emerald-800 dark:text-emerald-300">
+                        <p className="text-[11px] font-mono-num text-emerald-700">
                           Código: #{confirmedOrder.pedido_id.slice(0, 8)}
                         </p>
                       )}
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-surface/90 border border-emerald-200 dark:border-emerald-800/60 text-xs space-y-1 text-ink">
+                  <div className="p-2.5 rounded-xl bg-[#F0F2F5] text-xs space-y-1 text-slate-700">
                     <p>
-                      <span className="text-muted">Produto:</span>{' '}
-                      <strong>
+                      <span className="text-slate-500">Produto:</span>{' '}
+                      <strong className="text-slate-900">
                         {confirmedOrder.quantidade}x {confirmedOrder.produto_nome}
                       </strong>{' '}
                       ({formatBRL(confirmedOrder.valor_produtos)})
                     </p>
                     <p>
-                      <span className="text-muted">Cliente:</span>{' '}
-                      <strong>{confirmedOrder.cliente_nome}</strong> ·{' '}
-                      {confirmedOrder.cliente_telefone}
+                      <span className="text-slate-500">Cliente:</span>{' '}
+                      <strong className="text-slate-900">
+                        {confirmedOrder.cliente_nome}
+                      </strong>{' '}
+                      · {confirmedOrder.cliente_telefone}
                     </p>
                     <p>
-                      <span className="text-muted">Entrega:</span> {confirmedOrder.endereco} —{' '}
-                      {confirmedOrder.bairro} ({formatBRL(confirmedOrder.taxa_entrega)})
+                      <span className="text-slate-500">Entrega:</span>{' '}
+                      {confirmedOrder.endereco} — {confirmedOrder.bairro} (
+                      {formatBRL(confirmedOrder.taxa_entrega)})
                     </p>
                     <p>
-                      <span className="text-muted">Pagamento:</span>{' '}
-                      <strong>
+                      <span className="text-slate-500">Pagamento:</span>{' '}
+                      <strong className="text-slate-900">
                         {PAYMENT_LABELS[confirmedOrder.forma_pagamento] ||
                           confirmedOrder.forma_pagamento}
                       </strong>
                     </p>
-                    <p className="pt-1 text-sm font-extrabold font-mono-num text-emerald-700 dark:text-emerald-300">
-                      Total do Pedido: {formatBRL(confirmedOrder.valor_total)}
+                    <p className="pt-1 text-sm font-extrabold font-mono-num text-[#075E54]">
+                      Total: {formatBRL(confirmedOrder.valor_total)}
                     </p>
                   </div>
 
@@ -1161,18 +1206,18 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                         href={whatsappUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                        className="flex-1 h-10 px-3 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <MessageCircle className="w-4 h-4" />
-                        Abrir WhatsApp da Loja
+                        Enviar no WhatsApp da Loja
                       </a>
                     )}
                     <button
                       type="button"
                       onClick={() => void initConversation()}
-                      className="min-h-[44px] px-4 rounded-xl border border-border bg-surface text-xs font-semibold text-ink hover:bg-surface-2 cursor-pointer"
+                      className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
-                      Fazer Novo Pedido
+                      Novo Pedido
                     </button>
                   </div>
                 </div>
@@ -1183,33 +1228,31 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
           )}
         </div>
 
-        {/* Bottom Text Composer (active in Gemini mode or general replies) */}
-        {!loading && !loadError && !confirmedOrder && (
+        {/* Fixed Footer: Hidden completely whenever an interactive card/form is active */}
+        {!loading && !loadError && !hasActiveInteractiveCard ? (
           <form
             onSubmit={handleSendUserMessage}
-            className="p-3 bg-surface border-t border-border flex items-center gap-2 shrink-0"
+            className="shrink-0 bg-[#EFEAE2] px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center gap-2"
           >
             <input
               type="text"
               disabled={sendingAi || submittingOrder}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder={
-                engineMode === 'gemini'
-                  ? 'Digite sua mensagem ou dúvida...'
-                  : 'Ou digite uma mensagem...'
-              }
-              className="flex-1 min-w-0 min-h-[44px] px-4 py-2 bg-surface-2 border border-border rounded-2xl text-base sm:text-sm text-ink placeholder:text-muted outline-none focus:border-primary"
+              placeholder="Mensagem"
+              className="flex-1 min-w-0 h-10 bg-white rounded-full px-4 py-2 text-base text-slate-800 placeholder:text-slate-400 shadow-sm outline-none border border-transparent focus:border-[#00A884]/40"
             />
             <button
               type="submit"
               disabled={!inputText.trim() || sendingAi || submittingOrder}
               aria-label="Enviar mensagem"
-              className="min-h-[44px] min-w-[44px] px-4 rounded-2xl gema-gradient text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 shadow-sm"
+              className="bg-[#00A884] hover:bg-[#008f70] text-white w-10 h-10 rounded-full inline-flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0 shadow-sm transition-colors"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-4 h-4 translate-x-[1px]" />
             </button>
           </form>
+        ) : (
+          <div className="shrink-0 pb-[env(safe-area-inset-bottom)] bg-[#EFEAE2]" />
         )}
       </div>
     </div>

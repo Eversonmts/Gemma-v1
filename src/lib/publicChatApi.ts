@@ -5,6 +5,7 @@ import { supabase } from './supabase';
 export interface ConfiguracaoAtendimentoIA {
   id: number;
   nome_atendente: string;
+  foto_perfil_url?: string | null;
   usar_ia_google: boolean;
   mensagem_boas_vindas: string;
   prompt_instrucoes_vendas: string;
@@ -72,6 +73,7 @@ Nunca invente produtos, preços ou taxas fora dos dados informados.`;
 export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   id: 1,
   nome_atendente: 'Atendimento Oficial',
+  foto_perfil_url: null,
   usar_ia_google: false,
   mensagem_boas_vindas:
     'Olá! Seja bem-vindo(a)! 😊 Estou aqui para te ajudar a fazer seu pedido rapidinho. Qual produto ou kit você gostaria de pedir hoje?',
@@ -96,6 +98,8 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
     id: Number(raw.id ?? 1) || 1,
     nome_atendente:
       String(raw.nome_atendente || '').trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
+    foto_perfil_url:
+      String(raw.foto_perfil_url || raw.avatar_url || raw.logo_url || '').trim() || null,
     usar_ia_google: Boolean(raw.usar_ia_google),
     mensagem_boas_vindas:
       String(raw.mensagem_boas_vindas || '').trim() ||
@@ -146,6 +150,7 @@ export async function saveAdminChatConfig(
     const payload = {
       id: 1,
       nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
+      foto_perfil_url: input.foto_perfil_url ? input.foto_perfil_url.trim() : null,
       usar_ia_google: Boolean(input.usar_ia_google),
       mensagem_boas_vindas:
         input.mensagem_boas_vindas.trim() || DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
@@ -351,6 +356,20 @@ export async function fetchPublicChatContext(): Promise<
         configRow = fallbackRes.data as Record<string, any>;
       } else if (configRes.error) {
         return { ok: false, error: extractSupabaseError(configRes.error) };
+      }
+    } else if (configRow.foto_perfil_url === undefined) {
+      // View configuracao_chat_publico may not yet expose foto_perfil_url; enrich quietly if readable
+      const photoRes = await supabase
+        .from('configuracao_atendimento_ia')
+        .select('foto_perfil_url')
+        .eq('id', 1)
+        .limit(1)
+        .maybeSingle();
+      if (!photoRes.error && photoRes.data) {
+        configRow = {
+          ...configRow,
+          foto_perfil_url: (photoRes.data as Record<string, any>).foto_perfil_url ?? null,
+        };
       }
     }
 
