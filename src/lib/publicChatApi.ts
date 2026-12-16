@@ -6,7 +6,6 @@ export interface ConfiguracaoAtendimentoIA {
   id: number;
   nome_atendente: string;
   usar_ia_google: boolean;
-  gemini_api_key: string;
   mensagem_boas_vindas: string;
   prompt_instrucoes_vendas: string;
   taxa_entrega_padrao_fallback: number;
@@ -74,7 +73,6 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   id: 1,
   nome_atendente: 'Atendimento Oficial',
   usar_ia_google: false,
-  gemini_api_key: '',
   mensagem_boas_vindas:
     'Olá! Seja bem-vindo(a)! 😊 Estou aqui para te ajudar a fazer seu pedido rapidinho. Qual produto ou kit você gostaria de pedir hoje?',
   prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
@@ -99,7 +97,6 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
     nome_atendente:
       String(raw.nome_atendente || '').trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
     usar_ia_google: Boolean(raw.usar_ia_google),
-    gemini_api_key: String(raw.gemini_api_key || ''),
     mensagem_boas_vindas:
       String(raw.mensagem_boas_vindas || '').trim() ||
       DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
@@ -150,7 +147,6 @@ export async function saveAdminChatConfig(
       id: 1,
       nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
       usar_ia_google: Boolean(input.usar_ia_google),
-      gemini_api_key: input.gemini_api_key.trim() || null,
       mensagem_boas_vindas:
         input.mensagem_boas_vindas.trim() || DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
       prompt_instrucoes_vendas:
@@ -400,33 +396,14 @@ export async function fetchPublicChatContext(): Promise<
   }
 }
 
-export async function fetchGeminiChatApiKey(): Promise<string> {
+export async function fetchServerGeminiStatus(): Promise<boolean> {
   try {
-    const { data, error } = await supabase.rpc('obter_chave_gemini_chat');
-    if (error || data === null || data === undefined) return '';
-
-    if (typeof data === 'string') {
-      return data.trim();
-    }
-    if (Array.isArray(data) && data.length > 0) {
-      const first = data[0];
-      if (typeof first === 'string') return first.trim();
-      if (first && typeof first === 'object') {
-        const obj = first as Record<string, unknown>;
-        return String(
-          obj.gemini_api_key || obj.obter_chave_gemini_chat || obj.api_key || obj.key || obj.chave || ''
-        ).trim();
-      }
-    }
-    if (typeof data === 'object') {
-      const obj = data as Record<string, unknown>;
-      return String(
-        obj.gemini_api_key || obj.obter_chave_gemini_chat || obj.api_key || obj.key || obj.chave || ''
-      ).trim();
-    }
-    return '';
+    const res = await fetch('/api/gemini/status');
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.configured);
   } catch {
-    return '';
+    return false;
   }
 }
 

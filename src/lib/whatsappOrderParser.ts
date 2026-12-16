@@ -1,6 +1,5 @@
 import { Cliente, PaymentMethod, Produto } from '../types/gema';
 import { cleanPhoneDigits, phonesMatch, shiftISO, todayISO } from './format';
-import { fetchGeminiChatApiKey } from './publicChatApi';
 
 export interface ParsedWhatsAppOrder {
   cliente_id_existente: string | null;
@@ -460,34 +459,6 @@ export function parseWhatsAppOrderWithRegex(
   };
 }
 
-function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const cleaned = raw
-    .trim()
-    .replace(/^```(?:json)?/i, '')
-    .replace(/```$/i, '')
-    .trim();
-  try {
-    const parsed = JSON.parse(cleaned);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        const parsed = JSON.parse(cleaned.slice(start, end + 1));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
 export async function parseWhatsAppOrderSummary(
   rawText: string,
   activeProducts: Produto[],
@@ -495,110 +466,45 @@ export async function parseWhatsAppOrderSummary(
 ): Promise<ParsedWhatsAppOrder> {
   const regexFallback = parseWhatsAppOrderWithRegex(rawText, activeProducts, clients);
 
-  let apiKey = '';
-  try {
-    apiKey = await fetchGeminiChatApiKey();
-  } catch {
-    apiKey = '';
-  }
-
-  if (!apiKey || apiKey.trim().length <= 10) {
-    return regexFallback;
-  }
-
   const today = todayISO();
   const tomorrow = shiftISO(today, 1);
 
-  const catalogContext = activeProducts.map((p) => ({
-    id: p.id,
-    nome: p.variacao ? `${p.nome} (${p.variacao})` : p.nome,
-    preco_venda: Number(p.preco_venda) || 0,
-    tipo_produto: p.tipo_produto || 'raiz',
-    quantidade_por_kit: Number(p.quantidade_por_kit) || 1,
-  }));
-
-  const clientsContext = clients.slice(0, 250).map((c) => ({
-    id: c.id,
-    nome: c.nome,
-    telefone: c.telefone || '',
-    endereco: c.endereco || '',
-    bairro: c.bairro || '',
-  }));
-
-  const systemPrompt = `Você é um extrator estruturado de pedidos de WhatsApp para um sistema comercial.
-Data de hoje (referência local): ${today}
-Data de amanhã: ${tomorrow}
-
-CATÁLOGO DE PRODUTOS ATIVOS (JSON):
-${JSON.stringify(catalogContext)}
-
-CLIENTES CADASTRADOS (JSON):
-${JSON.stringify(clientsContext)}
-
-REGRAS OBRIGATÓRIAS:
-1. Retorne ESTRITAMENTE um único objeto JSON válido, sem texto extra nem markdown.
-2. Formato exato do JSON:
-{
-  "cliente_id_existente": "UUID do cliente ou null",
-  "cliente_nome": "Nome extraído",
-  "cliente_telefone": "Telefone extraído ou string vazia",
-  "endereco": "Rua, número e complemento/bairro extraídos",
-  "bairro": "Bairro extraído ou string vazia",
-  "produto_id": "UUID do produto/kit mais compatível do catálogo ou null",
-  "quantidade_itens": 1,
-  "valor_produtos": 100.00,
-  "taxa_entrega": 10.00,
-  "forma_pagamento": "pix | dinheiro | cartao | fiado | nao_informado",
-  "data_entrega_iso": "YYYY-MM-DD ou null",
-  "observacoes_entrega": "Ex: Entrega: amanhã após 17h30"
-}
-3. REGRA CRÍTICA PARA KITS: Se o texto disser algo como "Produto: Kit 04 Galinhas Caipiras" e "Quantidade: 4 galinhas" (indicando a quantidade de itens dentro do kit) e o "Valor dos produtos" for R$ 100,00 (igual a 1x o preco_venda do Kit 04), você DEVE retornar "quantidade_itens": 1 (1 unidade do Kit), e NÃO 4! Confira sempre pelo preco_venda e quantidade_por_kit.
-4. Para data_entrega_iso: se o texto disser "amanhã", use "${tomorrow}". Se disser "hoje", use "${today}". Se não mencionar data, use null.
-5. Em observacoes_entrega, preserve detalhes úteis de horário/agendamento/troco (ex.: "Entrega: amanhã após 17h30").`;
-
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        apiKey.trim()
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPrompt }],
-          },
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Extraia os dados estruturados deste resumo de pedido:\n\n${rawText}`,
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.1,
-            maxOutputTokens: 1024,
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
-    );
+    const response = await fetch('/api/gemini/parse-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rawText,
+        activeProducts: activeProducts.map((p) => ({
+          id: p.id,
+          nome: p.nome,
+          variacao: p.variacao,
+          preco_venda: Number(p.preco_venda) || 0,
+          tipo_produto: p.tipo_produto || 'raiz',
+          quantidade_por_kit: Number(p.quantidade_por_kit) || 1,
+        })),
+        clients: clients.slice(0, 250).map((c) => ({
+          id: c.id,
+          nome: c.nome,
+          telefone: c.telefone || '',
+          endereco: c.endereco || '',
+          bairro: c.bairro || '',
+        })),
+        today,
+        tomorrow,
+      }),
+    });
 
     if (!response.ok) {
       return regexFallback;
     }
 
     const json = await response.json();
-    const rawReply: string =
-      json?.candidates?.[0]?.content?.parts
-        ?.map((part: { text?: string }) => part?.text || '')
-        .join('')
-        .trim() || '';
+    const extracted =
+      json?.parsed && typeof json.parsed === 'object' && !Array.isArray(json.parsed)
+        ? (json.parsed as Record<string, unknown>)
+        : null;
 
-    const extracted = extractJsonObject(rawReply);
     if (!extracted) {
       return regexFallback;
     }

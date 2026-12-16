@@ -4,8 +4,6 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
   FlaskConical,
   Link2,
   MapPin,
@@ -56,8 +54,6 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
   // Editable form state (configuracao_atendimento_ia where id = 1)
   const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
   const [usarIaGoogle, setUsarIaGoogle] = useState(false);
-  const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [showApiKey, setShowApiKey] = useState(false);
   const [mensagemBoasVindas, setMensagemBoasVindas] = useState(
     DEFAULT_CHAT_CONFIG.mensagem_boas_vindas
   );
@@ -88,7 +84,6 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
   const applyConfigToForm = useCallback((cfg: ConfiguracaoAtendimentoIA) => {
     setNomeAtendente(cfg.nome_atendente);
     setUsarIaGoogle(cfg.usar_ia_google);
-    setGeminiApiKey(cfg.gemini_api_key || '');
     setMensagemBoasVindas(cfg.mensagem_boas_vindas);
     setPromptInstrucoes(cfg.prompt_instrucoes_vendas || DEFAULT_SALES_PROMPT);
     setTaxaFallbackInput(
@@ -142,16 +137,9 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
     const safeFallback =
       Number.isFinite(parsedFallback) && parsedFallback >= 0 ? parsedFallback : 0;
 
-    if (usarIaGoogle && !geminiApiKey.trim()) {
-      toast('IA ativada sem chave informada — o chat usará a chave do servidor se disponível ou o Roteiro Guiado.', {
-        icon: 'ℹ️',
-      });
-    }
-
     const res = await saveAdminChatConfig({
       nome_atendente: nomeAtendente,
       usar_ia_google: usarIaGoogle,
-      gemini_api_key: geminiApiKey,
       mensagem_boas_vindas: mensagemBoasVindas,
       prompt_instrucoes_vendas: promptInstrucoes,
       taxa_entrega_padrao_fallback: safeFallback,
@@ -297,8 +285,8 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
             🤖 Atendimento IA &amp; Links de Venda
           </h2>
           <p className="text-xs sm:text-sm text-white/85 max-w-2xl leading-relaxed">
-            Configure o roteiro do vendedor virtual com Google Gemini gratuito (
-            <span className="font-mono font-semibold">gemini-2.5-flash</span>), gerencie
+            Configure o roteiro do vendedor virtual com inteligência artificial integrada no servidor (
+            <span className="font-semibold">Google Gemini</span>), gerencie
             taxas por bairro e compartilhe links exclusivos para clientes fecharem pedidos sem login.
           </p>
         </div>
@@ -425,46 +413,6 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                     }`}
                   />
                 </button>
-              </div>
-
-              {/* Gemini API Key */}
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-muted">
-                    Chave API Gratuita do Google AI Studio
-                  </label>
-                  <a
-                    href="https://aistudio.google.com/apikey"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
-                  >
-                    <span>Obter chave gratuita em aistudio.google.com</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showApiKey ? 'text' : 'password'}
-                    value={geminiApiKey}
-                    onChange={(e) => setGeminiApiKey(e.target.value)}
-                    placeholder="Cole sua chave AIza..."
-                    autoComplete="off"
-                    className="w-full min-h-[44px] pl-3.5 pr-12 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey((prev) => !prev)}
-                    aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-muted hover:text-ink hover:bg-surface cursor-pointer"
-                  >
-                    {showApiKey ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
               </div>
 
               {/* Mensagem de Boas-vindas */}

@@ -22,8 +22,8 @@ import {
   CatalogoPublicoChatItem,
   ConfiguracaoAtendimentoIA,
   DEFAULT_CHAT_CONFIG,
-  fetchGeminiChatApiKey,
   fetchPublicChatContext,
+  fetchServerGeminiStatus,
   PublicChatCreatedOrderResult,
   resolveDeliveryFeeForBairro,
   TaxaEntregaBairro,
@@ -155,7 +155,6 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [config, setConfig] = useState<ConfiguracaoAtendimentoIA>(DEFAULT_CHAT_CONFIG);
   const [catalogo, setCatalogo] = useState<CatalogoPublicoChatItem[]>([]);
   const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
-  const [geminiApiKey, setGeminiApiKey] = useState<string>('');
   const [engineMode, setEngineMode] = useState<'gemini' | 'guided'>('guided');
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
@@ -220,21 +219,16 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     setCatalogo(loadedCat);
     setTaxas(loadedTaxas);
 
-    let key = '';
+    let serverGeminiReady = false;
     if (loadedConfig.usar_ia_google) {
-      key = await fetchGeminiChatApiKey();
-      if (!key && loadedConfig.gemini_api_key) {
-        key = loadedConfig.gemini_api_key.trim();
-      }
+      serverGeminiReady = await fetchServerGeminiStatus();
     }
 
-    setGeminiApiKey(key);
-    const canUseGemini = Boolean(loadedConfig.usar_ia_google && key.length > 10);
-    setEngineMode(canUseGemini ? 'gemini' : 'guided');
+    setEngineMode(serverGeminiReady ? 'gemini' : 'guided');
 
-    if (loadedConfig.usar_ia_google && !key) {
+    if (loadedConfig.usar_ia_google && !serverGeminiReady) {
       setFallbackNotice(
-        'Chave Gemini não configurada no banco — atendimento operando no Roteiro Guiado.'
+        'IA aguardando configuração no servidor — atendimento operando no Roteiro Guiado.'
       );
     }
 
@@ -430,7 +424,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     const nextHistory = [...messages, nextUserMsg];
     setMessages(nextHistory);
 
-    if (engineMode !== 'gemini' || !geminiApiKey) {
+    if (engineMode !== 'gemini') {
       appendMessage(
         'assistant',
         'Use os botões do roteiro abaixo para escolher o produto, preencher seus dados e confirmar seu pedido rapidinho!'
@@ -438,51 +432,36 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       return;
     }
 
-    // Build Gemini contents starting from first user turn
+    // Build Gemini message history starting from first user turn
     const firstUserIdx = nextHistory.findIndex((m) => m.role === 'user');
     const conversationalSlice = firstUserIdx >= 0 ? nextHistory.slice(firstUserIdx) : [nextUserMsg];
-    const contents = conversationalSlice.map((m) => ({
+    const payloadMessages = conversationalSlice.map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
-      parts: [{ text: m.text }],
+      text: m.text,
     }));
 
     setSendingAi(true);
     try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-          geminiApiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: buildSystemInstruction() }],
-            },
-            contents,
-            generationConfig: {
-              temperature: 0.6,
-              maxOutputTokens: 1024,
-            },
-          }),
-        }
-      );
+      const response = await fetch('/api/gemini/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: buildSystemInstruction(),
+          messages: payloadMessages,
+        }),
+      });
 
       if (!response.ok) {
         const errPayload = await response.json().catch(() => null);
         const apiMsg =
-          errPayload?.error?.message || `Erro Gemini HTTP ${response.status}`;
+          errPayload?.error || `Erro Gemini HTTP ${response.status}`;
         setSendingAi(false);
         switchToGuidedFallback(`Fallback automático ativado (${apiMsg}).`);
         return;
       }
 
       const json = await response.json();
-      const rawReply: string =
-        json?.candidates?.[0]?.content?.parts
-          ?.map((part: { text?: string }) => part?.text || '')
-          .join('')
-          .trim() || '';
+      const rawReply: string = String(json?.reply || '').trim();
 
       if (!rawReply) {
         setSendingAi(false);
