@@ -1,14 +1,48 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Minus, Plus, Search, ShoppingBag, Trash2, UserCheck, UserPlus } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  CreditCard,
+  MapPin,
+  Minus,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Trash2,
+  Truck,
+  User,
+  UserCheck,
+  UserPlus,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { cleanPhoneDigits, formatBRL, phonesMatch, resolveRootProductSpec, todayISO } from '../lib/format';
-import { createOrderWithInventoryAndFiado } from '../lib/orderMutations';
+import {
+  cleanPhoneDigits,
+  formatBRL,
+  formatShortDate,
+  phonesMatch,
+  resolveRootProductSpec,
+  todayISO,
+} from '../lib/format';
+import {
+  createOrderWithInventoryAndFiado,
+  PAYMENT_METHOD_DISPLAY,
+} from '../lib/orderMutations';
 import {
   concluirPedidoNoFinanceiro,
   estornarPedidoNoFinanceiro,
 } from '../lib/financeApi';
 import { diffOrderChanges, recordAuditLog } from '../lib/auditLog';
+import {
+  ParsedWhatsAppOrder,
+  parseWhatsAppOrderSummary,
+} from '../lib/whatsappOrderParser';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -90,6 +124,19 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
+
+  // WhatsApp AI Summary Quick-Paste & Auto-Fill
+  const [pastePanelOpen, setPastePanelOpen] = useState(true);
+  const [whatsappSummaryText, setWhatsappSummaryText] = useState('');
+  const [parsingWhatsapp, setParsingWhatsapp] = useState(false);
+  const [parsedReview, setParsedReview] = useState<ParsedWhatsAppOrder | null>(null);
+  const [showReviewCard, setShowReviewCard] = useState(false);
+  const [pendingClientAddressUpdate, setPendingClientAddressUpdate] = useState<{
+    id: string;
+    endereco: string;
+    bairro: string;
+  } | null>(null);
+  const formFieldsAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
@@ -263,6 +310,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setNewCliDuplicate(null);
     setNewCliDuplicateBlockedRevenda(false);
     setJustSavedClientName(null);
+    setPastePanelOpen(!editingOrder);
+    setWhatsappSummaryText('');
+    setParsingWhatsapp(false);
+    setParsedReview(null);
+    setShowReviewCard(false);
+    setPendingClientAddressUpdate(null);
     load();
   }, [isOpen, preselectedClient, editingOrder, isSeller]);
 
@@ -700,42 +753,313 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     );
   }, [activeProducts, productSearch]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePasteFromClipboard = async () => {
+    try {
+      if (!navigator.clipboard?.readText) {
+        toast.error('Seu navegador não permite leitura automática. Cole diretamente no campo.');
+        return;
+      }
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText.trim()) {
+        toast.error('A área de transferência está vazia.');
+        return;
+      }
+      setWhatsappSummaryText(clipText);
+      toast.success('Texto colado! Clique em "✨ Ler e Preencher Pedido".');
+    } catch {
+      toast.error('Permissão de leitura negada. Cole o texto manualmente na caixa acima.');
+    }
+  };
 
-    let clienteId: string | null = null;
-    let clienteNome = '';
-
-    if (clientMode === 'novo') {
-      toast.error('Clique em "Salvar Cliente" antes de confirmar o pedido');
+  const handleParseAndAutoFill = async () => {
+    const raw = whatsappSummaryText.trim();
+    if (!raw) {
+      toast.error('Cole o resumo do pedido do WhatsApp primeiro.');
       return;
     }
 
-    if (selectedClient) {
-      clienteId = selectedClient.id;
-      clienteNome = selectedClient.nome;
-    } else if (editingOrder && !editingOrder.cliente_id && legacyClientName.trim()) {
-      clienteId = null;
-      clienteNome = legacyClientName.trim();
-    } else {
-      toast.error('Selecione um cliente cadastrado ou cadastre em "Novo Cliente"');
-      return;
-    }
+    setParsingWhatsapp(true);
+    setModalError(null);
+    try {
+      const parsed = await parseWhatsAppOrderSummary(raw, activeProducts, clients);
 
+      // 1. Cliente (existente ou novo)
+      let resolvedClient: Cliente | null = parsed.cliente_id_existente
+        ? clients.find((c) => c.id === parsed.cliente_id_existente) || null
+        : null;
+
+      if (resolvedClient && isSeller && resolvedClient.tipo_cliente === 'revenda') {
+        resolvedClient = null;
+      }
+
+      if (resolvedClient) {
+        setClientMode('cliente');
+        setSelectedClientId(resolvedClient.id);
+        setLegacyClientName('');
+        setJustSavedClientName(resolvedClient.nome);
+
+        const nextEnd =
+          parsed.endereco &&
+          (!resolvedClient.endereco ||
+            parsed.endereco.trim().length > resolvedClient.endereco.trim().length)
+            ? parsed.endereco.trim()
+            : resolvedClient.endereco || '';
+        const nextBairro =
+          parsed.bairro && !resolvedClient.bairro
+            ? parsed.bairro.trim()
+            : resolvedClient.bairro || '';
+
+        if (
+          (nextEnd && nextEnd !== (resolvedClient.endereco || '')) ||
+          (nextBairro && nextBairro !== (resolvedClient.bairro || ''))
+        ) {
+          setPendingClientAddressUpdate({
+            id: resolvedClient.id,
+            endereco: nextEnd,
+            bairro: nextBairro,
+          });
+        } else {
+          setPendingClientAddressUpdate(null);
+        }
+      } else {
+        setClientMode('novo');
+        setSelectedClientId('');
+        setLegacyClientName('');
+        setJustSavedClientName(null);
+        setPendingClientAddressUpdate(null);
+        setNewCliTipo('final');
+        setNewCliNome(parsed.cliente_nome || '');
+        setNewCliTelefone(parsed.cliente_telefone || '');
+        setNewCliEndereco(parsed.endereco || '');
+        setNewCliBairro(parsed.bairro || '');
+        setNewCliTaxaEntrega(
+          parsed.taxa_entrega > 0 ? String(parsed.taxa_entrega) : ''
+        );
+      }
+
+      // 2. Itens do pedido (produto/kit com quantidade e preço corretos)
+      const matchedProduct = parsed.produto_id
+        ? activeProducts.find((p) => p.id === parsed.produto_id) || null
+        : null;
+
+      if (matchedProduct) {
+        const qty = Math.max(1, Math.round(parsed.quantidade_itens || 1));
+        const catalogPrice = getDefaultSalePriceForClient(
+          matchedProduct,
+          resolvedClient
+        );
+        const parsedUnitPrice =
+          parsed.valor_produtos > 0
+            ? Number((parsed.valor_produtos / qty).toFixed(2))
+            : catalogPrice;
+        const unitPrice =
+          Math.abs(parsedUnitPrice - catalogPrice) <= 0.05 || parsedUnitPrice <= 0
+            ? catalogPrice
+            : parsedUnitPrice;
+
+        setCart([
+          {
+            lineKey: matchedProduct.id,
+            produto: matchedProduct,
+            produtoId: matchedProduct.id,
+            produtoNome: matchedProduct.variacao
+              ? `${matchedProduct.nome} (${matchedProduct.variacao})`
+              : matchedProduct.nome,
+            quantidade: qty,
+            precoUnitario: String(unitPrice),
+            precoCusto: getItemUnitCostPrice(matchedProduct),
+          },
+        ]);
+      }
+
+      // 3. Taxa de Entrega
+      if (parsed.taxa_entrega > 0) {
+        setTaxaEntrega(String(parsed.taxa_entrega));
+      } else if (resolvedClient && Number(resolvedClient.taxa_entrega_padrao) > 0) {
+        setTaxaEntrega(String(Number(resolvedClient.taxa_entrega_padrao)));
+      } else {
+        setTaxaEntrega('');
+      }
+
+      // 4. Forma de Pagamento
+      const targetIsReseller =
+        !isSeller && resolvedClient?.tipo_cliente === 'revenda';
+      if (parsed.forma_pagamento === 'fiado' && !targetIsReseller) {
+        setFormaPagamento('nao_informado');
+        setStatusPagamento('pago');
+      } else {
+        setFormaPagamento(parsed.forma_pagamento || 'nao_informado');
+        setStatusPagamento(parsed.forma_pagamento === 'fiado' ? 'fiado' : 'pago');
+      }
+
+      // 5. Data de Entrega & Observações
+      setDataEntrega(parsed.data_entrega_iso || '');
+      setObservacoes(parsed.observacoes_entrega || '');
+
+      setParsedReview(parsed);
+      setShowReviewCard(true);
+      toast.success(
+        parsed.engine === 'gemini'
+          ? 'Resumo interpretado com IA Gemini! Confira os dados abaixo.'
+          : 'Resumo interpretado automaticamente! Confira os dados abaixo.'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível interpretar o resumo.');
+    } finally {
+      setParsingWhatsapp(false);
+    }
+  };
+
+  const executeOrderSave = async (autoCreateNewClient: boolean) => {
     if (cart.length === 0) {
       toast.error('Adicione pelo menos um produto ao pedido');
       return;
     }
 
+    let resolvedClientObj: Cliente | null = selectedClient;
+    let clienteId: string | null = null;
+    let clienteNome = '';
+
+    if (clientMode === 'novo') {
+      if (!autoCreateNewClient) {
+        toast.error('Clique em "Salvar Cliente" antes de confirmar o pedido');
+        return;
+      }
+
+      if (newCliDuplicateBlockedRevenda) {
+        toast.error(
+          'Este telefone já está cadastrado em uma conta exclusiva do Administrador.'
+        );
+        return;
+      }
+
+      if (!newCliNome.trim()) {
+        toast.error('Informe o nome do cliente para concluir o pedido.');
+        return;
+      }
+
+      const effectiveNewCliTipo: 'final' | 'revenda' = isSeller ? 'final' : newCliTipo;
+      const numericRevendaPrice = Number(String(newCliPrecoRevenda).replace(',', '.'));
+      if (
+        effectiveNewCliTipo === 'revenda' &&
+        (!numericRevendaPrice || numericRevendaPrice <= 0)
+      ) {
+        toast.error('Informe o preço padrão de revenda maior que zero');
+        return;
+      }
+
+      setSaving(true);
+      setModalError(null);
+      try {
+        let existingFound: Cliente | null = newCliDuplicate;
+
+        if (!existingFound && cleanPhoneDigits(newCliTelefone).length >= 8) {
+          const { data: globalClients, error: globalErr } = await supabase
+            .from('clientes')
+            .select(
+              'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+            );
+          if (globalErr) {
+            setModalError(extractSupabaseError(globalErr));
+            setSaving(false);
+            return;
+          }
+          existingFound =
+            ((globalClients || []) as unknown as Cliente[]).find((c) =>
+              phonesMatch(newCliTelefone, c.telefone)
+            ) || null;
+        }
+
+        if (existingFound) {
+          if (isSeller && existingFound.tipo_cliente === 'revenda') {
+            toast.error(
+              'Este telefone pertence a uma conta exclusiva do Administrador.'
+            );
+            setSaving(false);
+            return;
+          }
+          resolvedClientObj = existingFound;
+        } else {
+          const fallbackTaxa =
+            Number(String(newCliTaxaEntrega || taxaEntrega).replace(',', '.')) || 0;
+          const newClientPayload = {
+            nome: newCliNome.trim(),
+            telefone: newCliTelefone.trim() || null,
+            endereco: newCliEndereco.trim() || null,
+            bairro: newCliBairro.trim() || null,
+            taxa_entrega_padrao:
+              effectiveNewCliTipo === 'revenda' ? 0 : fallbackTaxa,
+            observacoes: newCliObs.trim() || null,
+            tipo_cliente: effectiveNewCliTipo,
+            preco_padrao_revenda:
+              effectiveNewCliTipo === 'revenda' ? numericRevendaPrice : null,
+            saldo_devedor: 0,
+            vendedor_id: currentUser?.id || null,
+          };
+
+          const { data: createdCli, error: createCliErr } = await supabase
+            .from('clientes')
+            .insert([newClientPayload])
+            .select()
+            .single();
+
+          if (createCliErr || !createdCli) {
+            setModalError(
+              extractSupabaseError(createCliErr, 'Erro ao cadastrar novo cliente.')
+            );
+            setSaving(false);
+            return;
+          }
+          resolvedClientObj = createdCli as Cliente;
+        }
+
+        setClients((prev) =>
+          resolvedClientObj && !prev.some((c) => c.id === resolvedClientObj!.id)
+            ? [resolvedClientObj, ...prev]
+            : prev
+        );
+        setClientMode('cliente');
+        if (resolvedClientObj) {
+          setSelectedClientId(resolvedClientObj.id);
+        }
+      } catch (err: any) {
+        setModalError(extractSupabaseError(err, 'Erro ao cadastrar novo cliente.'));
+        setSaving(false);
+        return;
+      }
+    }
+
+    if (resolvedClientObj) {
+      clienteId = resolvedClientObj.id;
+      clienteNome = resolvedClientObj.nome;
+    } else if (editingOrder && !editingOrder.cliente_id && legacyClientName.trim()) {
+      clienteId = null;
+      clienteNome = legacyClientName.trim();
+    } else {
+      setSaving(false);
+      toast.error('Selecione um cliente cadastrado ou cadastre em "Novo Cliente"');
+      return;
+    }
+
+    if (cart.length === 0) {
+      setSaving(false);
+      toast.error('Adicione pelo menos um produto ao pedido');
+      return;
+    }
+
+    const effectiveIsReseller =
+      !isSeller && resolvedClientObj?.tipo_cliente === 'revenda';
     const effectivePayStatus: PaymentStatus =
       formaPagamento === 'fiado' || statusPagamento === 'fiado' ? 'fiado' : 'pago';
 
-    if (effectivePayStatus === 'fiado' && !isReseller) {
+    if (effectivePayStatus === 'fiado' && !effectiveIsReseller) {
+      setSaving(false);
       toast.error('Pagamento em Fiado é exclusivo para clientes Revenda');
       return;
     }
 
     if (editingOrder && isSeller && editingOrder.vendedor_id !== currentUser?.id) {
+      setSaving(false);
       toast.error('Você só pode editar pedidos cadastrados por você.');
       return;
     }
@@ -743,6 +1067,32 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setSaving(true);
     setModalError(null);
     try {
+      // Update existing client address if WhatsApp summary brought a more complete address
+      if (
+        !editingOrder &&
+        resolvedClientObj &&
+        pendingClientAddressUpdate &&
+        pendingClientAddressUpdate.id === resolvedClientObj.id
+      ) {
+        const updatePayload: Partial<Cliente> = {};
+        if (pendingClientAddressUpdate.endereco) {
+          updatePayload.endereco = pendingClientAddressUpdate.endereco;
+        }
+        if (pendingClientAddressUpdate.bairro) {
+          updatePayload.bairro = pendingClientAddressUpdate.bairro;
+        }
+        if (Object.keys(updatePayload).length > 0) {
+          await supabase
+            .from('clientes')
+            .update(updatePayload)
+            .eq('id', resolvedClientObj.id);
+          resolvedClientObj = {
+            ...resolvedClientObj,
+            ...updatePayload,
+          };
+        }
+      }
+
       // 0. Fetch latest products to validate Root Product stock accurately
       const { data: latestProdsData, error: latestProdsErr } = await supabase
         .from('produtos')
@@ -1128,7 +1478,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           : null;
 
       const createRes = await createOrderWithInventoryAndFiado({
-        client: selectedClient,
+        client: resolvedClientObj,
         cartItems: cart.map((line) => ({
           produtoId: line.produtoId,
           produtoNome: line.produtoNome,
@@ -1163,6 +1513,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeOrderSave(Boolean(parsedReview && clientMode === 'novo'));
   };
 
   if (!isOpen) return null;
@@ -1238,8 +1593,218 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           onDismiss={() => setModalError(null)}
         />
 
+        {/* Quick-Paste Tool: Colar Resumo do WhatsApp (Auto-Preencher) */}
+        {!isEditing && (
+          <div className="rounded-2xl border border-primary/30 bg-primary-soft/45 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setPastePanelOpen((prev) => !prev)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-primary-soft/65 transition-colors"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-primary shrink-0" />
+                <span className="font-display font-bold text-xs sm:text-sm text-ink truncate">
+                  📋 Colar Resumo do WhatsApp (Auto-Preencher)
+                </span>
+              </div>
+              {pastePanelOpen ? (
+                <ChevronUp className="w-4 h-4 text-muted shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-muted shrink-0" />
+              )}
+            </button>
+
+            {pastePanelOpen && (
+              <div className="px-4 pb-4 pt-1 space-y-2.5 border-t border-primary/15">
+                <textarea
+                  rows={4}
+                  value={whatsappSummaryText}
+                  onChange={(e) => setWhatsappSummaryText(e.target.value)}
+                  placeholder="Cole aqui o resumo do pedido enviado pela IA do WhatsApp..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-border text-base text-ink placeholder:text-muted outline-none focus:border-primary resize-y leading-relaxed"
+                />
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Button
+                    type="button"
+                    variant="gradient"
+                    size="md"
+                    loading={parsingWhatsapp}
+                    disabled={!whatsappSummaryText.trim() || loadingData}
+                    onClick={() => void handleParseAndAutoFill()}
+                    icon={<Sparkles className="w-4 h-4" />}
+                    className="flex-1 min-h-[44px]"
+                  >
+                    {parsingWhatsapp ? 'Lendo resumo...' : '✨ Ler e Preencher Pedido'}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    onClick={() => void handlePasteFromClipboard()}
+                    icon={<ClipboardPaste className="w-4 h-4" />}
+                    className="min-h-[44px]"
+                  >
+                    Colar da Área de Transferência
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Conference Card: Resumo Absorvido — Confira antes de Salvar */}
+        {!isEditing && showReviewCard && parsedReview && (
+          <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/85 dark:bg-emerald-950/40 border-2 border-emerald-400/70 dark:border-emerald-700/70 space-y-3 gema-card-shadow">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-200 dark:border-emerald-800/60">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <h3 className="font-display text-sm sm:text-base font-extrabold text-emerald-950 dark:text-emerald-100">
+                  Resumo Absorvido — Confira antes de Salvar
+                </h3>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-surface border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200">
+                {parsedReview.engine === 'gemini' ? 'Via Gemini AI' : 'Leitura Automática'}
+              </span>
+            </div>
+
+            <div className="space-y-2 text-xs sm:text-sm text-ink">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <User className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                <span className="text-muted">Cliente:</span>
+                <strong>
+                  {clientMode === 'cliente' && selectedClient
+                    ? selectedClient.nome
+                    : newCliNome || parsedReview.cliente_nome || 'Não informado'}
+                </strong>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                    clientMode === 'cliente' && selectedClient
+                      ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  {clientMode === 'cliente' && selectedClient
+                    ? 'Cliente Cadastrado'
+                    : 'Novo Cliente será cadastrado'}
+                </span>
+              </div>
+
+              <div className="flex items-start gap-1.5">
+                <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
+                <span>
+                  <span className="text-muted">Endereço:</span>{' '}
+                  <strong>
+                    {clientMode === 'novo'
+                      ? [newCliEndereco, newCliBairro].filter(Boolean).join(' · ') ||
+                        parsedReview.endereco ||
+                        'Não informado'
+                      : [
+                          pendingClientAddressUpdate?.endereco || selectedClient?.endereco,
+                          pendingClientAddressUpdate?.bairro || selectedClient?.bairro,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') ||
+                        parsedReview.endereco ||
+                        'Não informado'}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="flex items-start gap-1.5">
+                <Package className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
+                <span>
+                  <span className="text-muted">Pedido:</span>{' '}
+                  {cart.length > 0 ? (
+                    <strong>
+                      {cart.map((l) => `${l.produtoNome} × ${l.quantidade}`).join(', ')} (
+                      {formatBRL(totals.valorProdutos)})
+                    </strong>
+                  ) : (
+                    <strong className="text-amber-700 dark:text-amber-300">
+                      Selecione o produto manualmente abaixo
+                    </strong>
+                  )}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Truck className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                <span>
+                  <span className="text-muted">Taxa de Entrega:</span>{' '}
+                  <strong className="font-mono-num">{formatBRL(totals.delivery)}</strong>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                  <span className="text-muted">Pagamento:</span>{' '}
+                  <strong>
+                    {PAYMENT_METHOD_DISPLAY[formaPagamento || 'nao_informado'] ||
+                      'Pgto a definir'}
+                  </strong>
+                </span>
+
+                <span className="inline-flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                  <span className="text-muted">Entrega / Obs:</span>{' '}
+                  <strong>
+                    {observacoes ||
+                      (dataEntrega ? formatShortDate(dataEntrega) : 'Fila imediata')}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="pt-2 border-t border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between">
+                <span className="text-xs font-extrabold uppercase tracking-wide text-emerald-900 dark:text-emerald-200">
+                  💰 TOTAL FINAL
+                </span>
+                <strong className="font-mono-num text-lg sm:text-xl font-extrabold text-emerald-700 dark:text-emerald-300">
+                  {formatBRL(totals.valorTotal)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                disabled={saving || cart.length === 0}
+                onClick={() => void executeOrderSave(true)}
+                className="flex-1 min-h-[46px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-55 inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {saving ? 'Salvando Pedido...' : '✅ Confirmar e Salvar Pedido'}
+                </span>
+              </button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => {
+                  setPastePanelOpen(false);
+                  setShowReviewCard(false);
+                  setTimeout(() => {
+                    formFieldsAnchorRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  }, 40);
+                }}
+                icon={<Pencil className="w-4 h-4" />}
+                className="min-h-[46px]"
+              >
+                Editar Campos Manualmente
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Cliente */}
-        <div className="space-y-3 min-w-0">
+        <div ref={formFieldsAnchorRef} className="space-y-3 min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <label className="text-xs font-semibold text-muted">Cliente</label>
             <div className="grid grid-cols-2 p-1 bg-surface-2 rounded-xl border border-border gap-1 w-full sm:w-auto sm:min-w-[260px]">
