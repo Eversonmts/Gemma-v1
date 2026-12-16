@@ -191,10 +191,10 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
   const handleFixedAddressChange = (value: string) => {
     setFixedAddress(value);
     saveBaseAddress(value);
-    if (originMode === 'gps' && value.trim()) {
-      // Keep GPS if already captured unless user clears GPS explicitly
-    } else if (value.trim()) {
+    if (value.trim()) {
       setOriginMode('address');
+    } else if (gpsCoords) {
+      setOriginMode('gps');
     }
   };
 
