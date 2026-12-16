@@ -1404,8 +1404,8 @@ export default function App() {
 
         {/* Main Content */}
         <main
-          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6 ${
-            mobileNavItems.length > 1 || canCreateOrders ? 'pb-24 md:pb-10' : 'pb-8 md:pb-10'
+          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-3 py-3 sm:px-6 lg:px-8 sm:py-5 ${
+            mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
           }`}
         >
           {canSeeDashboard && (

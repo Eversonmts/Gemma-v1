@@ -9,9 +9,9 @@ interface GemaCardProps {
 
 const PADDING_CLASSES = {
   none: '',
-  sm: 'p-4',
-  md: 'p-5 sm:p-6',
-  lg: 'p-6 sm:p-7',
+  sm: 'p-2.5 sm:p-3.5',
+  md: 'p-3 sm:p-4',
+  lg: 'p-3.5 sm:p-5',
 };
 
 export const GemaCard: React.FC<GemaCardProps> = ({
@@ -29,7 +29,7 @@ export const GemaCard: React.FC<GemaCardProps> = ({
 
   return (
     <div
-      className={`rounded-3xl transition-colors ${variantClass} ${PADDING_CLASSES[padding]} ${className}`}
+      className={`rounded-xl sm:rounded-2xl transition-colors ${variantClass} ${PADDING_CLASSES[padding]} ${className}`}
     >
       {children}
     </div>
@@ -73,15 +73,15 @@ export const StatCard: React.FC<StatCardProps> = ({
   return (
     <Tag
       {...(onClick ? { type: 'button' as const, onClick } : {})}
-      className={`text-left w-full rounded-3xl p-5 transition-all ${
+      className={`text-left w-full min-w-0 rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 transition-all ${
         gradient
           ? 'gema-gradient-soft text-white border border-white/15 gema-elevated-shadow'
           : 'bg-surface text-ink border border-border gema-card-shadow'
       } ${onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:border-primary/40' : ''}`}
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-center justify-between gap-2 min-w-0">
         <div
-          className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+          className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center shrink-0 [&>svg]:w-4 [&>svg]:h-4 ${
             gradient ? 'bg-white/15 text-white border border-white/20' : ICON_TONE_CLASSES[tone]
           }`}
         >
@@ -89,7 +89,7 @@ export const StatCard: React.FC<StatCardProps> = ({
         </div>
         {actionHint && (
           <span
-            className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md truncate max-w-[110px] ${
               gradient ? 'bg-white/15 text-white/90' : 'bg-surface-2 text-muted'
             }`}
           >
@@ -99,14 +99,14 @@ export const StatCard: React.FC<StatCardProps> = ({
       </div>
 
       <p
-        className={`mt-4 text-xs font-semibold tracking-wide ${
-          gradient ? 'text-white/75' : 'text-muted'
+        className={`mt-2 text-[11px] font-semibold leading-tight truncate ${
+          gradient ? 'text-white/80' : 'text-muted'
         }`}
       >
         {label}
       </p>
       <p
-        className={`mt-1.5 text-2xl sm:text-[26px] font-display font-bold font-mono-num tracking-tight leading-tight ${
+        className={`mt-0.5 text-base sm:text-lg font-display font-bold font-mono-num tracking-tight leading-tight truncate ${
           gradient
             ? 'text-white'
             : tone === 'danger'
@@ -120,7 +120,7 @@ export const StatCard: React.FC<StatCardProps> = ({
       </p>
       {helper && (
         <p
-          className={`mt-1.5 text-xs leading-snug ${
+          className={`mt-0.5 text-[11px] leading-tight truncate ${
             gradient ? 'text-white/75' : 'text-muted'
           }`}
         >
