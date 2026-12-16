@@ -871,19 +871,27 @@ export async function lancarMovimentacaoManual(
     : desc;
 
   try {
+    const componente =
+      params.conta === 'mercadorias'
+        ? 'mercadorias'
+        : params.tipo === 'entrada'
+          ? 'taxa_entrega'
+          : 'custo_entrega';
+
     const { data, error } = await supabase
-      .from('financeiro_extrato')
+      .from('movimentacoes_financeiras')
       .insert([
         {
           tipo: params.tipo,
           conta_financeira: params.conta,
+          componente,
           categoria: params.categoria?.trim() || null,
           descricao: fullDesc,
           valor: numericVal,
           data_movimentacao: params.data || todayISO(),
           pedido_id: params.pedidoId || null,
+          origem_lancamento: 'manual',
           estornado_de_id: null,
-          motivo_estorno: null,
           usuario_id: currentUser?.id || null,
         },
       ])
@@ -898,7 +906,7 @@ export async function lancarMovimentacaoManual(
   } catch (err: any) {
     return {
       ok: false,
-      error: extractSupabaseError(err, 'Erro ao registrar movimentação em financeiro_extrato'),
+      error: extractSupabaseError(err, 'Erro ao registrar movimentação financeira'),
     };
   }
 }
@@ -910,6 +918,7 @@ export interface OrderCompletionParams {
   tipoEntregador?: DeliveryOwnerType;
   custoEntrega?: number;
   custoCategoria?: string;
+  entregadorId?: string | null;
 }
 
 export interface OrderCompletionResult {
@@ -927,7 +936,7 @@ export interface OrderCompletionResult {
 
 export async function concluirPedidoNoFinanceiro(
   params: OrderCompletionParams,
-  currentUser?: UsuarioEquipe | null
+  _currentUser?: UsuarioEquipe | null
 ): Promise<FinanceApiResult<OrderCompletionResult>> {
   if (inFlightOrderCompletions.has(params.pedidoId)) {
     return {
@@ -942,52 +951,42 @@ export async function concluirPedidoNoFinanceiro(
   inFlightOrderCompletions.add(params.pedidoId);
 
   try {
-    const [orderRes, extratoRes, ledgerRes] = await Promise.all([
-      supabase
-        .from('pedidos')
-        .select(
-          'id, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega'
-        )
-        .eq('id', params.pedidoId)
-        .limit(1)
-        .maybeSingle(),
-      supabase
-        .from('financeiro_extrato')
-        .select('*')
-        .eq('pedido_id', params.pedidoId),
-      supabase
-        .from('revenda_pagamentos')
-        .select('id, valor, tipo_lancamento')
-        .eq('pedido_id', params.pedidoId)
-        .eq('tipo_lancamento', 'entrega_fiado'),
-    ]);
+    const { data: orderData, error: orderErr } = await supabase
+      .from('pedidos')
+      .select(
+        'id, cliente_id, forma_pagamento, status_pagamento, valor_total, tipo_entregador, custo_entrega, entregador_id'
+      )
+      .eq('id', params.pedidoId)
+      .limit(1)
+      .maybeSingle();
 
-    if (orderRes.error) {
-      return { ok: false, error: extractSupabaseError(orderRes.error) };
+    if (orderErr) {
+      return { ok: false, error: extractSupabaseError(orderErr) };
     }
-    if (!orderRes.data) {
+    if (!orderData) {
       return {
         ok: false,
         error: { message: 'Pedido não encontrado.', details: null },
       };
     }
-    if (extratoRes.error) {
-      return { ok: false, error: extractSupabaseError(extratoRes.error) };
-    }
-    if (ledgerRes.error) {
-      return { ok: false, error: extractSupabaseError(ledgerRes.error) };
-    }
 
-    const order = orderRes.data as Pedido;
-    const existingExtrato = (extratoRes.data || []) as FinanceiroExtratoRow[];
-    const existingFiadoRows = (ledgerRes.data || []) as Array<{
-      id: string;
-      valor: number;
-    }>;
+    const order = orderData as Pick<
+      Pedido,
+      | 'id'
+      | 'cliente_id'
+      | 'forma_pagamento'
+      | 'status_pagamento'
+      | 'valor_total'
+      | 'tipo_entregador'
+      | 'custo_entrega'
+      | 'entregador_id'
+    >;
 
     const resolvedModo: OrderCompletionMode =
       params.modoPagamento ??
-      (order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
+      (params.formaPagamento === 'fiado' ||
+      order.status_pagamento === 'fiado' ||
+      order.forma_pagamento === 'fiado'
         ? 'fiado'
         : 'total');
 
@@ -1017,272 +1016,49 @@ export async function concluirPedidoNoFinanceiro(
       };
     }
 
-    const valorProdutos = roundMoney(Math.max(0, Number(order.valor_produtos) || 0));
-    const taxaEntrega = roundMoney(Math.max(0, Number(order.taxa_entrega) || 0));
-    const valorTotal = roundMoney(Math.max(0, Number(order.valor_total) || valorProdutos + taxaEntrega));
-    const movDate = todayISO();
-
-    const reversedIds = new Set(
-      existingExtrato
-        .map((r) => r.estornado_de_id)
-        .filter((id): id is string => Boolean(id))
-    );
-    const activeEntries = existingExtrato.filter(
-      (r) => r.tipo === 'entrada' && !reversedIds.has(r.id)
-    );
-
-    let alreadyReconciled = false;
-    let mercadoriasCaixa = 0;
-    let entregasCaixa = 0;
-
-    if (effectivePayStatus === 'pago') {
-      if (activeEntries.length > 0) {
-        alreadyReconciled = true;
-      } else {
-        const rowsToInsert: Array<Record<string, unknown>> = [];
-
-        if (valorProdutos > 0) {
-          mercadoriasCaixa = valorProdutos;
-          rowsToInsert.push({
-            tipo: 'entrada',
-            conta_financeira: 'mercadorias',
-            categoria: 'Venda de Mercadorias',
-            descricao: `Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome} (Mercadorias)`,
-            valor: valorProdutos,
-            data_movimentacao: movDate,
-            pedido_id: order.id,
-            estornado_de_id: null,
-            motivo_estorno: null,
-            usuario_id: currentUser?.id || null,
-          });
-        }
-
-        if (taxaEntrega > 0) {
-          entregasCaixa = taxaEntrega;
-          rowsToInsert.push({
-            tipo: 'entrada',
-            conta_financeira: 'entregas',
-            categoria: 'Taxa de Entrega',
-            descricao: `Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome} (Taxa Entrega)`,
-            valor: taxaEntrega,
-            data_movimentacao: movDate,
-            pedido_id: order.id,
-            estornado_de_id: null,
-            motivo_estorno: null,
-            usuario_id: currentUser?.id || null,
-          });
-        }
-
-        if (rowsToInsert.length > 0) {
-          const { error: insErr } = await supabase
-            .from('financeiro_extrato')
-            .insert(rowsToInsert);
-          if (insErr) {
-            return { ok: false, error: extractSupabaseError(insErr) };
-          }
-        }
-      }
-
-      // Se o pedido havia sido lançado originalmente como fiado e foi pago na entrega, remove a dívida pendente dele
-      if (existingFiadoRows.length > 0 && order.cliente_id) {
-        const totalFiadoAnterior = roundMoney(
-          existingFiadoRows.reduce((s, r) => s + (Number(r.valor) || 0), 0)
-        );
-        const { error: delLedErr } = await supabase
-          .from('revenda_pagamentos')
-          .delete()
-          .eq('pedido_id', order.id)
-          .eq('tipo_lancamento', 'entrega_fiado');
-
-        if (delLedErr) {
-          return { ok: false, error: extractSupabaseError(delLedErr) };
-        }
-
-        if (totalFiadoAnterior > 0) {
-          const { data: cliData, error: cliErr } = await supabase
-            .from('clientes')
-            .select('id, saldo_devedor')
-            .eq('id', order.cliente_id)
-            .limit(1)
-            .maybeSingle();
-          if (cliErr) {
-            return { ok: false, error: extractSupabaseError(cliErr) };
-          }
-          if (cliData) {
-            const nextDebt = Math.max(
-              0,
-              roundMoney((Number(cliData.saldo_devedor) || 0) - totalFiadoAnterior)
-            );
-            const { error: updDebtErr } = await supabase
-              .from('clientes')
-              .update({ saldo_devedor: nextDebt })
-              .eq('id', order.cliente_id);
-            if (updDebtErr) {
-              return { ok: false, error: extractSupabaseError(updDebtErr) };
-            }
-          }
-        }
-      }
-    } else {
-      // Pedido entregue em Fiado: nunca gera entrada no caixa
-      if (activeEntries.length > 0) {
-        const estornoRes = await estornarPedidoNoFinanceiro(
-          order.id,
-          'Alteração para Fiado na conclusão da entrega',
-          currentUser
-        );
-        if (!estornoRes.ok) {
-          return { ok: false, error: estornoRes.error };
-        }
-      }
-
-      if (existingFiadoRows.length === 0 && order.cliente_id) {
-        const { data: cliData, error: cliErr } = await supabase
-          .from('clientes')
-          .select('id, tipo_cliente, saldo_devedor')
-          .eq('id', order.cliente_id)
-          .limit(1)
-          .maybeSingle();
-
-        if (cliErr) {
-          return { ok: false, error: extractSupabaseError(cliErr) };
-        }
-        if (!cliData || cliData.tipo_cliente !== 'revenda') {
-          return {
-            ok: false,
-            error: {
-              message: 'Pagamento em Fiado é exclusivo para clientes Revenda.',
-              details: null,
-            },
-          };
-        }
-
-        const { error: ledErr } = await supabase.from('revenda_pagamentos').insert([
-          {
-            cliente_id: order.cliente_id,
-            pedido_id: order.id,
-            tipo_lancamento: 'entrega_fiado',
-            valor: valorTotal,
-            data_pagamento: order.data_entrega || movDate,
-            observacoes: `Pedido #${order.id.slice(0, 8)} entregue em fiado`,
-          },
-        ]);
-        if (ledErr) {
-          return { ok: false, error: extractSupabaseError(ledErr) };
-        }
-
-        const nextDebt = roundMoney((Number(cliData.saldo_devedor) || 0) + valorTotal);
-        const { error: updDebtErr } = await supabase
-          .from('clientes')
-          .update({ saldo_devedor: nextDebt })
-          .eq('id', order.cliente_id);
-        if (updDebtErr) {
-          return { ok: false, error: extractSupabaseError(updDebtErr) };
-        }
-      }
-    }
-
+    const fallbackCost = Number(order.custo_entrega) || 0;
     const resolvedTipoEntregador: DeliveryOwnerType =
       params.tipoEntregador ??
-      ((Number(params.custoEntrega) || 0) > 0 ? 'motouber' : 'proprio');
+      (order.tipo_entregador === 'motouber' ||
+      (Number(params.custoEntrega) || fallbackCost) > 0
+        ? 'motouber'
+        : 'proprio');
+
     const custoEntrega =
       resolvedTipoEntregador === 'proprio'
         ? 0
         : roundMoney(Math.max(0, Number(params.custoEntrega) || 0));
 
-    const activeDeliveryCosts = existingExtrato.filter(
-      (r) =>
-        r.conta_financeira === 'entregas' &&
-        r.tipo === 'saida' &&
-        !reversedIds.has(r.id)
-    );
-    const activeCostSum = roundMoney(
-      activeDeliveryCosts.reduce((s, r) => s + (Number(r.valor) || 0), 0)
-    );
+    const resolvedEntregadorId =
+      params.entregadorId !== undefined
+        ? params.entregadorId
+        : order.entregador_id || null;
 
-    if (Math.abs(activeCostSum - custoEntrega) > 0.009) {
-      if (activeDeliveryCosts.length > 0) {
-        const estornos = activeDeliveryCosts.map((orig) => ({
-          tipo: 'estorno' as const,
-          conta_financeira: 'entregas' as const,
-          categoria: 'Estorno',
-          descricao: `Estorno: ${orig.descricao}`,
-          valor: roundMoney(Number(orig.valor) || 0),
-          data_movimentacao: movDate,
-          pedido_id: order.id,
-          estornado_de_id: orig.id,
-          motivo_estorno: 'Atualização de custo de entrega na conclusão',
-          usuario_id: currentUser?.id || null,
-        }));
-        const { error: estErr } = await supabase
-          .from('financeiro_extrato')
-          .insert(estornos);
-        if (estErr) {
-          return { ok: false, error: extractSupabaseError(estErr) };
-        }
-      }
+    const { data, error } = await supabase.rpc('concluir_pedido_entrega', {
+      p_pedido_id: order.id,
+      p_forma_pagamento: effectiveMethod,
+      p_tipo_entregador: resolvedTipoEntregador,
+      p_custo_entrega: Number(custoEntrega) || 0,
+      p_entregador_id: resolvedEntregadorId || null,
+    });
 
-      if (custoEntrega > 0) {
-        const defaultCat =
-          resolvedTipoEntregador === 'motouber' ? 'MotoUber' : 'Uber / Frete';
-        const { error: custoErr } = await supabase.from('financeiro_extrato').insert([
-          {
-            tipo: 'saida',
-            conta_financeira: 'entregas',
-            categoria: params.custoCategoria?.trim() || defaultCat,
-            descricao: `${
-              resolvedTipoEntregador === 'motouber' ? 'MotoUber' : 'Custo entrega'
-            } Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome}`,
-            valor: custoEntrega,
-            data_movimentacao: movDate,
-            pedido_id: order.id,
-            estornado_de_id: null,
-            motivo_estorno: null,
-            usuario_id: currentUser?.id || null,
-          },
-        ]);
-        if (custoErr) {
-          return { ok: false, error: extractSupabaseError(custoErr) };
-        }
-      }
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
     }
 
-    const { error: orderUpdErr } = await supabase
-      .from('pedidos')
-      .update({
-        status: 'entregue',
-        forma_pagamento: effectiveMethod,
-        status_pagamento: effectivePayStatus,
-        tipo_entregador: resolvedTipoEntregador,
-        custo_entrega: custoEntrega,
-        ...(resolvedTipoEntregador === 'proprio' ? { entregador_id: null } : {}),
-        entregue_em: new Date().toISOString(),
-      })
-      .eq('id', order.id);
-
-    if (orderUpdErr) {
-      return { ok: false, error: extractSupabaseError(orderUpdErr) };
-    }
-
-    if (order.cliente_id) {
-      await supabase
-        .from('clientes')
-        .update({ data_ultima_entrega: movDate })
-        .eq('id', order.cliente_id);
-    }
+    const rpcObj =
+      data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
 
     return {
       ok: true,
       data: {
         ok: true,
-        already_reconciled: alreadyReconciled,
+        already_reconciled: Boolean(rpcObj?.already_reconciled),
         pedido_id: order.id,
         modo: resolvedModo,
         forma_pagamento: effectiveMethod,
         status_pagamento: effectivePayStatus,
-        valor_total: valorTotal,
-        mercadorias_caixa: mercadoriasCaixa,
-        entregas_caixa: entregasCaixa,
+        valor_total: roundMoney(Number(order.valor_total) || 0),
         custo_entrega: custoEntrega,
       },
     };
@@ -1341,18 +1117,24 @@ export async function estornarPedidoNoFinanceiro(
     const estornosPayload = activeMovements.map((orig) => ({
       tipo: 'estorno' as const,
       conta_financeira: orig.conta_financeira ?? null,
+      componente:
+        orig.conta_financeira === 'entregas'
+          ? orig.tipo === 'entrada'
+            ? 'taxa_entrega'
+            : 'custo_entrega'
+          : 'mercadorias',
       categoria: 'Estorno',
-      descricao: `Estorno: ${orig.descricao}`,
+      descricao: `Estorno: ${orig.descricao} — ${cleanMotivo}`,
       valor: roundMoney(Number(orig.valor) || 0),
       data_movimentacao: today,
       pedido_id: orig.pedido_id || pedidoId,
+      origem_lancamento: 'estorno_manual',
       estornado_de_id: orig.id,
-      motivo_estorno: cleanMotivo,
       usuario_id: currentUser?.id || null,
     }));
 
     const { error: insErr } = await supabase
-      .from('financeiro_extrato')
+      .from('movimentacoes_financeiras')
       .insert(estornosPayload);
 
     if (insErr) {
@@ -1417,18 +1199,24 @@ export async function estornarLancamentoFinanceiro(
     }
 
     const { data, error } = await supabase
-      .from('financeiro_extrato')
+      .from('movimentacoes_financeiras')
       .insert([
         {
           tipo: 'estorno',
           conta_financeira: lancamento.conta_financeira ?? null,
+          componente:
+            lancamento.conta_financeira === 'entregas'
+              ? lancamento.tipo === 'entrada'
+                ? 'taxa_entrega'
+                : 'custo_entrega'
+              : 'mercadorias',
           categoria: 'Estorno',
-          descricao: `Estorno: ${lancamento.descricao}`,
+          descricao: `Estorno: ${lancamento.descricao} — ${cleanMotivo}`,
           valor: roundMoney(Number(lancamento.valor) || 0),
           data_movimentacao: todayISO(),
           pedido_id: lancamento.pedido_id || null,
+          origem_lancamento: 'estorno_manual',
           estornado_de_id: lancamento.id,
-          motivo_estorno: cleanMotivo,
           usuario_id: currentUser?.id || null,
         },
       ])
@@ -1517,17 +1305,18 @@ export async function registrarPagamentoFiado(
       ? `Recebimento fiado - ${cliData.nome} (${obs})`
       : `Recebimento fiado - ${cliData.nome}`;
 
-    const { error: extErr } = await supabase.from('financeiro_extrato').insert([
+    const { error: extErr } = await supabase.from('movimentacoes_financeiras').insert([
       {
         tipo: 'entrada',
         conta_financeira: 'mercadorias',
+        componente: 'mercadorias',
         categoria: 'Recebimento Fiado',
         descricao,
         valor: valorRecebido,
         data_movimentacao: effectiveDate,
         pedido_id: null,
+        origem_lancamento: 'manual',
         estornado_de_id: null,
-        motivo_estorno: null,
         usuario_id: currentUser?.id || null,
       },
     ]);
@@ -1553,9 +1342,23 @@ export async function classificarLancamentoExtrato(
   conta: FinancialAccount
 ): Promise<FinanceApiResult<null>> {
   try {
+    const { data: movRow } = await supabase
+      .from('movimentacoes_financeiras')
+      .select('tipo')
+      .eq('id', lancamentoId)
+      .limit(1)
+      .maybeSingle();
+
+    const componente =
+      conta === 'mercadorias'
+        ? 'mercadorias'
+        : movRow?.tipo === 'entrada'
+          ? 'taxa_entrega'
+          : 'custo_entrega';
+
     const { error } = await supabase
-      .from('financeiro_extrato')
-      .update({ conta_financeira: conta })
+      .from('movimentacoes_financeiras')
+      .update({ conta_financeira: conta, componente })
       .eq('id', lancamentoId);
 
     if (error) {
@@ -1618,18 +1421,19 @@ export async function syncDeliveredOrderDeliveryCost(params: {
       const estornos = activeCosts.map((orig) => ({
         tipo: 'estorno' as const,
         conta_financeira: 'entregas' as const,
+        componente: 'custo_entrega' as const,
         categoria: 'Estorno',
-        descricao: `Estorno: ${orig.descricao}`,
+        descricao: `Estorno: ${orig.descricao} — Ajuste de entrega (Próprio vs MotoUber)`,
         valor: roundMoney(Number(orig.valor) || 0),
         data_movimentacao: movDate,
         pedido_id: order.id,
+        origem_lancamento: 'estorno_manual',
         estornado_de_id: orig.id,
-        motivo_estorno: 'Ajuste de entrega (Próprio vs MotoUber)',
         usuario_id: currentUser?.id || null,
       }));
 
       const { error: estErr } = await supabase
-        .from('financeiro_extrato')
+        .from('movimentacoes_financeiras')
         .insert(estornos);
       if (estErr) {
         return { ok: false, error: extractSupabaseError(estErr) };
@@ -1637,17 +1441,18 @@ export async function syncDeliveredOrderDeliveryCost(params: {
     }
 
     if (nextCost > 0) {
-      const { error: insErr } = await supabase.from('financeiro_extrato').insert([
+      const { error: insErr } = await supabase.from('movimentacoes_financeiras').insert([
         {
           tipo: 'saida',
           conta_financeira: 'entregas',
+          componente: 'custo_entrega',
           categoria: 'MotoUber',
           descricao: `MotoUber Pedido #${order.id.slice(0, 8)} - ${order.cliente_nome}`,
           valor: nextCost,
           data_movimentacao: movDate,
           pedido_id: order.id,
+          origem_lancamento: 'manual',
           estornado_de_id: null,
-          motivo_estorno: null,
           usuario_id: currentUser?.id || null,
         },
       ]);

@@ -1043,13 +1043,23 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           }
         }
 
-        // Step 7: Re-reconcile in financeiro_extrato if order is currently 'entregue'
+        // Step 7: Re-reconcile via RPC concluir_pedido_entrega if order is currently 'entregue'
         if (editingOrder.status === 'entregue') {
+          const preservedCost = Number(editingOrder.custo_entrega) || 0;
+          const preservedTipo =
+            editingOrder.tipo_entregador === 'motouber' || preservedCost > 0
+              ? 'motouber'
+              : 'proprio';
           const regRes = await concluirPedidoNoFinanceiro(
             {
               pedidoId: editingOrder.id,
               modoPagamento: effectivePayStatus === 'fiado' ? 'fiado' : 'total',
               formaPagamento: formaPagamento || 'nao_informado',
+              tipoEntregador: preservedTipo,
+              custoEntrega: preservedTipo === 'motouber' ? preservedCost : 0,
+              entregadorId: isAdmin
+                ? entregadorId || null
+                : editingOrder.entregador_id || null,
             },
             currentUser
           );

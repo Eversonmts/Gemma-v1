@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Toaster } from 'react-hot-toast';
+import toast, { Toaster } from 'react-hot-toast';
 import {
   BarChart3,
+  Bell,
+  BellOff,
   DollarSign,
   History,
   LogOut,
@@ -13,6 +15,8 @@ import {
   Settings,
   Truck,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
@@ -20,6 +24,16 @@ import { GemaLogo } from './components/ui/GemaLogo';
 import { ThemeToggle } from './components/ui/ThemeToggle';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
+import { formatBRL } from './lib/format';
+import {
+  getNotificationPermissionState,
+  isSoundEnabled,
+  NotificationPermissionState,
+  notificarEventoPedido,
+  requestNotificationsAndUnlockAudio,
+  toggleSoundEnabled,
+  unlockNotificationAudio,
+} from './lib/notifications';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
@@ -238,6 +252,12 @@ export default function App() {
   const [orderFocus, setOrderFocus] = useState<{ date: string | null; key: number } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState()
+  );
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isSoundEnabled());
+  const [requestingNotif, setRequestingNotif] = useState(false);
+
   const mountedRef = useRef(true);
   const isPasswordRecoveryRef = useRef(
     INITIAL_RECOVERY_URL_INFO.hasRecoveryType || INITIAL_RECOVERY_URL_INFO.hasUrlError
@@ -246,8 +266,14 @@ export default function App() {
     token: string;
     promise: Promise<UsuarioEquipe | null>;
   } | null>(null);
+  const knownOrdersMapRef = useRef<
+    Map<string, { status?: string; entregador_id?: string | null }>
+  >(new Map());
+  const recentNotifKeysRef = useRef<Map<string, number>>(new Map());
 
-  const triggerRefresh = () => setRefreshTrigger((n) => n + 1);
+  const triggerRefresh = useCallback(() => setRefreshTrigger((n) => n + 1), []);
+  const triggerRefreshRef = useRef(triggerRefresh);
+  triggerRefreshRef.current = triggerRefresh;
 
   const clearModalsAndSessionUser = useCallback(() => {
     setCurrentUser(null);
@@ -519,6 +545,303 @@ export default function App() {
     }
     clearModalsAndSessionUser();
   };
+
+  // Sync browser notification permission & unlock audio on first user gesture
+  useEffect(() => {
+    const syncPermission = () => {
+      setNotifPermission(getNotificationPermissionState());
+      setSoundEnabledState(isSoundEnabled());
+    };
+    const handleFirstInteraction = () => {
+      void unlockNotificationAudio();
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+    };
+
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    window.addEventListener('keydown', handleFirstInteraction, { passive: true });
+
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+    };
+  }, []);
+
+  const handleActivateNotifications = useCallback(async () => {
+    if (requestingNotif) return;
+    setRequestingNotif(true);
+    try {
+      const nextPerm = await requestNotificationsAndUnlockAudio();
+      setNotifPermission(nextPerm);
+      setSoundEnabledState(isSoundEnabled());
+    } finally {
+      setRequestingNotif(false);
+    }
+  }, [requestingNotif]);
+
+  const handleToggleSound = useCallback(async () => {
+    await unlockNotificationAudio();
+    const nextSound = toggleSoundEnabled();
+    setSoundEnabledState(nextSound);
+    toast(nextSound ? '🔔 Som dos alertas ativado' : '🔕 Som dos alertas silenciado', {
+      id: 'gema-sound-toggle',
+    });
+  }, []);
+
+  // Supabase Realtime listener for live order updates and role-based push/sound alerts
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentUser?.id) {
+      knownOrdersMapRef.current.clear();
+      return;
+    }
+
+    let active = true;
+    const userId = currentUser.id;
+    const profile = currentUser.perfil;
+
+    const shouldNotifyOnce = (key: string): boolean => {
+      const now = Date.now();
+      for (const [k, ts] of recentNotifKeysRef.current.entries()) {
+        if (now - ts > 10000) recentNotifKeysRef.current.delete(k);
+      }
+      const prev = recentNotifKeysRef.current.get(key);
+      if (prev && now - prev < 4000) return false;
+      recentNotifKeysRef.current.set(key, now);
+      return true;
+    };
+
+    const resolveDriverAddress = async (
+      order: Partial<Pedido> & { cliente_endereco?: string | null }
+    ): Promise<string> => {
+      const inlineAddr = order.cliente_endereco?.trim();
+      if (inlineAddr) return inlineAddr;
+      if (!order.cliente_id) return 'Endereço disponível no aplicativo';
+      try {
+        const { data } = await supabase
+          .from('clientes')
+          .select('endereco, bairro')
+          .eq('id', order.cliente_id)
+          .limit(1)
+          .maybeSingle();
+        const combined = [data?.endereco, data?.bairro].filter(Boolean).join(', ');
+        return combined || 'Endereço disponível no aplicativo';
+      } catch {
+        return 'Endereço disponível no aplicativo';
+      }
+    };
+
+    const resolveSellerName = async (order: Partial<Pedido>): Promise<string> => {
+      if (order.vendedor_nome?.trim()) return order.vendedor_nome.trim();
+      if (!order.vendedor_id) return 'Um vendedor';
+      try {
+        const { data } = await supabase
+          .from('usuarios_equipe')
+          .select('nome')
+          .eq('id', order.vendedor_id)
+          .limit(1)
+          .maybeSingle();
+        return data?.nome?.trim() || 'Um vendedor';
+      } catch {
+        return 'Um vendedor';
+      }
+    };
+
+    const seedKnownOrders = async () => {
+      try {
+        const { data } = await supabase
+          .from('pedidos')
+          .select('id, status, entregador_id')
+          .order('created_at', { ascending: false })
+          .limit(500);
+        if (!active || !data) return;
+        for (const row of data as Array<{
+          id: string;
+          status: string;
+          entregador_id: string | null;
+        }>) {
+          knownOrdersMapRef.current.set(row.id, {
+            status: row.status,
+            entregador_id: row.entregador_id ?? null,
+          });
+        }
+      } catch {
+        // ignore initial seed failures
+      }
+    };
+
+    void seedKnownOrders();
+
+    const channel = supabase
+      .channel('pedidos-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'pedidos' },
+        async (payload) => {
+          if (!active) return;
+          const newOrder = (payload.new || {}) as Partial<Pedido> & {
+            id?: string;
+            cliente_endereco?: string | null;
+          };
+          if (!newOrder.id) return;
+
+          knownOrdersMapRef.current.set(newOrder.id, {
+            status: newOrder.status,
+            entregador_id: newOrder.entregador_id ?? null,
+          });
+
+          triggerRefreshRef.current();
+
+          const clienteNome = newOrder.cliente_nome || 'Cliente';
+
+          if (profile === 'admin') {
+            if (
+              newOrder.vendedor_id !== userId &&
+              shouldNotifyOnce(`insert-admin-${newOrder.id}`)
+            ) {
+              const vendedorNome = await resolveSellerName(newOrder);
+              if (!active) return;
+              const valorFormatado = formatBRL(Number(newOrder.valor_total) || 0);
+              await notificarEventoPedido({
+                titulo: '🛍️ Novo Pedido Recebido!',
+                mensagem: `${vendedorNome} lançou um pedido para ${clienteNome} (${valorFormatado}).`,
+                tag: `pedido-novo-${newOrder.id}`,
+                tone: 'info',
+              });
+            }
+          } else if (profile === 'entregador') {
+            if (
+              newOrder.entregador_id === userId &&
+              shouldNotifyOnce(`insert-driver-${newOrder.id}`)
+            ) {
+              const endereco = await resolveDriverAddress(newOrder);
+              if (!active) return;
+              await notificarEventoPedido({
+                titulo: '📦 Nova Entrega Atribuída!',
+                mensagem: `Entrega para ${clienteNome} — ${endereco}.`,
+                tag: `entrega-atribuida-${newOrder.id}`,
+                tone: 'info',
+              });
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'pedidos' },
+        async (payload) => {
+          if (!active) return;
+          const newOrder = (payload.new || {}) as Partial<Pedido> & {
+            id?: string;
+            cliente_endereco?: string | null;
+          };
+          const oldOrder = (payload.old || {}) as Partial<Pedido>;
+          if (!newOrder.id) return;
+
+          const cached = knownOrdersMapRef.current.get(newOrder.id);
+          const prevStatus = oldOrder.status ?? cached?.status;
+          const prevEntregadorId =
+            oldOrder.entregador_id !== undefined
+              ? oldOrder.entregador_id
+              : cached?.entregador_id;
+
+          knownOrdersMapRef.current.set(newOrder.id, {
+            status: newOrder.status,
+            entregador_id: newOrder.entregador_id ?? null,
+          });
+
+          triggerRefreshRef.current();
+
+          const clienteNome = newOrder.cliente_nome || 'Cliente';
+
+          if (profile === 'admin') {
+            if (
+              newOrder.status === 'entregue' &&
+              prevStatus !== 'entregue' &&
+              shouldNotifyOnce(`upd-admin-entregue-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '✅ Pedido Entregue!',
+                mensagem: `A entrega de ${clienteNome} foi concluída!`,
+                tag: `pedido-entregue-${newOrder.id}`,
+                tone: 'success',
+              });
+            }
+          } else if (profile === 'vendedor') {
+            if (newOrder.vendedor_id !== userId) return;
+
+            if (
+              (prevStatus === 'pendente' || !prevStatus) &&
+              newOrder.status === 'em_rota' &&
+              shouldNotifyOnce(`upd-seller-rota-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '🚚 Pedido Saiu para Entrega!',
+                mensagem: `O pedido de ${clienteNome} já está em rota de entrega.`,
+                tag: `pedido-rota-${newOrder.id}`,
+                tone: 'info',
+              });
+            } else if (
+              prevStatus !== 'entregue' &&
+              newOrder.status === 'entregue' &&
+              shouldNotifyOnce(`upd-seller-entregue-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '💰 Pedido Entregue + Comissão Garantida!',
+                mensagem: `O pedido de ${clienteNome} foi entregue com sucesso!`,
+                tag: `pedido-entregue-vendedor-${newOrder.id}`,
+                tone: 'success',
+              });
+            } else if (
+              prevStatus !== 'cancelado' &&
+              newOrder.status === 'cancelado' &&
+              shouldNotifyOnce(`upd-seller-cancelado-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '⚠️ Pedido Cancelado',
+                mensagem: `O pedido de ${clienteNome} foi cancelado.`,
+                tag: `pedido-cancelado-${newOrder.id}`,
+                tone: 'warning',
+              });
+            }
+          } else if (profile === 'entregador') {
+            if (
+              newOrder.entregador_id === userId &&
+              prevEntregadorId !== userId &&
+              shouldNotifyOnce(`upd-driver-assign-${newOrder.id}`)
+            ) {
+              const endereco = await resolveDriverAddress(newOrder);
+              if (!active) return;
+              await notificarEventoPedido({
+                titulo: '📦 Nova Entrega Atribuída!',
+                mensagem: `Entrega para ${clienteNome} — ${endereco}.`,
+                tag: `entrega-atribuida-${newOrder.id}`,
+                tone: 'info',
+              });
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'pedidos' },
+        (payload) => {
+          if (!active) return;
+          const deletedId = (payload.old as { id?: string } | null)?.id;
+          if (deletedId) knownOrdersMapRef.current.delete(deletedId);
+          triggerRefreshRef.current();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [currentUser?.id, currentUser?.perfil]);
 
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
@@ -946,7 +1269,51 @@ export default function App() {
             </div>
 
             {/* Right Controls */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Alertas / Notificações e Som (Desktop + Mobile quando ativo) */}
+              {notifPermission !== 'granted' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleActivateNotifications()}
+                  disabled={requestingNotif}
+                  className="hidden md:inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <Bell className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {requestingNotif ? 'Ativando...' : '🔔 Ativar Notificações e Som'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleSound()}
+                  title={
+                    soundEnabled
+                      ? 'Alertas ativos — toque para silenciar o som'
+                      : 'Som silenciado — toque para reativar o som'
+                  }
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    soundEnabled
+                      ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                      : 'bg-surface-2 border-border text-muted hover:text-ink'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">🔔 Alertas Ativos</span>
+                      <span className="sm:hidden">🔔 Ativos</span>
+                    </>
+                  ) : (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">🔕 Som Mutado</span>
+                      <span className="sm:hidden">🔕 Mudo</span>
+                    </>
+                  )}
+                </button>
+              )}
+
               <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
               <PWAInstallButton />
 
@@ -985,6 +1352,29 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Mobile Activation Strip inside header when notifications aren't granted yet */}
+          {notifPermission !== 'granted' && (
+            <div className="md:hidden px-4 pb-2.5">
+              <button
+                type="button"
+                onClick={() => void handleActivateNotifications()}
+                disabled={requestingNotif}
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {notifPermission === 'denied' ? (
+                  <BellOff className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Bell className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {requestingNotif
+                    ? 'Ativando notificações...'
+                    : '🔔 Ativar Notificações e Som'}
+                </span>
+              </button>
+            </div>
+          )}
         </header>
 
         {/* Main Content */}

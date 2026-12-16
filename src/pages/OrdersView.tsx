@@ -161,6 +161,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const calendarPopoverRef = useRef<HTMLDivElement | null>(null);
   const ordersSnapshotRef = useRef<Pedido[]>([]);
   const ordersRef = useRef<Pedido[]>([]);
+  const hasLoadedOnceRef = useRef(false);
   ordersRef.current = orders;
 
   const registerCardRef = useCallback((id: string, el: HTMLDivElement | null) => {
@@ -191,7 +192,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   }, [calendarPopoverOpen]);
 
   const loadOrders = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
     try {
       const orderSelect = isAdmin
         ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
@@ -250,6 +253,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
+      hasLoadedOnceRef.current = true;
       setLoading(false);
     }
   }, [isAdmin, isDriver, restrictBySeller, currentUser?.id]);

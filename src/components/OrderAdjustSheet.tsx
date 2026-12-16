@@ -53,7 +53,7 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
   onRequestDelete,
 }) => {
   const [tipoEntregador, setTipoEntregador] = useState<DeliveryOwnerType>('proprio');
-  const [custoEntregaInput, setCustoEntregaInput] = useState<string>('0');
+  const [custoEntregaInput, setCustoEntregaInput] = useState<string>('');
   const [selectedDriverId, setSelectedDriverId] = useState<string>('');
 
   useEffect(() => {
@@ -63,7 +63,7 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
       order.tipo_entregador === 'motouber' || savedCost > 0 ? 'motouber' : 'proprio';
     setTipoEntregador(initialMode);
     setCustoEntregaInput(
-      initialMode === 'motouber' && savedCost > 0 ? savedCost.toFixed(2) : '0'
+      initialMode === 'motouber' && savedCost > 0 ? savedCost.toFixed(2) : ''
     );
     setSelectedDriverId(initialMode === 'proprio' ? '' : order.entregador_id || '');
   }, [order]);
@@ -98,7 +98,7 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
     setTipoEntregador(mode);
     if (mode === 'proprio') {
       setSelectedDriverId('');
-      setCustoEntregaInput('0');
+      setCustoEntregaInput('');
     } else if (parsedCost === 0 && (Number(order.custo_entrega) || 0) > 0) {
       setCustoEntregaInput(Number(order.custo_entrega).toFixed(2));
     }
@@ -187,7 +187,7 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
                     min="0"
                     inputMode="decimal"
                     disabled={saving}
-                    placeholder="0,00"
+                    placeholder="Ex: 10,00"
                     value={custoEntregaInput}
                     onChange={(e) => setCustoEntregaInput(e.target.value)}
                     className="w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-surface border border-amber-400/70 dark:border-amber-600 rounded-xl text-base font-mono-num font-bold text-ink outline-none focus:border-primary"

@@ -24,6 +24,7 @@ export interface OrderCompletionTransitionOptions {
   tipoEntregador?: DeliveryOwnerType;
   custoEntrega?: number;
   custoCategoria?: string;
+  entregadorId?: string | null;
 }
 
 function aggregateRootUnits(
@@ -69,7 +70,7 @@ export async function transitionOrderStatus(
 
   try {
     // ------------------------------------------------------------------------
-    // CAMINHO A: TRANSIÇÃO PARA 'ENTREGUE' -> INTEGRAÇÃO COM FINANCEIRO_EXTRATO
+    // CAMINHO A: TRANSIÇÃO PARA 'ENTREGUE' -> RPC concluir_pedido_entrega
     // ------------------------------------------------------------------------
     if (willBeDelivered) {
       // Se estava cancelado e está sendo reativado direto para entregue, valida estoque antes (a trigger do banco cuida da baixa)
@@ -116,6 +117,10 @@ export async function transitionOrderStatus(
           tipoEntregador: completionOptions?.tipoEntregador,
           custoEntrega: completionOptions?.custoEntrega ?? Number(order.custo_entrega) ?? 0,
           custoCategoria: completionOptions?.custoCategoria ?? 'MotoUber',
+          entregadorId:
+            completionOptions?.entregadorId !== undefined
+              ? completionOptions.entregadorId
+              : order.entregador_id || null,
         },
         currentUser
       );
