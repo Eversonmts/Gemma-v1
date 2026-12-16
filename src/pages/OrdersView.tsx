@@ -3,6 +3,7 @@ import {
   Car,
   ChevronLeft,
   ChevronRight,
+  Compass,
   History,
   Package,
   Plus,
@@ -59,6 +60,7 @@ import {
   ProductDispatchSpec,
 } from '../components/OrderDispatchModal';
 import { OrderQueueCard } from '../components/OrderQueueCard';
+import { RouteOptimizerModal } from '../components/RouteOptimizerModal';
 import { WhatsAppTemplateModal } from '../components/WhatsAppTemplateModal';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -170,6 +172,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   >({});
   const [loading, setLoading] = useState(true);
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
 
   const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
   const [queueFilter, setQueueFilter] = useState<OrderStatus>('pendente');
@@ -608,6 +611,68 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     toast.success('Ordem da fila salva', { id: 'queue-reorder-ok' });
   }, []);
 
+  const handleApplyRouteOrder = useCallback(
+    async (orderedIds: string[]): Promise<boolean> => {
+      if (orderedIds.length === 0) return false;
+
+      const snapshot = ordersRef.current;
+      const orderById = new Map<string, Pedido>();
+      for (const o of snapshot) {
+        orderById.set(o.id, o);
+      }
+
+      const routedSet = new Set(orderedIds);
+      const routedActive: Pedido[] = [];
+      for (const id of orderedIds) {
+        const found = orderById.get(id);
+        if (found && (found.status === 'pendente' || found.status === 'em_rota')) {
+          routedActive.push(found);
+        }
+      }
+
+      const remainingActive = snapshot.filter(
+        (o) => (o.status === 'pendente' || o.status === 'em_rota') && !routedSet.has(o.id)
+      );
+      const inactiveOrders = snapshot.filter(
+        (o) => o.status !== 'pendente' && o.status !== 'em_rota'
+      );
+
+      let seq = 1;
+      const sequencedActive = [...routedActive, ...remainingActive].map((o) => ({
+        ...o,
+        ordem_entrega: seq++,
+      }));
+
+      const nextAllOrders = [...sequencedActive, ...inactiveOrders];
+      setOrders(nextAllOrders);
+
+      const activeIds = sequencedActive.map((o) => o.id);
+      if (activeIds.length > 1) {
+        const { error } = await supabase.rpc('reordenar_pedidos_entrega', {
+          p_ids: activeIds,
+        });
+        if (error) {
+          setOrders(snapshot);
+          setSupabaseError(extractSupabaseError(error));
+          return false;
+        }
+      }
+
+      if (routedActive.length > 0) {
+        const hasPending = routedActive.some((o) => o.status === 'pendente');
+        if (queueFilter !== 'pendente' && queueFilter !== 'em_rota') {
+          setQueueFilter(hasPending ? 'pendente' : 'em_rota');
+        } else if (queueFilter === 'em_rota' && hasPending && !routedActive.some((o) => o.status === 'em_rota')) {
+          setQueueFilter('pendente');
+        }
+      }
+
+      toast.success('Sequência da rota aplicada à fila de entregas!');
+      return true;
+    },
+    [queueFilter]
+  );
+
   const handleStartDrag = useCallback((orderId: string, _clientY: number) => {
     ordersSnapshotRef.current = ordersRef.current;
     setOpenMenuOrderId(null);
@@ -973,64 +1038,100 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           })}
         </div>
 
-        {/* Search Input (16px font-size) + SlidersHorizontal Filter Button */}
-        <div className="relative flex items-center gap-1.5 min-w-0">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar cliente, bairro ou item..."
-              className="w-full min-w-0 h-10 pl-9 pr-8 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label="Limpar busca"
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-muted hover:text-ink inline-flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+        {/* Search Input (16px font-size) + Ordem de Saída + Rota Inteligente + Filters */}
+        <div className="relative flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar cliente, bairro ou item..."
+                className="w-full min-w-0 h-10 pl-9 pr-8 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-muted hover:text-ink inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              aria-label="Filtros avançados"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`sm:hidden relative h-10 min-w-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                filtersOpen || activeAdvancedFilterCount > 0
+                  ? 'bg-primary text-white border-primary'
+                  : 'bg-surface text-ink border-border hover:border-primary/40'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              {activeAdvancedFilterCount > 0 && (
+                <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-white/25 text-white">
+                  {activeAdvancedFilterCount}
+                </span>
+              )}
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setFiltersOpen(false);
-              setDispatchModalOpen(true);
-            }}
-            title="Ordem de Saída e Separação de Carga"
-            className="h-10 px-2 sm:px-2.5 rounded-xl border border-border bg-surface hover:border-primary/40 text-ink inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-          >
-            <Package className="w-3.5 h-3.5 text-primary shrink-0" />
-            <span>Ordem de Saída</span>
-            <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-primary-soft text-primary shrink-0">
-              {todayActiveDispatchCount}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="Filtros avançados"
-            aria-expanded={filtersOpen}
-            onClick={() => setFiltersOpen((prev) => !prev)}
-            className={`relative h-10 min-w-[40px] px-2.5 sm:px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
-              filtersOpen || activeAdvancedFilterCount > 0
-                ? 'bg-primary text-white border-primary'
-                : 'bg-surface text-ink border-border hover:border-primary/40'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">Filtros</span>
-            {activeAdvancedFilterCount > 0 && (
-              <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-white/25 text-white">
-                {activeAdvancedFilterCount}
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersOpen(false);
+                setDispatchModalOpen(true);
+              }}
+              title="Ordem de Saída e Separação de Carga"
+              className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border border-border bg-surface hover:border-primary/40 text-ink inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0"
+            >
+              <Package className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="truncate">Ordem de Saída</span>
+              <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-primary-soft text-primary shrink-0">
+                {todayActiveDispatchCount}
               </span>
-            )}
-          </button>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersOpen(false);
+                setRouteModalOpen(true);
+              }}
+              title="Roteirizador Automático de Entregas (GPS + IA + Google Maps)"
+              className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border border-primary/35 bg-primary-soft/60 hover:bg-primary-soft text-primary inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0"
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Rota Inteligente</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Filtros avançados"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`hidden sm:inline-flex relative h-10 min-w-[40px] px-3 rounded-xl border items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                filtersOpen || activeAdvancedFilterCount > 0
+                  ? 'bg-primary text-white border-primary'
+                  : 'bg-surface text-ink border-border hover:border-primary/40'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span>Filtros</span>
+              {activeAdvancedFilterCount > 0 && (
+                <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-white/25 text-white">
+                  {activeAdvancedFilterCount}
+                </span>
+              )}
+            </button>
+          </div>
 
           {/* Advanced Filter Popover / Drawer */}
           {filtersOpen && (
@@ -1413,6 +1514,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onClose={() => setDispatchModalOpen(false)}
         orders={roleScopedOrders}
         products={products}
+      />
+
+      <RouteOptimizerModal
+        open={routeModalOpen}
+        onClose={() => setRouteModalOpen(false)}
+        orders={roleScopedOrders}
+        onApplyRouteOrder={handleApplyRouteOrder}
       />
 
       <WhatsAppTemplateModal

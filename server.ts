@@ -232,6 +232,118 @@ REGRAS OBRIGATÓRIAS:
     }
   });
 
+  app.post('/api/gemini/optimize-route', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY não configurada no servidor.',
+      });
+      return;
+    }
+
+    const { originLabel, originCoords, includeReturn, orders } = req.body ?? {};
+    if (!Array.isArray(orders) || orders.length === 0) {
+      res.status(400).json({ error: 'Lista de pedidos para roteirização inválida.' });
+      return;
+    }
+
+    const safeOrders = orders.slice(0, 60).map((o: any) => ({
+      id: String(o?.id || '').trim(),
+      cliente_nome: String(o?.cliente_nome || '').trim(),
+      endereco: String(o?.endereco || '').trim(),
+      bairro: String(o?.bairro || '').trim(),
+      observacoes: String(o?.observacoes || '').trim(),
+      data_entrega: o?.data_entrega ? String(o.data_entrega).trim() : '',
+      status: String(o?.status || 'pendente').trim(),
+    })).filter((o) => Boolean(o.id));
+
+    if (safeOrders.length === 0) {
+      res.status(400).json({ error: 'Nenhum pedido válido informado para roteirizar.' });
+      return;
+    }
+
+    const safeOriginLabel =
+      typeof originLabel === 'string' && originLabel.trim()
+        ? originLabel.trim()
+        : 'Base / Ponto de Partida Atual';
+
+    const coordsText =
+      originCoords &&
+      typeof originCoords === 'object' &&
+      Number.isFinite(Number(originCoords.lat)) &&
+      Number.isFinite(Number(originCoords.lng))
+        ? `Latitude ${Number(originCoords.lat).toFixed(6)}, Longitude ${Number(originCoords.lng).toFixed(6)}`
+        : 'Não informadas (usar endereço textual de partida)';
+
+    const returnPolicy = includeReturn !== false
+      ? `SIM — Após a última entrega, o motorista retorna para: "${safeOriginLabel}". Planeje um circuito fechado eficiente (ida, paradas em sequência lógica e volta para a base sem zigue-zague).`
+      : 'NÃO — Rota apenas de ida, sem retorno obrigatório ao ponto de partida.';
+
+    const systemPrompt = `Você é um roteirizador logístico especialista em entregas urbanas e metropolitanas no Brasil (ruas, avenidas, bairros e cidades vizinhas).
+
+PONTO DE PARTIDA: ${safeOriginLabel}
+COORDENADAS GPS DA PARTIDA: ${coordsText}
+RETORNO À BASE: ${returnPolicy}
+
+LISTA DE PEDIDOS PARA ENTREGAR (JSON):
+${JSON.stringify(safeOrders)}
+
+REGRAS OBRIGATÓRIAS:
+1. Analise a proximidade geográfica real entre o ponto de partida, os bairros, ruas/avenidas e cidades de cada pedido para minimizar distância e evitar idas e vindas (zigue-zague).
+2. RESTRIÇÕES DE HORÁRIO (PRIORIDADE ALTA): Leia atentamente o campo "observacoes" de cada pedido:
+   - Se mencionar entrega "à tarde", "após 17h", "após 17h30", "depois das 18h", "noite" ou "final do dia", posicione esse pedido no trecho final correspondente da rota (mesmo que exija ajustar levemente o circuito).
+   - Se mencionar entrega "manhã", "cedinho" ou "antes das 12h", posicione no início da rota.
+   - Sempre explique essas decisões em "alertas_horario". Se não houver restrições de horário, retorne "alertas_horario": [].
+3. Retorne TODOS os IDs recebidos exatamente uma vez em "ordem_ids" (sem omitir nem duplicar nenhum UUID).
+4. Em "resumo_trajeto", escreva UMA frase curta e clara explicando a lógica geográfica do trajeto (ex.: "Saída da Base -> Vila Verde -> Centro -> Pinhais -> Retorno à Base").
+5. Retorne ESTRITAMENTE o objeto JSON no schema especificado, sem markdown ou texto extra.`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: GEMINI_MODEL,
+        system_instruction: systemPrompt,
+        input: `Calcule a melhor sequência de entrega para os ${safeOrders.length} pedidos listados.`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              ordem_ids: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              resumo_trajeto: { type: 'string' },
+              alertas_horario: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+            },
+            required: ['ordem_ids', 'resumo_trajeto', 'alertas_horario'],
+          },
+        },
+      });
+
+      const rawOutput = interaction.output_text?.trim() || '';
+      if (!rawOutput) {
+        res.status(502).json({ error: 'Resposta vazia retornada na roteirização.' });
+        return;
+      }
+
+      const result = JSON.parse(rawOutput);
+      res.json({ result });
+    } catch (err: any) {
+      const status =
+        typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+          ? err.status
+          : 500;
+      res.status(status).json({
+        error: err?.message || 'Erro ao otimizar rota com Gemini.',
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
