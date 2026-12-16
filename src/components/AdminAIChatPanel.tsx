@@ -10,6 +10,7 @@ import {
   ImagePlus,
   Link2,
   MapPin,
+  MessageCircle,
   MoreVertical,
   Pencil,
   Phone,
@@ -26,14 +27,17 @@ import {
   ConfiguracaoAtendimentoIA,
   DEFAULT_CHAT_CONFIG,
   DEFAULT_SALES_PROMPT,
+  DEFAULT_WA_TEMPLATES,
   deleteTaxaEntregaBairro,
   fetchAdminChatConfig,
   fetchSellersForChatLinks,
   fetchTaxasEntregaBairros,
   saveAdminChatConfig,
   saveTaxaEntregaBairro,
+  saveWhatsappTemplates,
   SellerChatLinkItem,
   TaxaEntregaBairro,
+  WhatsAppTemplateKey,
 } from '../lib/publicChatApi';
 import { cleanPhoneDigits, formatBRL } from '../lib/format';
 import {
@@ -70,6 +74,24 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
   const [taxaFallbackInput, setTaxaFallbackInput] = useState('10');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
+  // WhatsApp Automatic Message Templates (configuracao_atendimento_ia id = 1)
+  const [msgConfirmacao, setMsgConfirmacao] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao
+  );
+  const [msgEmRota, setMsgEmRota] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota
+  );
+  const [msgEntregue, setMsgEntregue] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue
+  );
+  const [activeWaField, setActiveWaField] =
+    useState<WhatsAppTemplateKey>('confirmacao');
+  const [savingWaTemplates, setSavingWaTemplates] = useState(false);
+  const [savedWaFeedback, setSavedWaFeedback] = useState(false);
+  const waConfirmacaoRef = useRef<HTMLTextAreaElement | null>(null);
+  const waEmRotaRef = useRef<HTMLTextAreaElement | null>(null);
+  const waEntregueRef = useRef<HTMLTextAreaElement | null>(null);
+
   // Neighborhood fees (taxas_entrega_bairros)
   const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
   const [newBairro, setNewBairro] = useState('');
@@ -103,6 +125,16 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
       cfg.taxa_entrega_padrao_fallback > 0
         ? String(cfg.taxa_entrega_padrao_fallback)
         : ''
+    );
+    setMsgConfirmacao(
+      cfg.msg_whatsapp_confirmacao ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao
+    );
+    setMsgEmRota(
+      cfg.msg_whatsapp_em_rota || DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota
+    );
+    setMsgEntregue(
+      cfg.msg_whatsapp_entregue || DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue
     );
   }, []);
 
@@ -171,6 +203,83 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
 
     applyConfigToForm(res.data);
     toast.success('Configurações do atendente salvas com sucesso!');
+  };
+
+  const handleInsertVariable = (token: string) => {
+    const targetMap: Record<
+      WhatsAppTemplateKey,
+      {
+        value: string;
+        setter: React.Dispatch<React.SetStateAction<string>>;
+        ref: React.RefObject<HTMLTextAreaElement | null>;
+      }
+    > = {
+      confirmacao: {
+        value: msgConfirmacao,
+        setter: setMsgConfirmacao,
+        ref: waConfirmacaoRef,
+      },
+      em_rota: {
+        value: msgEmRota,
+        setter: setMsgEmRota,
+        ref: waEmRotaRef,
+      },
+      entregue: {
+        value: msgEntregue,
+        setter: setMsgEntregue,
+        ref: waEntregueRef,
+      },
+    };
+
+    const current = targetMap[activeWaField];
+    const el = current.ref.current;
+    if (el && typeof el.selectionStart === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd ?? start;
+      const next =
+        current.value.slice(0, start) + token + current.value.slice(end);
+      current.setter(next);
+      requestAnimationFrame(() => {
+        el.focus();
+        const caret = start + token.length;
+        el.setSelectionRange(caret, caret);
+      });
+    } else {
+      current.setter((prev) =>
+        prev ? `${prev}${prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '}${token}` : token
+      );
+    }
+  };
+
+  const handleSaveWhatsappTemplates = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWaTemplates(true);
+    setErrorState(null);
+
+    const res = await saveWhatsappTemplates({
+      msg_whatsapp_confirmacao: msgConfirmacao,
+      msg_whatsapp_em_rota: msgEmRota,
+      msg_whatsapp_entregue: msgEntregue,
+    });
+
+    setSavingWaTemplates(false);
+
+    if (!res.ok || !res.data) {
+      setErrorState(
+        res.error || {
+          message: 'Erro ao salvar modelos de mensagem do WhatsApp.',
+          details: null,
+        }
+      );
+      return;
+    }
+
+    setMsgConfirmacao(res.data.msg_whatsapp_confirmacao);
+    setMsgEmRota(res.data.msg_whatsapp_em_rota);
+    setMsgEntregue(res.data.msg_whatsapp_entregue);
+    setSavedWaFeedback(true);
+    toast.success('Mensagens padrão do WhatsApp salvas!');
+    setTimeout(() => setSavedWaFeedback(false), 3000);
   };
 
   const handlePhotoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -380,7 +489,8 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           {/* Left Column: Editable Form (configuracao_atendimento_ia id = 1) */}
-          <form onSubmit={handleSaveConfig} className="xl:col-span-7 space-y-5">
+          <div className="xl:col-span-7 space-y-5">
+            <form onSubmit={handleSaveConfig}>
             <GemaCard className="p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5">
@@ -649,7 +759,157 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                 </Button>
               </div>
             </GemaCard>
-          </form>
+            </form>
+
+            {/* Mensagens Automáticas do WhatsApp */}
+            <form onSubmit={handleSaveWhatsappTemplates}>
+              <GemaCard className="p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <MessageCircle className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-display font-bold text-sm text-ink truncate">
+                        💬 Mensagens Automáticas do WhatsApp
+                      </h3>
+                      <p className="text-[11px] text-muted truncate">
+                        Modelos padrão usados ao confirmar, iniciar rota ou concluir pedidos
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMsgConfirmacao(DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao);
+                      setMsgEmRota(DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota);
+                      setMsgEntregue(DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Restaurar padrões</span>
+                  </button>
+                </div>
+
+                {/* Clickable Variables Quick Insert */}
+                <div className="p-2.5 rounded-xl bg-surface-2 border border-border space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-muted uppercase tracking-wide">
+                      Inserir variável no campo ativo (
+                      {activeWaField === 'confirmacao'
+                        ? 'Confirmação'
+                        : activeWaField === 'em_rota'
+                        ? 'Em Rota'
+                        : 'Entregue'}
+                      ):
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { token: '{nome}', desc: 'Nome do cliente' },
+                      { token: '{itens}', desc: 'Resumo dos itens' },
+                      { token: '{total}', desc: 'Valor total em R$' },
+                      { token: '{taxa}', desc: 'Taxa de entrega' },
+                      { token: '{endereco}', desc: 'Endereço completo' },
+                      { token: '{pagamento}', desc: 'Forma de pagamento' },
+                      { token: '{observacoes}', desc: 'Data/horário ou obs' },
+                    ].map((v) => (
+                      <button
+                        key={v.token}
+                        type="button"
+                        title={v.desc}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleInsertVariable(v.token)}
+                        className="h-7 px-2 rounded-lg bg-surface hover:bg-primary-soft border border-border hover:border-primary/40 text-[11px] font-mono font-bold text-primary cursor-pointer transition-colors"
+                      >
+                        {v.token}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                      1. Confirmação de Pedido
+                    </label>
+                    <textarea
+                      ref={waConfirmacaoRef}
+                      rows={3}
+                      value={msgConfirmacao}
+                      onFocus={() => setActiveWaField('confirmacao')}
+                      onChange={(e) => setMsgConfirmacao(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                        activeWaField === 'confirmacao'
+                          ? 'border-primary ring-2 ring-primary/20'
+                          : 'border-border'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                      2. Pedido Saiu para Entrega / Em Rota
+                    </label>
+                    <textarea
+                      ref={waEmRotaRef}
+                      rows={3}
+                      value={msgEmRota}
+                      onFocus={() => setActiveWaField('em_rota')}
+                      onChange={(e) => setMsgEmRota(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                        activeWaField === 'em_rota'
+                          ? 'border-primary ring-2 ring-primary/20'
+                          : 'border-border'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                      3. Pedido Entregue
+                    </label>
+                    <textarea
+                      ref={waEntregueRef}
+                      rows={3}
+                      value={msgEntregue}
+                      onFocus={() => setActiveWaField('entregue')}
+                      onChange={(e) => setMsgEntregue(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                        activeWaField === 'entregue'
+                          ? 'border-primary ring-2 ring-primary/20'
+                          : 'border-border'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={savingWaTemplates}
+                    icon={
+                      savedWaFeedback ? (
+                        <Check className="w-4 h-4" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )
+                    }
+                    className="w-full sm:w-auto"
+                  >
+                    {savingWaTemplates
+                      ? 'Salvando...'
+                      : savedWaFeedback
+                      ? 'Mensagens Padrão Salvas ✅'
+                      : '💾 Salvar Mensagens Padrão'}
+                  </Button>
+                </div>
+              </GemaCard>
+            </form>
+          </div>
 
           {/* Right Column: Neighborhood Delivery Fees + Seller Links */}
           <div className="xl:col-span-5 space-y-5">

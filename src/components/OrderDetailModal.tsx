@@ -38,6 +38,7 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onEditOrder: (order: Pedido) => void;
   onOpenAdjust: (order: Pedido) => void;
+  onOpenWhatsApp?: (order: Pedido) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
 }
 
@@ -61,6 +62,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onEditOrder,
   onOpenAdjust,
+  onOpenWhatsApp,
   onAdvanceStatus,
 }) => {
   if (!order) return null;
@@ -120,7 +122,19 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </span>
           )}
 
-          {waUrl ? (
+          {onOpenWhatsApp ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenWhatsApp(order);
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>WhatsApp</span>
+            </button>
+          ) : waUrl ? (
             <a
               href={waUrl}
               target="_blank"

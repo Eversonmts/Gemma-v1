@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   History,
-  MessageCircle,
   Package,
   Plus,
   Search,
@@ -15,14 +14,18 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
-  buildOrderInRouteWhatsAppUrl,
   formatBRL,
   formatShortDate,
   shiftISO,
   todayISO,
 } from '../lib/format';
+import {
+  DEFAULT_WA_TEMPLATES,
+  fetchWhatsappTemplates,
+  WhatsAppTemplateKey,
+  WhatsAppTemplatesConfig,
+} from '../lib/publicChatApi';
 import { recordAuditLog } from '../lib/auditLog';
-import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
 import {
   fetchFinanceiroResultadoEntregas,
@@ -56,6 +59,7 @@ import {
   ProductDispatchSpec,
 } from '../components/OrderDispatchModal';
 import { OrderQueueCard } from '../components/OrderQueueCard';
+import { WhatsAppTemplateModal } from '../components/WhatsAppTemplateModal';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
@@ -68,15 +72,6 @@ interface OrdersViewProps {
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
   onOpenHistory: () => void;
-}
-
-interface InRouteWhatsAppBanner {
-  orderId: string;
-  clienteNome: string;
-  telefone: string | null;
-  enderecoCompleto: string;
-  valorTotal: number;
-  formaPagamentoLabel: string;
 }
 
 interface SellerOption {
@@ -201,7 +196,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [completingSaving, setCompletingSaving] = useState(false);
   const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
-  const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
+  const [waTemplates, setWaTemplates] = useState<WhatsAppTemplatesConfig>(
+    DEFAULT_WA_TEMPLATES
+  );
+  const [waModalState, setWaModalState] = useState<{
+    order: Pedido;
+    templateKey: WhatsAppTemplateKey;
+  } | null>(null);
 
   // Drag-and-drop state & refs
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -342,7 +343,27 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   useEffect(() => {
     loadOrders();
+    void fetchWhatsappTemplates().then((res) => {
+      if (res.data) setWaTemplates(res.data);
+    });
   }, [loadOrders, refreshTrigger]);
+
+  const openWhatsAppPreview = useCallback(
+    (order: Pedido, explicitKey?: WhatsAppTemplateKey) => {
+      const key: WhatsAppTemplateKey =
+        explicitKey ||
+        (order.status === 'em_rota'
+          ? 'em_rota'
+          : order.status === 'entregue'
+          ? 'entregue'
+          : 'confirmacao');
+      setWaModalState({ order, templateKey: key });
+      void fetchWhatsappTemplates().then((res) => {
+        if (res.data) setWaTemplates(res.data);
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!orderFocus) return;
@@ -687,21 +708,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
 
     if (nextStatus === 'em_rota') {
-      const addr = [order.clientes?.endereco, order.clientes?.bairro]
-        .filter(Boolean)
-        .join(', ');
-      const payLabel =
-        order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
-          ? 'Fiado (Revenda)'
-          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] || 'Pgto a definir';
-      setInRouteBanner({
-        orderId: order.id,
-        clienteNome: order.cliente_nome,
-        telefone: order.clientes?.telefone || null,
-        enderecoCompleto: addr,
-        valorTotal: Number(order.valor_total) || 0,
-        formaPagamentoLabel: payLabel,
-      });
+      openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
+    } else if (nextStatus === 'pendente') {
+      openWhatsAppPreview({ ...order, status: 'pendente' }, 'confirmacao');
     }
 
     await loadOrders();
@@ -711,12 +720,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const handleConfirmCompletion = async (submission: OrderCompletionSubmission) => {
     if (!completingOrder || completingSaving) return;
 
+    const targetOrder = completingOrder;
     setCompletingSaving(true);
     setCompletionError(null);
-    setUpdatingId(completingOrder.id);
+    setUpdatingId(targetOrder.id);
 
     const res = await transitionOrderStatus(
-      completingOrder,
+      targetOrder,
       'entregue',
       currentUser,
       submission
@@ -738,6 +748,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         ? 'Pedido já estava concluído e conciliado no financeiro'
         : 'Pedido concluído e integrado ao financeiro'
     );
+
+    const completedSnapshot: Pedido = {
+      ...targetOrder,
+      status: 'entregue',
+      forma_pagamento:
+        submission.modoPagamento === 'fiado'
+          ? 'fiado'
+          : submission.formaPagamento || targetOrder.forma_pagamento,
+      status_pagamento: submission.modoPagamento === 'fiado' ? 'fiado' : 'pago',
+    };
+    openWhatsAppPreview(completedSnapshot, 'entregue');
+
     await loadOrders();
     onOrderUpdated();
   };
@@ -846,16 +868,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     await loadOrders();
     onOrderUpdated();
   };
-
-  const inRouteWaUrl = inRouteBanner
-    ? buildOrderInRouteWhatsAppUrl({
-        telefone: inRouteBanner.telefone,
-        clienteNome: inRouteBanner.clienteNome,
-        enderecoCompleto: inRouteBanner.enderecoCompleto,
-        valorTotal: inRouteBanner.valorTotal,
-        formaPagamentoLabel: inRouteBanner.formaPagamentoLabel,
-      })
-    : null;
 
   const canReorderNow =
     (canChangeStatus || isDriver) &&
@@ -1233,42 +1245,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* Automatic "Em Rota" WhatsApp Action Banner */}
-      {inRouteBanner && (
-        <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 truncate">
-              {inRouteBanner.clienteNome} saiu para entrega!
-            </p>
-            <p className="text-[11px] text-emerald-800 dark:text-emerald-300 truncate">
-              {formatBRL(inRouteBanner.valorTotal)} · {inRouteBanner.formaPagamentoLabel}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {inRouteWaUrl && (
-              <a
-                href={inRouteWaUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                Avisar Cliente
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={() => setInRouteBanner(null)}
-              className="h-9 w-9 flex items-center justify-center rounded-xl text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
-              aria-label="Fechar aviso"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Ultra-Compact Operational List */}
       {loading ? (
         <div className="space-y-1.5">
@@ -1346,6 +1322,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 onStartDrag={handleStartDrag}
                 onAdvanceStatus={handleStatusChange}
                 onOpenDetails={(ord) => setDetailOrder(ord)}
+                onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                 onOpenAdjust={(ord) => setAdjustingOrder(ord)}
                 onEditOrder={onEditOrder}
                 onRequestDelete={(ord) => setDeletingOrder(ord)}
@@ -1385,6 +1362,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onClose={() => setDetailOrder(null)}
         onEditOrder={onEditOrder}
         onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+        onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
         onAdvanceStatus={handleStatusChange}
       />
 
@@ -1435,6 +1413,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onClose={() => setDispatchModalOpen(false)}
         orders={roleScopedOrders}
         products={products}
+      />
+
+      <WhatsAppTemplateModal
+        open={Boolean(waModalState)}
+        order={waModalState?.order || null}
+        initialTemplateKey={waModalState?.templateKey || 'confirmacao'}
+        templates={waTemplates}
+        onClose={() => setWaModalState(null)}
+        onTemplatesUpdated={(next) => setWaTemplates(next)}
       />
     </div>
   );

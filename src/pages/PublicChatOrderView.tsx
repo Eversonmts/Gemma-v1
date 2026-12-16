@@ -5,6 +5,7 @@ import {
   CheckCheck,
   CheckCircle2,
   FlaskConical,
+  Headset,
   MapPin,
   MessageCircle,
   MoreVertical,
@@ -16,6 +17,18 @@ import {
   X,
 } from 'lucide-react';
 import { cleanPhoneDigits, formatBRL } from '../lib/format';
+import {
+  ChatConversa,
+  ChatMensagem,
+  getOrCreatePublicSessionToken,
+  loadOrCreatePublicConversation,
+  normalizeChatConversa,
+  normalizeChatMensagem,
+  requestPublicHumanHandoff,
+  sendPublicChatMessage,
+  updatePublicConversationContact,
+} from '../lib/liveChatApi';
+import { supabasePublic } from '../lib/supabase';
 import {
   callCriarPedidoChatPublico,
   CatalogoPublicoChatItem,
@@ -39,7 +52,7 @@ interface PublicChatOrderViewProps {
 
 interface ChatMessage {
   id: string;
-  role: 'assistant' | 'user';
+  role: 'assistant' | 'user' | 'human';
   text: string;
   timestamp: string;
 }
@@ -81,11 +94,27 @@ const WHATSAPP_PATTERN_SVG = encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" fill="none"><g stroke="#075E54" stroke-opacity="0.06" stroke-width="1.2"><circle cx="16" cy="16" r="6"/><path d="M56 12l6 6-6 6-6-6z"/><path d="M14 54c4-4 10-4 14 0"/><circle cx="60" cy="58" r="5"/><path d="M36 32h8v8h-8z" transform="rotate(15 40 36)"/></g></svg>`
 );
 
-function nowTimeLabel(): string {
+function nowTimeLabel(isoDate?: string | null): string {
+  const date = isoDate ? new Date(isoDate) : new Date();
+  const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
   return new Intl.DateTimeFormat('pt-BR', {
     hour: '2-digit',
     minute: '2-digit',
-  }).format(new Date());
+  }).format(safeDate);
+}
+
+function mapLiveMessageToUi(msg: ChatMensagem): ChatMessage {
+  return {
+    id: msg.id,
+    role:
+      msg.remetente === 'cliente'
+        ? 'user'
+        : msg.remetente === 'humano'
+        ? 'human'
+        : 'assistant',
+    text: msg.conteudo,
+    timestamp: nowTimeLabel(msg.criado_em),
+  };
 }
 
 function getInitials(name: string): string {
@@ -113,14 +142,18 @@ function normalizePaymentMethod(raw: unknown): PaymentMethod {
 function extractConfirmedOrderPayload(rawText: string): {
   cleanText: string;
   orderJson: Record<string, unknown> | null;
+  wantsHuman: boolean;
 } {
+  const wantsHuman = /\[CHAMAR_HUMANO\]/i.test(rawText);
+  const withoutHumanTag = rawText.replace(/\[CHAMAR_HUMANO\]/gi, '').trim();
+
   const regex = /<PEDIDO_CONFIRMADO>([\s\S]*?)<\/PEDIDO_CONFIRMADO>/i;
-  const match = rawText.match(regex);
+  const match = withoutHumanTag.match(regex);
   if (!match) {
-    return { cleanText: rawText.trim(), orderJson: null };
+    return { cleanText: withoutHumanTag, orderJson: null, wantsHuman };
   }
 
-  const cleanText = rawText
+  const cleanText = withoutHumanTag
     .replace(regex, '')
     .replace(/```json\s*```/gi, '')
     .trim();
@@ -139,6 +172,7 @@ function extractConfirmedOrderPayload(rawText: string): {
           cleanText ||
           'Perfeito! Recebi sua confirmação e já estou enviando seu pedido para separação.',
         orderJson: parsed as Record<string, unknown>,
+        wantsHuman,
       };
     }
   } catch {
@@ -153,6 +187,7 @@ function extractConfirmedOrderPayload(rawText: string): {
               cleanText ||
               'Perfeito! Recebi sua confirmação e já estou enviando seu pedido para separação.',
             orderJson: parsed as Record<string, unknown>,
+            wantsHuman,
           };
         }
       } catch {
@@ -161,7 +196,7 @@ function extractConfirmedOrderPayload(rawText: string): {
     }
   }
 
-  return { cleanText, orderJson: null };
+  return { cleanText, orderJson: null, wantsHuman };
 }
 
 export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
@@ -181,6 +216,9 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [engineMode, setEngineMode] = useState<'gemini' | 'guided'>('guided');
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [conversa, setConversa] = useState<ChatConversa | null>(null);
+  const [callingHuman, setCallingHuman] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [inputText, setInputText] = useState('');
   const [sendingAi, setSendingAi] = useState(false);
 
@@ -203,6 +241,11 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     useState<ConfirmedOrderSummaryCard | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const conversaRef = useRef<ChatConversa | null>(null);
+
+  useEffect(() => {
+    conversaRef.current = conversa;
+  }, [conversa]);
 
   // Fuse mobile browser status/top bar color with WhatsApp #075E54 in public mode
   useEffect(() => {
@@ -268,73 +311,214 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     scrollToBottom,
   ]);
 
-  const initConversation = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    setSubmitError(null);
-    setAvatarError(false);
-    setConfirmedOrder(null);
-    setGuidedStep('produto');
-    setSelectedProductId('');
-    setGuidedQty(1);
-    setShowMoreQtyOptions(false);
-    setCustomQtyInput('2');
-    setGuidedNome('');
-    setGuidedTelefone('');
-    setGuidedBairro('');
-    setGuidedOutroBairro(false);
-    setGuidedEndereco('');
-    setGuidedHorario(DELIVERY_TIME_OPTIONS[0]);
-    setGuidedPagamento('pix');
+  const initConversation = useCallback(
+    async (resetSession = false) => {
+      setLoading(true);
+      setLoadError(null);
+      setSubmitError(null);
+      setAvatarError(false);
+      setHeaderMenuOpen(false);
+      setConfirmedOrder(null);
+      setGuidedStep('produto');
+      setSelectedProductId('');
+      setGuidedQty(1);
+      setShowMoreQtyOptions(false);
+      setCustomQtyInput('2');
+      setGuidedNome('');
+      setGuidedTelefone('');
+      setGuidedBairro('');
+      setGuidedOutroBairro(false);
+      setGuidedEndereco('');
+      setGuidedHorario(DELIVERY_TIME_OPTIONS[0]);
+      setGuidedPagamento('pix');
 
-    const res = await fetchPublicChatContext();
-    if (!res.ok || !res.data) {
-      setLoadError(
-        res.error || { message: 'Não foi possível carregar o atendimento.', details: null }
+      const res = await fetchPublicChatContext();
+      if (!res.ok || !res.data) {
+        setLoadError(
+          res.error || { message: 'Não foi possível carregar o atendimento.', details: null }
+        );
+        setLoading(false);
+        return;
+      }
+
+      const { config: loadedConfig, catalogo: loadedCat, taxas: loadedTaxas } = res.data;
+      setConfig(loadedConfig);
+      setCatalogo(loadedCat);
+      setTaxas(loadedTaxas);
+
+      let serverGeminiReady = false;
+      if (loadedConfig.usar_ia_google) {
+        serverGeminiReady = await fetchServerGeminiStatus();
+      }
+
+      // Silent switch to guided flow if Gemini isn't active — never show internal banners
+      setEngineMode(serverGeminiReady ? 'gemini' : 'guided');
+
+      const sessaoToken = getOrCreatePublicSessionToken(
+        atendimentoSlug || 'loja',
+        resetSession
       );
+
+      const liveRes = await loadOrCreatePublicConversation({
+        sessaoToken,
+        atendimentoSlug: atendimentoSlug || 'loja',
+        initialWelcomeText: loadedConfig.mensagem_boas_vindas,
+      });
+
+      if (liveRes.ok && liveRes.data) {
+        setConversa(liveRes.data.conversa);
+        conversaRef.current = liveRes.data.conversa;
+        const uiMsgs = liveRes.data.mensagens.map(mapLiveMessageToUi);
+        setMessages(
+          uiMsgs.length > 0
+            ? uiMsgs
+            : [
+                {
+                  id: `welcome-${Date.now()}`,
+                  role: 'assistant',
+                  text: loadedConfig.mensagem_boas_vindas,
+                  timestamp: nowTimeLabel(),
+                },
+              ]
+        );
+      } else {
+        setConversa(null);
+        conversaRef.current = null;
+        setMessages([
+          {
+            id: `welcome-${Date.now()}`,
+            role: 'assistant',
+            text: loadedConfig.mensagem_boas_vindas,
+            timestamp: nowTimeLabel(),
+          },
+        ]);
+      }
+
       setLoading(false);
-      return;
-    }
-
-    const { config: loadedConfig, catalogo: loadedCat, taxas: loadedTaxas } = res.data;
-    setConfig(loadedConfig);
-    setCatalogo(loadedCat);
-    setTaxas(loadedTaxas);
-
-    let serverGeminiReady = false;
-    if (loadedConfig.usar_ia_google) {
-      serverGeminiReady = await fetchServerGeminiStatus();
-    }
-
-    // Silent switch to guided flow if Gemini isn't active — never show internal banners
-    setEngineMode(serverGeminiReady ? 'gemini' : 'guided');
-
-    setMessages([
-      {
-        id: `welcome-${Date.now()}`,
-        role: 'assistant',
-        text: loadedConfig.mensagem_boas_vindas,
-        timestamp: nowTimeLabel(),
-      },
-    ]);
-    setLoading(false);
-  }, []);
+    },
+    [atendimentoSlug]
+  );
 
   useEffect(() => {
-    void initConversation();
+    void initConversation(false);
   }, [initConversation]);
 
-  const appendMessage = useCallback((role: 'assistant' | 'user', text: string) => {
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  // Realtime subscription to chat_mensagens and chat_conversas for this public session
+  useEffect(() => {
+    const conversaId = conversa?.id;
+    if (!conversaId) return;
+
+    const channel = supabasePublic
+      .channel(`chat-${conversaId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'chat_mensagens',
+          filter: `conversa_id=eq.${conversaId}`,
+        },
+        (payload) => {
+          const incoming = normalizeChatMensagem(
+            (payload.new || {}) as Record<string, any>
+          );
+          if (!incoming.id) return;
+          const mapped = mapLiveMessageToUi(incoming);
+
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === mapped.id)) {
+              return prev;
+            }
+            const tempIdx = prev.findIndex(
+              (m) =>
+                m.id.startsWith('temp-') &&
+                m.role === mapped.role &&
+                m.text.trim() === mapped.text.trim()
+            );
+            if (tempIdx >= 0) {
+              const next = [...prev];
+              next[tempIdx] = mapped;
+              return next;
+            }
+            return [...prev, mapped];
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'chat_conversas',
+          filter: `id=eq.${conversaId}`,
+        },
+        (payload) => {
+          const updated = normalizeChatConversa(
+            (payload.new || {}) as Record<string, any>
+          );
+          if (!updated.id) return;
+          setConversa(updated);
+          conversaRef.current = updated;
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabasePublic.removeChannel(channel);
+    };
+  }, [conversa?.id]);
+
+  const appendAndPersistMessage = useCallback(
+    async (
+      role: 'assistant' | 'user',
+      text: string,
+      options?: {
+        clienteNome?: string | null;
+        clienteTelefone?: string | null;
+        incrementUnreadAdmin?: boolean;
+      }
+    ) => {
+      const tempId = `temp-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const uiMsg: ChatMessage = {
+        id: tempId,
         role,
         text,
         timestamp: nowTimeLabel(),
-      },
-    ]);
-  }, []);
+      };
+      setMessages((prev) => [...prev, uiMsg]);
+
+      const activeConversaId = conversaRef.current?.id;
+      if (!activeConversaId) return;
+
+      const persisted = await sendPublicChatMessage({
+        conversaId: activeConversaId,
+        remetente: role === 'user' ? 'cliente' : 'ia',
+        conteudo: text,
+        clienteNome: options?.clienteNome,
+        clienteTelefone: options?.clienteTelefone,
+        incrementUnreadAdmin: options?.incrementUnreadAdmin,
+      });
+
+      if (persisted.ok && persisted.data) {
+        const realMsg = mapLiveMessageToUi(persisted.data);
+        setMessages((prev) => {
+          const hasReal = prev.some((m) => m.id === realMsg.id);
+          if (hasReal) {
+            return prev.filter((m) => m.id !== tempId);
+          }
+          return prev.map((m) => (m.id === tempId ? realMsg : m));
+        });
+      }
+    },
+    []
+  );
+
+  const appendMessage = useCallback(
+    (role: 'assistant' | 'user', text: string) => {
+      void appendAndPersistMessage(role, text);
+    },
+    [appendAndPersistMessage]
+  );
 
   const selectedProduct = useMemo(
     () => catalogo.find((p) => p.id === selectedProductId) || null,
@@ -432,6 +616,13 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         valor_total: finalTotal,
         forma_pagamento: params.forma_pagamento || 'nao_informado',
       });
+      if (conversaRef.current?.id) {
+        void updatePublicConversationContact({
+          conversaId: conversaRef.current.id,
+          clienteNome: params.cliente_nome,
+          clienteTelefone: params.cliente_telefone,
+        });
+      }
       setGuidedStep('concluido');
       return true;
     },
@@ -464,6 +655,9 @@ CONTEXTO DA CONVERSA:
 - Nunca revele quantidades numéricas de estoque para o cliente; informe apenas se o produto está disponível ou indisponível.
 - Responda sempre em português do Brasil, de forma clara, educada, amigável e concisa (estilo WhatsApp no celular).
 
+TRANSBORDO PARA ATENDENTE HUMANO:
+Se o cliente fizer alguma dúvida específica fora do catálogo ou da tabela de bairros (ex.: condição especial, personalização, problema com pedido ou dúvida técnica fora das informações fornecidas) OU pedir para falar com um atendente/pessoa humana, responda cordialmente avisando que você já chamou um atendente da equipe para assumir a conversa agora mesmo e inclua exatamente a tag [CHAMAR_HUMANO] ao final da sua resposta.
+
 CATÁLOGO ATUALIZADO EM JSON (use apenas estes produtos, IDs e preços):
 ${catalogJson}
 
@@ -485,6 +679,60 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     );
   }, [appendMessage]);
 
+  const triggerHumanHandoff = useCallback(
+    async (reasonMessage?: string) => {
+      const current = conversaRef.current;
+      if (
+        !current?.id ||
+        current.status === 'aguardando_humano' ||
+        current.status === 'humano_ativo' ||
+        current.modo_humano
+      ) {
+        return;
+      }
+
+      const handoffRes = await requestPublicHumanHandoff({
+        conversaId: current.id,
+        ultimaMensagem: reasonMessage,
+      });
+
+      if (handoffRes.ok && handoffRes.data) {
+        setConversa(handoffRes.data);
+        conversaRef.current = handoffRes.data;
+      } else {
+        const optimistic: ChatConversa = {
+          ...current,
+          status: 'aguardando_humano',
+          nao_lidas_admin: (current.nao_lidas_admin || 0) + 1,
+        };
+        setConversa(optimistic);
+        conversaRef.current = optimistic;
+      }
+    },
+    []
+  );
+
+  const handleRequestHumanClick = useCallback(async () => {
+    if (callingHuman) return;
+    setHeaderMenuOpen(false);
+    const current = conversaRef.current;
+    if (
+      current?.modo_humano ||
+      current?.status === 'aguardando_humano' ||
+      current?.status === 'humano_ativo'
+    ) {
+      return;
+    }
+
+    setCallingHuman(true);
+    await appendAndPersistMessage('user', 'Gostaria de falar com um atendente.');
+    const confirmText =
+      'Perfeito! Já chamei um atendente da nossa equipe para assumir o atendimento por aqui. Pode escrever sua mensagem abaixo que já vamos te responder! 😊';
+    await appendAndPersistMessage('assistant', confirmText);
+    await triggerHumanHandoff(confirmText);
+    setCallingHuman(false);
+  }, [appendAndPersistMessage, callingHuman, triggerHumanHandoff]);
+
   const handleSendUserMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = inputText.trim();
@@ -492,18 +740,35 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
     setInputText('');
     setSubmitError(null);
+
+    const activeConv = conversaRef.current;
+    const isHumanPaused = Boolean(
+      activeConv &&
+        (activeConv.modo_humano ||
+          activeConv.status === 'aguardando_humano' ||
+          activeConv.status === 'humano_ativo')
+    );
+
     const nextUserMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: `temp-user-${Date.now()}`,
       role: 'user',
       text,
       timestamp: nowTimeLabel(),
     };
 
     const nextHistory = [...messages, nextUserMsg];
-    setMessages(nextHistory);
+
+    await appendAndPersistMessage('user', text, {
+      incrementUnreadAdmin: isHumanPaused,
+    });
+
+    // While human attendant mode or waiting for human is active, AI must NOT auto-reply
+    if (isHumanPaused) {
+      return;
+    }
 
     if (engineMode !== 'gemini') {
-      appendMessage(
+      await appendAndPersistMessage(
         'assistant',
         'Use as opções abaixo para concluir seu pedido rapidinho! 😊'
       );
@@ -544,9 +809,23 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         return;
       }
 
-      const { cleanText, orderJson } = extractConfirmedOrderPayload(rawReply);
-      appendMessage('assistant', cleanText);
+      const { cleanText, orderJson, wantsHuman } =
+        extractConfirmedOrderPayload(rawReply);
+
+      const finalAssistantText =
+        cleanText ||
+        (wantsHuman
+          ? 'Já estou chamando um atendente da nossa equipe para continuar o atendimento com você por aqui!'
+          : '');
+
+      if (finalAssistantText) {
+        await appendAndPersistMessage('assistant', finalAssistantText);
+      }
       setSendingAi(false);
+
+      if (wantsHuman) {
+        await triggerHumanHandoff(finalAssistantText);
+      }
 
       if (orderJson) {
         const rawProdId = String(orderJson.produto_id || '').trim();
@@ -620,7 +899,14 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
   const handleGuidedConfirmDados = (e: React.FormEvent) => {
     e.preventDefault();
     if (!guidedNome.trim() || !guidedTelefone.trim()) return;
-    appendMessage('user', `${guidedNome.trim()} · ${guidedTelefone.trim()}`);
+    void appendAndPersistMessage(
+      'user',
+      `${guidedNome.trim()} · ${guidedTelefone.trim()}`,
+      {
+        clienteNome: guidedNome.trim(),
+        clienteTelefone: guidedTelefone.trim(),
+      }
+    );
     appendMessage(
       'assistant',
       'Perfeito! Qual o seu bairro, endereço completo e melhor dia/horário para entrega?'
@@ -713,9 +999,16 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     return `https://wa.me/?text=${encodeURIComponent(msg)}`;
   }, [confirmedOrder, config.telefone_contato, config.whatsapp_loja]);
 
-  // Hide typing bar whenever an interactive card/form is active
+  const isHumanModeActive = Boolean(
+    conversa &&
+      (conversa.modo_humano ||
+        conversa.status === 'aguardando_humano' ||
+        conversa.status === 'humano_ativo')
+  );
+
+  // Hide typing bar whenever an interactive card/form is active (unless customer is talking to a human attendant)
   const hasActiveInteractiveCard =
-    Boolean(confirmedOrder) || engineMode === 'guided';
+    Boolean(confirmedOrder) || (engineMode === 'guided' && !isHumanModeActive);
 
   const hasProfilePhoto = Boolean(config.foto_perfil_url && !avatarError);
 
@@ -769,6 +1062,12 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
               <p className="text-[11px] text-emerald-200 truncate leading-tight mt-0.5">
                 {sendingAi ? (
                   <span className="animate-pulse font-medium">digitando...</span>
+                ) : conversa?.status === 'humano_ativo' || conversa?.modo_humano ? (
+                  'atendente conectado'
+                ) : conversa?.status === 'aguardando_humano' ? (
+                  'chamando atendente...'
+                ) : conversa?.status === 'finalizada' ? (
+                  'atendimento encerrado'
                 ) : (
                   <>
                     online
@@ -781,7 +1080,22 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 text-white/90">
+          <div className="relative flex items-center gap-1 shrink-0 text-white/90">
+            {!loading && !loadError && !confirmedOrder && !isHumanModeActive && (
+              <button
+                type="button"
+                disabled={callingHuman}
+                onClick={() => void handleRequestHumanClick()}
+                title="Falar com Atendente"
+                aria-label="Falar com Atendente"
+                className="h-7 px-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                <Headset className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Falar com Atendente</span>
+                <span className="sm:hidden">Atendente</span>
+              </button>
+            )}
+
             {telHref && (
               <a
                 href={telHref}
@@ -795,7 +1109,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
             <button
               type="button"
-              onClick={() => void initConversation()}
+              onClick={() => void initConversation(true)}
               title="Reiniciar conversa"
               aria-label="Reiniciar conversa"
               className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
@@ -813,18 +1127,47 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                 <X className="w-4 h-4" />
               </button>
             ) : (
-              <span
-                aria-hidden="true"
-                className="w-7 h-8 rounded-full inline-flex items-center justify-center opacity-80"
-              >
-                <MoreVertical className="w-4 h-4" />
-              </span>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setHeaderMenuOpen((v) => !v)}
+                  aria-label="Menu do atendimento"
+                  className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+                {headerMenuOpen && (
+                  <div className="absolute right-0 top-9 w-48 rounded-xl bg-white text-slate-800 shadow-lg border border-slate-200 py-1 z-30">
+                    {!isHumanModeActive && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestHumanClick()}
+                        className="w-full px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Headset className="w-3.5 h-3.5 text-[#075E54]" />
+                        Falar com Atendente
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void initConversation(true)}
+                      className="w-full px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                      Reiniciar conversa
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </header>
 
         {/* Chat Area (window scroll in public mode to allow browser address bar collapse; inner scroll in embedded modal) */}
         <div
+          onClick={() => {
+            if (headerMenuOpen) setHeaderMenuOpen(false);
+          }}
           className={`flex-1 px-3 py-3 space-y-2 bg-[#EFEAE2] ${
             embedded ? 'min-h-0 overflow-y-auto' : ''
           }`}
@@ -843,7 +1186,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
               <SupabaseErrorAlert error={loadError} />
               <button
                 type="button"
-                onClick={() => void initConversation()}
+                onClick={() => void initConversation(false)}
                 className="w-full h-10 rounded-xl bg-[#075E54] text-white text-xs font-bold cursor-pointer"
               >
                 Tentar Novamente
@@ -858,6 +1201,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
+                const isHuman = msg.role === 'human';
                 return (
                   <div
                     key={msg.id}
@@ -870,6 +1214,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                           : 'bg-white text-slate-800 rounded-tl-none'
                       }`}
                     >
+                      {isHuman && (
+                        <p className="text-[10px] font-bold text-[#075E54] mb-0.5 leading-none">
+                          Atendente
+                        </p>
+                      )}
                       <p>{msg.text}</p>
                       <div className="flex items-center justify-end gap-1 mt-0.5 select-none">
                         <span className="text-[10px] text-slate-500 tabular-nums">
@@ -898,7 +1247,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
               )}
 
               {/* INTERACTIVE CARDS */}
-              {engineMode === 'guided' && !confirmedOrder && (
+              {engineMode === 'guided' && !confirmedOrder && !isHumanModeActive && (
                 <div className="pt-1 space-y-2.5">
                   {guidedStep === 'produto' && (
                     <div className="p-3 rounded-2xl bg-white border border-slate-200/80 shadow-sm space-y-2.5">
@@ -1358,7 +1707,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                     )}
                     <button
                       type="button"
-                      onClick={() => void initConversation()}
+                      onClick={() => void initConversation(true)}
                       className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       Novo Pedido
@@ -1373,7 +1722,20 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         </div>
 
         {/* Sticky Bottom Footer: Hidden completely whenever an interactive card/form is active */}
-        {!loading && !loadError && !hasActiveInteractiveCard ? (
+        {!loading && !loadError && conversa?.status === 'finalizada' && !confirmedOrder ? (
+          <div className="sticky bottom-0 z-20 shrink-0 bg-[#EFEAE2] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-black/10 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600">
+              Atendimento encerrado
+            </span>
+            <button
+              type="button"
+              onClick={() => void initConversation(true)}
+              className="h-9 px-3.5 rounded-full bg-[#00A884] hover:bg-[#008f70] text-white text-xs font-bold cursor-pointer shrink-0 transition-colors"
+            >
+              Nova Conversa
+            </button>
+          </div>
+        ) : !loading && !loadError && !hasActiveInteractiveCard ? (
           <form
             onSubmit={handleSendUserMessage}
             className="sticky bottom-0 z-20 shrink-0 bg-[#EFEAE2] px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center gap-2"

@@ -227,9 +227,11 @@ export interface CreatedOrderSummary {
   telefone: string | null;
   itensLista: string;
   enderecoCompleto: string;
+  taxaEntrega?: number;
   valorTotal: number;
   formaPagamentoLabel: string;
   dataEntrega: string | null;
+  observacoes?: string | null;
 }
 
 export type AuditEntity = 'pedido' | 'cliente';

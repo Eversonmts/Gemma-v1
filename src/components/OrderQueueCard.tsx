@@ -44,6 +44,7 @@ interface OrderQueueCardProps {
   onStartDrag: (orderId: string, clientY: number) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
   onOpenDetails: (order: Pedido) => void;
+  onOpenWhatsApp?: (order: Pedido) => void;
   onOpenAdjust: (order: Pedido) => void;
   onEditOrder: (order: Pedido) => void;
   onRequestDelete: (order: Pedido) => void;
@@ -107,6 +108,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   onStartDrag,
   onAdvanceStatus,
   onOpenDetails,
+  onOpenWhatsApp,
   onOpenAdjust,
   onEditOrder,
   onRequestDelete,
@@ -329,7 +331,25 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
               )}
 
               {/* 2. WhatsApp */}
-              {waUrl ? (
+              {onOpenWhatsApp ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenWhatsApp(order)}
+                  title={
+                    clientPhone
+                      ? 'Pré-visualizar e enviar WhatsApp'
+                      : 'Enviar WhatsApp (informar telefone)'
+                  }
+                  aria-label={`Enviar WhatsApp para ${order.cliente_nome}`}
+                  className={`${iconBtnSize} rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+                    clientPhone
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-200/70 dark:border-emerald-800/50'
+                      : 'bg-surface-2 text-muted hover:text-emerald-600 border border-border/80'
+                  }`}
+                >
+                  <MessageCircle className="w-4 h-4" />
+                </button>
+              ) : waUrl ? (
                 <a
                   href={waUrl}
                   target="_blank"

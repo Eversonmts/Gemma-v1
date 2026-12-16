@@ -8,6 +8,7 @@ import {
   DollarSign,
   History,
   LogOut,
+  MessageSquare,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -24,6 +25,7 @@ import { GemaLogo } from './components/ui/GemaLogo';
 import { ThemeToggle } from './components/ui/ThemeToggle';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
+import { ChatConversa, normalizeChatConversa } from './lib/liveChatApi';
 import { formatBRL } from './lib/format';
 import {
   getNotificationPermissionState,
@@ -45,6 +47,7 @@ import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { SettingsModal } from './components/SettingsModal';
+import { LiveChatDrawer } from './components/LiveChatDrawer';
 import { TeamLoginGate } from './components/TeamLoginGate';
 import {
   PasswordResetMode,
@@ -252,6 +255,9 @@ export default function App() {
     useState<CreatedOrderSummary | null>(null);
   const [orderFocus, setOrderFocus] = useState<{ date: string | null; key: number } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isLiveChatOpen, setIsLiveChatOpen] = useState(false);
+  const [chatBadgeCount, setChatBadgeCount] = useState(0);
+  const [hasUrgentChatCall, setHasUrgentChatCall] = useState(false);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
     getNotificationPermissionState()
@@ -270,15 +276,52 @@ export default function App() {
   const knownOrdersMapRef = useRef<
     Map<string, { status?: string; entregador_id?: string | null }>
   >(new Map());
+  const knownChatsMapRef = useRef<
+    Map<string, { status: string; nao_lidas_admin: number }>
+  >(new Map());
+  const activeDrawerConvIdRef = useRef<string | null>(null);
   const recentNotifKeysRef = useRef<Map<string, number>>(new Map());
 
   const triggerRefresh = useCallback(() => setRefreshTrigger((n) => n + 1), []);
   const triggerRefreshRef = useRef(triggerRefresh);
   triggerRefreshRef.current = triggerRefresh;
 
+  const recomputeChatBadge = useCallback(() => {
+    let count = 0;
+    let urgent = false;
+    for (const item of knownChatsMapRef.current.values()) {
+      if (item.status === 'aguardando_humano' || item.nao_lidas_admin > 0) {
+        count += 1;
+      }
+      if (item.status === 'aguardando_humano') {
+        urgent = true;
+      }
+    }
+    setChatBadgeCount(count);
+    setHasUrgentChatCall(urgent);
+  }, []);
+
+  const handleDrawerConversationsSync = useCallback((list: ChatConversa[]) => {
+    const nextMap = new Map<string, { status: string; nao_lidas_admin: number }>();
+    for (const c of list) {
+      if (c.status !== 'finalizada') {
+        nextMap.set(c.id, {
+          status: c.status,
+          nao_lidas_admin: c.nao_lidas_admin,
+        });
+      }
+    }
+    knownChatsMapRef.current = nextMap;
+    recomputeChatBadge();
+  }, [recomputeChatBadge]);
+
   const clearModalsAndSessionUser = useCallback(() => {
     setCurrentUser(null);
     setIsSettingsOpen(false);
+    setIsLiveChatOpen(false);
+    setChatBadgeCount(0);
+    setHasUrgentChatCall(false);
+    knownChatsMapRef.current.clear();
     setIsNewOrderOpen(false);
     setEditingOrder(null);
     setPreselectedClient(null);
@@ -844,6 +887,105 @@ export default function App() {
     };
   }, [currentUser?.id, currentUser?.perfil]);
 
+  // Lightweight Realtime watcher for chat_conversas (badge & human handoff alert)
+  useEffect(() => {
+    if (!currentUser?.id || currentUser.perfil === 'entregador') {
+      knownChatsMapRef.current.clear();
+      setChatBadgeCount(0);
+      setHasUrgentChatCall(false);
+      return;
+    }
+
+    let active = true;
+
+    const loadInitialChatCounts = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('chat_conversas')
+          .select('id, status, nao_lidas_admin, modo_humano')
+          .neq('status', 'finalizada')
+          .limit(100);
+        if (!active || error || !data) return;
+
+        const nextMap = new Map<string, { status: string; nao_lidas_admin: number }>();
+        for (const raw of data as Record<string, any>[]) {
+          const conv = normalizeChatConversa(raw);
+          nextMap.set(conv.id, {
+            status: conv.status,
+            nao_lidas_admin: conv.nao_lidas_admin,
+          });
+        }
+        knownChatsMapRef.current = nextMap;
+        recomputeChatBadge();
+      } catch {
+        // Ignore gracefully if table is not yet provisioned
+      }
+    };
+
+    void loadInitialChatCounts();
+
+    const chatAlertChannel = supabase
+      .channel('chat-conversas-alerts')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chat_conversas' },
+        (payload) => {
+          if (!active) return;
+
+          if (payload.eventType === 'DELETE') {
+            const oldId = (payload.old as { id?: string } | null)?.id;
+            if (oldId) {
+              knownChatsMapRef.current.delete(oldId);
+              recomputeChatBadge();
+            }
+            return;
+          }
+
+          const conv = normalizeChatConversa(
+            (payload.new || {}) as Record<string, any>
+          );
+          if (!conv.id) return;
+
+          const prev = knownChatsMapRef.current.get(conv.id);
+
+          if (conv.status === 'finalizada') {
+            knownChatsMapRef.current.delete(conv.id);
+          } else {
+            knownChatsMapRef.current.set(conv.id, {
+              status: conv.status,
+              nao_lidas_admin: conv.nao_lidas_admin,
+            });
+          }
+
+          recomputeChatBadge();
+
+          const becameWaiting =
+            conv.status === 'aguardando_humano' &&
+            (prev?.status !== 'aguardando_humano' ||
+              conv.nao_lidas_admin > (prev?.nao_lidas_admin ?? 0));
+
+          if (becameWaiting && activeDrawerConvIdRef.current !== conv.id) {
+            const clientLabel =
+              conv.cliente_nome?.trim() ||
+              conv.cliente_telefone?.trim() ||
+              'Visitante';
+            void notificarEventoPedido({
+              titulo: '🔔 Cliente Chamando no Chat!',
+              mensagem: `${clientLabel} solicitou atendimento humano ao vivo.`,
+              tag: `chat-humano-${conv.id}`,
+              tone: 'warning',
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(chatAlertChannel);
+    };
+  }, [currentUser?.id, currentUser?.perfil, recomputeChatBadge]);
+
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
     [currentUser]
@@ -1339,6 +1481,33 @@ export default function App() {
                 </button>
               )}
 
+              {!isDriver && (
+                <button
+                  type="button"
+                  onClick={() => setIsLiveChatOpen(true)}
+                  title="Atendimento ao Vivo (Chat)"
+                  aria-label="Atendimento ao Vivo"
+                  className={`relative min-h-[38px] min-w-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    chatBadgeCount > 0
+                      ? 'bg-rose-500/12 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                      : 'bg-surface border-border text-ink hover:bg-surface-2'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span className="hidden lg:inline">Chat</span>
+                  {chatBadgeCount > 0 && (
+                    <span className="relative flex items-center justify-center">
+                      {hasUrgentChatCall && (
+                        <span className="animate-ping absolute inline-flex h-4 w-4 rounded-full bg-rose-500 opacity-75" />
+                      )}
+                      <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center">
+                        {chatBadgeCount}
+                      </span>
+                    </span>
+                  )}
+                </button>
+              )}
+
               <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
               <PWAInstallButton />
 
@@ -1625,6 +1794,17 @@ export default function App() {
         onConfigChanged={triggerRefresh}
         onLogout={() => void handleLogout()}
       />
+
+      {!isDriver && (
+        <LiveChatDrawer
+          isOpen={isLiveChatOpen}
+          onClose={() => setIsLiveChatOpen(false)}
+          onConversationsUpdated={handleDrawerConversationsSync}
+          onSelectedConversationChange={(id) => {
+            activeDrawerConvIdRef.current = id;
+          }}
+        />
+      )}
     </div>
   );
 }

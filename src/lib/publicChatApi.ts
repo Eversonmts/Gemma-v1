@@ -1,6 +1,16 @@
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
-import { PaymentMethod } from '../types/gema';
+import { PaymentMethod, Pedido } from '../types/gema';
+import { formatBRL, formatScheduleLabel, formatShortDate } from './format';
+import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
+
+export type WhatsAppTemplateKey = 'confirmacao' | 'em_rota' | 'entregue';
+
+export interface WhatsAppTemplatesConfig {
+  msg_whatsapp_confirmacao: string;
+  msg_whatsapp_em_rota: string;
+  msg_whatsapp_entregue: string;
+}
 
 export interface ConfiguracaoAtendimentoIA {
   id: number;
@@ -12,6 +22,9 @@ export interface ConfiguracaoAtendimentoIA {
   prompt_instrucoes_vendas: string;
   taxa_entrega_padrao_fallback: number;
   whatsapp_loja?: string | null;
+  msg_whatsapp_confirmacao?: string;
+  msg_whatsapp_em_rota?: string;
+  msg_whatsapp_entregue?: string;
 }
 
 export interface TaxaEntregaBairro {
@@ -71,6 +84,23 @@ Conduza o cliente passo a passo até o fechamento do pedido:
 5. Antes de finalizar, apresente um resumo claro com produto, quantidade, endereço, taxa de entrega, valor total e pagamento, pedindo a confirmação final do cliente.
 Nunca invente produtos, preços ou taxas fora dos dados informados.`;
 
+export const DEFAULT_WA_TEMPLATES: WhatsAppTemplatesConfig = {
+  msg_whatsapp_confirmacao: `Olá {nome}! Seu pedido foi confirmado ✅
+*Itens:* {itens}
+*Endereço:* {endereco}
+*Taxa de entrega:* {taxa}
+*Total:* {total} ({pagamento})
+*Entrega / Obs:* {observacoes}`,
+  msg_whatsapp_em_rota: `Olá {nome}! Seu pedido acabou de sair para entrega 🚚💨
+*Itens:* {itens}
+*Endereço:* {endereco}
+*Valor a pagar:* {total} ({pagamento})`,
+  msg_whatsapp_entregue: `Olá {nome}! Seu pedido foi entregue com sucesso 🎉
+*Itens:* {itens}
+*Total:* {total} ({pagamento})
+Obrigado pela preferência! Qualquer dúvida estamos à disposição.`,
+};
+
 export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   id: 1,
   nome_atendente: 'Atendimento Oficial',
@@ -82,6 +112,9 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
   taxa_entrega_padrao_fallback: 10,
   whatsapp_loja: null,
+  msg_whatsapp_confirmacao: DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+  msg_whatsapp_em_rota: DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+  msg_whatsapp_entregue: DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
 };
 
 export function slugifySellerName(value: string): string {
@@ -119,6 +152,15 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
       Number(raw.taxa_entrega_padrao_fallback ?? DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback) || 0
     ),
     whatsapp_loja: phone,
+    msg_whatsapp_confirmacao:
+      String(raw.msg_whatsapp_confirmacao || '').trim() ||
+      DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+    msg_whatsapp_em_rota:
+      String(raw.msg_whatsapp_em_rota || '').trim() ||
+      DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+    msg_whatsapp_entregue:
+      String(raw.msg_whatsapp_entregue || '').trim() ||
+      DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
   };
 }
 
@@ -189,6 +231,201 @@ export async function saveAdminChatConfig(
       error: extractSupabaseError(err, 'Erro ao salvar configurações do atendente.'),
     };
   }
+}
+
+export async function fetchWhatsappTemplates(): Promise<
+  PublicChatApiResult<WhatsAppTemplatesConfig>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('configuracao_atendimento_ia')
+      .select('msg_whatsapp_confirmacao, msg_whatsapp_em_rota, msg_whatsapp_entregue')
+      .eq('id', 1)
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      return {
+        ok: false,
+        data: { ...DEFAULT_WA_TEMPLATES },
+        error: extractSupabaseError(error),
+      };
+    }
+
+    const row = (data || {}) as Record<string, any>;
+    return {
+      ok: true,
+      data: {
+        msg_whatsapp_confirmacao:
+          String(row.msg_whatsapp_confirmacao || '').trim() ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+        msg_whatsapp_em_rota:
+          String(row.msg_whatsapp_em_rota || '').trim() ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+        msg_whatsapp_entregue:
+          String(row.msg_whatsapp_entregue || '').trim() ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      data: { ...DEFAULT_WA_TEMPLATES },
+      error: extractSupabaseError(err, 'Erro ao carregar modelos de WhatsApp.'),
+    };
+  }
+}
+
+export async function saveWhatsappTemplates(
+  patch: Partial<WhatsAppTemplatesConfig>
+): Promise<PublicChatApiResult<WhatsAppTemplatesConfig>> {
+  try {
+    const cleanPatch: Record<string, string> = {};
+    if (patch.msg_whatsapp_confirmacao !== undefined) {
+      cleanPatch.msg_whatsapp_confirmacao =
+        patch.msg_whatsapp_confirmacao.trim() ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao;
+    }
+    if (patch.msg_whatsapp_em_rota !== undefined) {
+      cleanPatch.msg_whatsapp_em_rota =
+        patch.msg_whatsapp_em_rota.trim() ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota;
+    }
+    if (patch.msg_whatsapp_entregue !== undefined) {
+      cleanPatch.msg_whatsapp_entregue =
+        patch.msg_whatsapp_entregue.trim() ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue;
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('configuracao_atendimento_ia')
+      .select('id')
+      .eq('id', 1)
+      .limit(1)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return { ok: false, error: extractSupabaseError(fetchErr) };
+    }
+
+    if (existing) {
+      const { data, error } = await supabase
+        .from('configuracao_atendimento_ia')
+        .update(cleanPatch)
+        .eq('id', 1)
+        .select('*')
+        .single();
+
+      if (error) return { ok: false, error: extractSupabaseError(error) };
+      const normalized = normalizeConfigRow(data as Record<string, any>);
+      return {
+        ok: true,
+        data: {
+          msg_whatsapp_confirmacao:
+            normalized.msg_whatsapp_confirmacao ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+          msg_whatsapp_em_rota:
+            normalized.msg_whatsapp_em_rota ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+          msg_whatsapp_entregue:
+            normalized.msg_whatsapp_entregue ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
+        },
+      };
+    }
+
+    const { data, error } = await supabase
+      .from('configuracao_atendimento_ia')
+      .upsert(
+        [
+          {
+            id: 1,
+            nome_atendente: DEFAULT_CHAT_CONFIG.nome_atendente,
+            usar_ia_google: DEFAULT_CHAT_CONFIG.usar_ia_google,
+            mensagem_boas_vindas: DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
+            prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
+            taxa_entrega_padrao_fallback:
+              DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback,
+            ...DEFAULT_WA_TEMPLATES,
+            ...cleanPatch,
+          },
+        ],
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+
+    if (error) return { ok: false, error: extractSupabaseError(error) };
+    const normalized = normalizeConfigRow(data as Record<string, any>);
+    return {
+      ok: true,
+      data: {
+        msg_whatsapp_confirmacao:
+          normalized.msg_whatsapp_confirmacao ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+        msg_whatsapp_em_rota:
+          normalized.msg_whatsapp_em_rota ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+        msg_whatsapp_entregue:
+          normalized.msg_whatsapp_entregue ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao salvar modelos de WhatsApp.'),
+    };
+  }
+}
+
+export function renderOrderWhatsAppMessage(
+  template: string,
+  order: Pedido
+): string {
+  const nome = (order.cliente_nome || '').trim() || 'Cliente';
+  const itensArr = (order.pedido_itens || []).map(
+    (it) => `${it.quantidade}x ${it.produto_nome}`
+  );
+  const itens = itensArr.length > 0 ? itensArr.join(', ') : 'Itens do pedido';
+  const total = formatBRL(Number(order.valor_total) || 0);
+  const taxa = formatBRL(Number(order.taxa_entrega) || 0);
+  const endereco =
+    [order.clientes?.endereco, order.clientes?.bairro]
+      .filter(Boolean)
+      .join(', ')
+      .trim() || 'A combinar';
+
+  const isFiado =
+    order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
+  const pagamento = isFiado
+    ? 'Fiado (Revenda)'
+    : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] ||
+      'Combinar na entrega';
+
+  const obsClean = (order.observacoes || '').trim();
+  const dateLabel = order.data_entrega
+    ? formatShortDate(order.data_entrega)
+    : '';
+  const observacoes =
+    obsClean && dateLabel
+      ? `${dateLabel} · ${obsClean}`
+      : obsClean || (order.data_entrega ? formatScheduleLabel(order.data_entrega) : 'Entrega imediata');
+
+  const vars: Record<string, string> = {
+    '{nome}': nome,
+    '{itens}': itens,
+    '{total}': total,
+    '{taxa}': taxa,
+    '{endereco}': endereco,
+    '{pagamento}': pagamento,
+    '{observacoes}': observacoes,
+  };
+
+  return Object.entries(vars).reduce(
+    (acc, [token, val]) => acc.split(token).join(val),
+    template || ''
+  );
 }
 
 export async function fetchTaxasEntregaBairros(): Promise<

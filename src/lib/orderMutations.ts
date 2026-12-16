@@ -359,12 +359,14 @@ export async function createOrderWithInventoryAndFiado(
         telefone: client?.telefone || null,
         itensLista,
         enderecoCompleto,
+        taxaEntrega: delivery,
         valorTotal,
         formaPagamentoLabel:
           effectivePayStatus === 'fiado'
             ? 'Fiado (Revenda)'
             : PAYMENT_METHOD_DISPLAY[formaPagamento || 'nao_informado'] || 'Pgto a definir',
         dataEntrega: scheduledDate,
+        observacoes: observacoes?.trim() || null,
       },
     };
   } catch (err: any) {
