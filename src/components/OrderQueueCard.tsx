@@ -5,6 +5,7 @@ import {
   Bike,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Edit2,
   Eye,
   GripVertical,
@@ -41,12 +42,15 @@ interface OrderQueueCardProps {
   isDragging: boolean;
   updating: boolean;
   softCompleted?: boolean;
+  isExpanded: boolean;
   isMenuOpen: boolean;
   openMenuUpward?: boolean;
   driverName?: string | null;
   deliveryResult?: FinanceiroResultadoEntrega;
+  productUnitsById?: Map<string, number>;
   registerCardRef: (id: string, el: HTMLDivElement | null) => void;
   onStartDrag: (orderId: string, clientY: number) => void;
+  onToggleExpand: (orderId: string) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
   onOpenDetails: (order: Pedido) => void;
   onOpenWhatsApp?: (order: Pedido) => void;
@@ -69,6 +73,22 @@ function getPaymentShortCode(order: Pedido): string {
   return '—';
 }
 
+function getPaymentBadgeClass(code: string): string {
+  if (code === 'FIADO') {
+    return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35';
+  }
+  if (code === 'PIX') {
+    return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+  }
+  if (code === 'CART') {
+    return 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border-blue-500/30';
+  }
+  if (code === 'DIN') {
+    return 'bg-surface-2 text-ink/85 border-border';
+  }
+  return 'bg-surface-2 text-muted/70 border-border/60';
+}
+
 function formatShortDayMonth(dateStr: string | null | undefined): string | null {
   if (!dateStr) return null;
   const clean = extractLocalISODate(dateStr);
@@ -77,20 +97,106 @@ function formatShortDayMonth(dateStr: string | null | undefined): string | null 
   return `${match[2]}/${match[1]}`;
 }
 
-function buildCompactItemsSummary(order: Pedido): string {
-  const items = order.pedido_itens || [];
-  if (items.length === 0) return 'Sem itens';
-  const first = items[0];
-  const base = `${first.quantidade}x ${first.produto_nome}`;
-  return items.length > 1 ? `${base} (+${items.length - 1})` : base;
+function buildAddressLine(order: Pedido): { text: string; hasAddress: boolean } {
+  const bairro = (order.clientes?.bairro || '').trim();
+  const endereco = (order.clientes?.endereco || '').trim();
+
+  if (!bairro && !endereco) {
+    return { text: 'Endereço não informado', hasAddress: false };
+  }
+
+  if (bairro && !endereco) {
+    return { text: bairro, hasAddress: true };
+  }
+
+  if (!bairro && endereco) {
+    return { text: endereco, hasAddress: true };
+  }
+
+  // Both bairro and endereco exist: extract city suffix if present and avoid duplicating bairro
+  const dashParts = endereco
+    .split(/\s+-\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  let city: string | null = null;
+  let streetPart = endereco;
+
+  if (dashParts.length >= 2) {
+    const last = dashParts[dashParts.length - 1];
+    const lastLower = last.toLowerCase();
+    const bairroLower = bairro.toLowerCase();
+    const looksLikeCepOrNum = /^[\d.\-\s]+$/.test(last);
+
+    if (!looksLikeCepOrNum && last.length >= 2 && last.length <= 40) {
+      if (lastLower === bairroLower || bairroLower.includes(lastLower)) {
+        streetPart = dashParts.slice(0, -1).join(' - ').trim();
+      } else {
+        city = last;
+        const remaining = dashParts.slice(0, -1);
+        if (
+          remaining.length >= 2 &&
+          remaining[remaining.length - 1].toLowerCase() === bairroLower
+        ) {
+          streetPart = remaining.slice(0, -1).join(' - ').trim();
+        } else {
+          streetPart = remaining.join(' - ').trim();
+        }
+      }
+    }
+  }
+
+  const head = city && !bairro.includes('—') && !bairro.includes(' - ')
+    ? `${bairro} — ${city}`
+    : bairro;
+
+  if (
+    streetPart &&
+    streetPart.toLowerCase() !== bairro.toLowerCase() &&
+    streetPart.toLowerCase() !== head.toLowerCase()
+  ) {
+    return { text: `${head} · ${streetPart}`, hasAddress: true };
+  }
+
+  return { text: head, hasAddress: true };
 }
 
-function buildCompactLocation(order: Pedido): string | null {
-  const bairro = order.clientes?.bairro?.trim();
-  if (bairro) return bairro;
-  const endereco = order.clientes?.endereco?.trim();
-  if (!endereco) return null;
-  return endereco;
+function buildItemsAndUnits(
+  order: Pedido,
+  productUnitsById?: Map<string, number>
+): { itemsText: string; unitsLabel: string | null } {
+  const items = order.pedido_itens || [];
+  if (items.length === 0) {
+    return { itemsText: 'Sem itens', unitsLabel: null };
+  }
+
+  const itemsText = items
+    .map((it) => `${it.quantidade}x ${it.produto_nome}`)
+    .join(' + ');
+
+  let totalRealUnits = 0;
+  for (const it of items) {
+    const qty = Math.max(0, Number(it.quantidade) || 0);
+    let multiplier = 1;
+    if (it.produto_id && productUnitsById?.has(it.produto_id)) {
+      multiplier = Math.max(1, productUnitsById.get(it.produto_id) || 1);
+    } else {
+      const kitMatch = /\bkit\b(?:\s+com)?\s+0*(\d+)/i.exec(it.produto_nome || '');
+      if (kitMatch) {
+        multiplier = Math.max(1, Number(kitMatch[1]) || 1);
+      }
+    }
+    totalRealUnits += qty * multiplier;
+  }
+
+  const unitsLabel =
+    totalRealUnits > 0
+      ? totalRealUnits === 1
+        ? '1 unid.'
+        : `${totalRealUnits} unid.`
+      : null;
+
+  return { itemsText, unitsLabel };
 }
 
 export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
@@ -106,12 +212,15 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   isDragging,
   updating,
   softCompleted = false,
+  isExpanded,
   isMenuOpen,
   openMenuUpward = false,
   driverName = null,
   deliveryResult,
+  productUnitsById,
   registerCardRef,
   onStartDrag,
+  onToggleExpand,
   onAdvanceStatus,
   onOpenDetails,
   onOpenWhatsApp,
@@ -173,7 +282,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
     if (target?.closest('button, a, select, input, textarea, [data-order-menu-root]')) {
       return;
     }
-    onOpenDetails(order);
+    onToggleExpand(order.id);
   };
 
   const clientPhone = order.clientes?.telefone || null;
@@ -183,14 +292,14 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
 
   const waMessage =
     order.status === 'proxima'
-      ? `Olá ${order.cliente_nome}! Você é a próxima entrega da rota (${formatBRL(order.valor_total)})!`
+      ? `Olá ${order.cliente_nome}! Sua entrega é a PRÓXIMA da nossa rota! (${formatBRL(order.valor_total)})`
       : order.status === 'em_rota'
       ? `Olá ${order.cliente_nome}! Seu pedido de ${formatBRL(order.valor_total)} saiu para entrega!`
       : `Olá ${order.cliente_nome}, sobre seu pedido no valor de ${formatBRL(order.valor_total)}.`;
   const waUrl = buildWhatsAppUrl(clientPhone, waMessage);
 
   const payShortCode = getPaymentShortCode(order);
-  const isFiado = payShortCode === 'FIADO';
+  const payBadgeClass = getPaymentBadgeClass(payShortCode);
   const isDelivered = order.status === 'entregue';
   const deliveredDateLabel = isDelivered
     ? formatarDataBR(getOrderEffectiveDateISO(order))
@@ -198,9 +307,8 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const showScheduleDate = !isDelivered && isFutureScheduledDate(order.data_entrega);
   const scheduleShort = showScheduleDate ? formatShortDayMonth(order.data_entrega) : null;
 
-  const itemsText = buildCompactItemsSummary(order);
-  const locationText = buildCompactLocation(order);
-  const compactSummary = locationText ? `${itemsText} • ${locationText}` : itemsText;
+  const addressInfo = buildAddressLine(order);
+  const { itemsText, unitsLabel } = buildItemsAndUnits(order, productUnitsById);
 
   const sellerFirstName = order.vendedor_nome
     ? order.vendedor_nome.trim().split(/\s+/)[0]
@@ -219,27 +327,31 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
     : order.status === 'cancelado'
     ? 'bg-surface-2/50 border-border/75 opacity-80'
     : order.status === 'proxima'
-    ? 'bg-surface border-amber-500/55 ring-1 ring-amber-500/20 gema-card-shadow'
+    ? 'bg-surface border-amber-500/60 ring-1 ring-amber-500/25 gema-card-shadow'
+    : isExpanded
+    ? 'bg-surface border-primary/50 ring-1 ring-primary/15 gema-card-shadow'
     : order.status === 'em_rota'
     ? 'bg-surface border-primary/40 gema-card-shadow'
     : 'bg-surface border-border gema-card-shadow';
 
-  const iconBtnSize = driverMode ? 'w-9 h-9' : 'w-7 h-7 sm:w-8 sm:h-8';
+  const actionBtnBase =
+    'min-w-0 px-1 py-1.5 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer disabled:opacity-50 text-center';
 
   return (
     <div
       ref={(el) => registerCardRef(order.id, el)}
       data-order-card-id={order.id}
+      aria-expanded={isExpanded}
       onPointerDown={handleCardPointerDown}
       onPointerMove={handleCardPointerMove}
       onPointerUp={clearHoldTimer}
       onPointerCancel={clearHoldTimer}
       onClick={handleRowClick}
-      className={`relative w-full max-w-full rounded-xl border px-2.5 transition-colors duration-150 select-none sm:select-text cursor-pointer hover:border-primary/40 ${
-        driverMode ? 'py-2' : 'py-1.5'
-      } ${isMenuOpen ? 'z-30' : ''} ${rowSurfaceClass}`}
+      className={`relative w-full max-w-full rounded-xl border px-2.5 transition-all duration-150 select-none sm:select-text cursor-pointer hover:border-primary/40 ${
+        driverMode ? 'py-2.5' : 'py-2'
+      } ${isMenuOpen ? 'z-30' : isExpanded ? 'z-20' : ''} ${rowSurfaceClass}`}
     >
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-start gap-1.5 min-w-0">
         {canReorder && (
           <button
             type="button"
@@ -255,21 +367,21 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             onClick={(e) => e.stopPropagation()}
             aria-label={`Reordenar pedido de ${order.cliente_nome}`}
             title="Segure e arraste para reordenar"
-            className="touch-none select-none w-5 h-10 -ml-1 flex items-center justify-center rounded-lg text-muted/70 hover:text-primary hover:bg-primary-soft cursor-grab active:cursor-grabbing shrink-0"
+            className="touch-none select-none w-4 h-12 -ml-1 flex items-center justify-center rounded-lg text-muted/65 hover:text-primary hover:bg-primary-soft cursor-grab active:cursor-grabbing shrink-0"
           >
-            <GripVertical className="w-4 h-4" />
+            <GripVertical className="w-3.5 h-3.5" />
           </button>
         )}
 
-        <div className="flex-1 min-w-0 space-y-1">
-          {/* Top Micro-line: Client Name + Discreet Seller/Schedule | Value + Payment Code */}
+        <div className="flex-1 min-w-0">
+          {/* Linha 1: Nome do Cliente + • Vendedor à esquerda | Valor Total (R$) + badge pagamento à direita */}
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-1 min-w-0 flex-1">
               <span className="text-sm font-semibold text-ink truncate leading-tight">
                 {order.cliente_nome}
               </span>
-              {isAdmin && sellerFirstName && (
-                <span className="text-[11px] font-medium text-muted truncate shrink-0 max-w-[80px]">
+              {sellerFirstName && (
+                <span className="text-[11px] font-medium text-muted truncate shrink-0 max-w-[84px]">
                   • {sellerFirstName}
                 </span>
               )}
@@ -306,296 +418,367 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                 {formatBRL(order.valor_total)}
               </span>
               <span
-                className={`text-[10px] font-bold tracking-wide uppercase tabular-nums ${
-                  isFiado
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : payShortCode === '—'
-                    ? 'text-muted/60'
-                    : 'text-muted'
-                }`}
+                className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold tracking-wide uppercase tabular-nums leading-none ${payBadgeClass}`}
               >
                 {payShortCode}
               </span>
             </div>
           </div>
 
-          {/* Bottom Micro-line: Compact 1-line Summary + 32x32px Icon-Only Action Row */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <p className="flex-1 min-w-0 truncate text-xs text-muted leading-tight">
-              {compactSummary}
-            </p>
-
-            <div
-              className="flex items-center gap-1 shrink-0"
-              onClick={(e) => e.stopPropagation()}
+          {/* Linha 2 (endereço): 📍 Bairro — Cidade (e rua/número truncado em 1 linha) */}
+          <div className="flex items-center gap-1 mt-1 min-w-0">
+            <MapPin
+              className={`w-3.5 h-3.5 shrink-0 ${
+                addressInfo.hasAddress ? 'text-primary/80' : 'text-muted/50'
+              }`}
+            />
+            <p
+              className={`flex-1 min-w-0 truncate text-xs leading-tight ${
+                addressInfo.hasAddress ? 'text-muted font-medium' : 'text-muted/60 italic'
+              }`}
             >
-              {/* 1. GPS */}
-              {mapsUrl ? (
-                <a
-                  href={mapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Abrir GPS / Rota"
-                  aria-label={`Abrir GPS para ${order.cliente_nome}`}
-                  className={`${iconBtnSize} rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white border border-blue-200/70 dark:border-blue-800/50 inline-flex items-center justify-center transition-colors`}
-                >
-                  <Navigation className="w-4 h-4" />
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Sem endereço cadastrado"
-                  aria-label="Sem endereço cadastrado"
-                  className={`${iconBtnSize} rounded-lg bg-surface-2 text-muted/45 border border-border/60 inline-flex items-center justify-center cursor-not-allowed`}
-                >
-                  <MapPin className="w-3.5 h-3.5" />
-                </button>
-              )}
+              {addressInfo.text}
+            </p>
+          </div>
 
-              {/* 2. WhatsApp */}
-              {onOpenWhatsApp ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenWhatsApp(order)}
-                  title={
-                    clientPhone
-                      ? 'Pré-visualizar e enviar WhatsApp'
-                      : 'Enviar WhatsApp (informar telefone)'
-                  }
-                  aria-label={`Enviar WhatsApp para ${order.cliente_nome}`}
-                  className={`${iconBtnSize} rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
-                    clientPhone
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-200/70 dark:border-emerald-800/50'
-                      : 'bg-surface-2 text-muted hover:text-emerald-600 border border-border/80'
-                  }`}
-                >
-                  <MessageCircle className="w-4 h-4" />
-                </button>
-              ) : waUrl ? (
-                <a
-                  href={waUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Enviar WhatsApp"
-                  aria-label={`Abrir WhatsApp de ${order.cliente_nome}`}
-                  className={`${iconBtnSize} rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-200/70 dark:border-emerald-800/50 inline-flex items-center justify-center transition-colors`}
-                >
-                  <MessageCircle className="w-4 h-4" />
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Sem telefone cadastrado"
-                  aria-label="Sem telefone cadastrado"
-                  className={`${iconBtnSize} rounded-lg bg-surface-2 text-muted/45 border border-border/60 inline-flex items-center justify-center cursor-not-allowed`}
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                </button>
+          {/* Linha 3 (mercadoria): Quantidade real e resumo dos itens em largura total */}
+          <div className="flex items-center justify-between gap-2 mt-1 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className="truncate text-xs font-medium text-ink/90 leading-tight">
+                {itemsText}
+              </span>
+              {unitsLabel && (
+                <span className="shrink-0 text-[11px] font-semibold font-mono-num text-muted leading-tight">
+                  • {unitsLabel}
+                </span>
               )}
+            </div>
+            <ChevronDown
+              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                isExpanded ? 'rotate-180 text-primary' : 'text-muted/55'
+              }`}
+            />
+          </div>
 
-              {/* 3. Iniciar Rota (when Pendente or Próxima) */}
-              {canChangeStatus &&
-                (order.status === 'pendente' || order.status === 'proxima') && (
+          {/* Estado Aberto: barra horizontal compacta de ações rápidas */}
+          <div
+            className={`grid transition-all duration-200 ease-out ${
+              isExpanded
+                ? 'grid-rows-[1fr] opacity-100 mt-2'
+                : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={isExpanded ? 'overflow-visible' : 'overflow-hidden'}>
+              <div className="pt-2 border-t border-border/75 grid grid-flow-col auto-cols-fr gap-1">
+                {/* 1. GPS */}
+                {mapsUrl ? (
+                  <a
+                    href={mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Abrir GPS / Rota"
+                    aria-label={`Abrir GPS para ${order.cliente_nome}`}
+                    className={`${actionBtnBase} bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white border-blue-200/80 dark:border-blue-800/60`}
+                  >
+                    <Navigation className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      GPS
+                    </span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    title="Sem endereço cadastrado"
+                    aria-label="Sem endereço cadastrado"
+                    className={`${actionBtnBase} bg-surface-2 text-muted/45 border-border/60 cursor-not-allowed`}
+                  >
+                    <MapPin className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      GPS
+                    </span>
+                  </button>
+                )}
+
+                {/* 2. WhatsApp */}
+                {onOpenWhatsApp ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWhatsApp(order)}
+                    title={
+                      clientPhone
+                        ? 'Pré-visualizar e enviar WhatsApp'
+                        : 'Enviar WhatsApp (informar telefone)'
+                    }
+                    aria-label={`Enviar WhatsApp para ${order.cliente_nome}`}
+                    className={`${actionBtnBase} ${
+                      clientPhone
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white border-emerald-200/80 dark:border-emerald-800/60'
+                        : 'bg-surface-2 text-muted hover:text-emerald-600 border-border/80'
+                    }`}
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      WhatsApp
+                    </span>
+                  </button>
+                ) : waUrl ? (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Enviar WhatsApp"
+                    aria-label={`Abrir WhatsApp de ${order.cliente_nome}`}
+                    className={`${actionBtnBase} bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white border-emerald-200/80 dark:border-emerald-800/60`}
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      WhatsApp
+                    </span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    title="Sem telefone cadastrado"
+                    aria-label="Sem telefone cadastrado"
+                    className={`${actionBtnBase} bg-surface-2 text-muted/45 border-border/60 cursor-not-allowed`}
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      WhatsApp
+                    </span>
+                  </button>
+                )}
+
+                {/* 3. Em Rota (em Pendente) / Voltar p/ Rota (em Próxima) */}
+                {canChangeStatus && order.status === 'pendente' && (
                   <button
                     type="button"
                     disabled={updating}
                     onClick={() => onAdvanceStatus(order, 'em_rota')}
-                    title="Iniciar Rota"
+                    title="Mover para Em Rota"
                     aria-label={`Iniciar rota para ${order.cliente_nome}`}
-                    className={`${iconBtnSize} rounded-lg bg-primary-soft text-primary hover:bg-primary hover:text-white border border-primary/25 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
+                    className={`${actionBtnBase} bg-primary-soft text-primary hover:bg-primary hover:text-white border-primary/25`}
                   >
-                    <Truck className="w-4 h-4" />
+                    <Truck className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      Em Rota
+                    </span>
                   </button>
                 )}
 
-              {/* 3b. Marcar Próxima (when Pendente or Em Rota) */}
-              {canChangeStatus &&
-                (order.status === 'pendente' || order.status === 'em_rota') && (
+                {canChangeStatus && order.status === 'proxima' && (
                   <button
                     type="button"
                     disabled={updating}
-                    onClick={() => onAdvanceStatus(order, 'proxima')}
-                    title="Avisar que é a Próxima entrega"
-                    aria-label={`Marcar pedido de ${order.cliente_nome} como próxima entrega`}
-                    className={`${
-                      driverMode ? 'w-9 h-9' : 'w-7 h-7'
-                    } rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500 hover:text-white border border-amber-500/35 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
+                    onClick={() => onAdvanceStatus(order, 'em_rota')}
+                    title="Voltar para Em Rota"
+                    aria-label={`Voltar pedido de ${order.cliente_nome} para Em Rota`}
+                    className={`${actionBtnBase} bg-primary-soft text-primary hover:bg-primary hover:text-white border-primary/25`}
                   >
-                    <BellRing className="w-3.5 h-3.5" />
+                    <RotateCcw className="w-4 h-4 shrink-0" />
+                    <span className="text-[9.5px] sm:text-[10px] font-bold leading-tight truncate max-w-full">
+                      Voltar p/ Rota
+                    </span>
                   </button>
                 )}
 
-              {/* 4. Marcar Entregue (Pendente, Em Rota or Próxima) */}
-              {canChangeStatus &&
-                (order.status === 'pendente' ||
-                  order.status === 'em_rota' ||
-                  order.status === 'proxima') && (
-                  <button
-                    type="button"
-                    disabled={updating}
-                    onClick={() => onAdvanceStatus(order, 'entregue')}
-                    title="Marcar Entregue"
-                    aria-label={`Marcar pedido de ${order.cliente_nome} como entregue`}
-                    className={`${iconBtnSize} rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                  </button>
-                )}
-
-              {/* 5. Mais Opções (⋮) */}
-              <div className="relative" data-order-menu-root>
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={isMenuOpen}
-                  title="Mais opções"
-                  aria-label={`Mais opções para ${order.cliente_nome}`}
-                  onClick={() => onToggleMenu(order.id)}
-                  className={`${iconBtnSize} rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer ${
-                    isMenuOpen
-                      ? 'bg-primary text-white border-primary'
-                      : 'bg-surface-2 text-ink/80 hover:text-ink hover:border-primary/40 border-border'
-                  }`}
-                >
-                  <MoreVertical className="w-4 h-4" />
-                </button>
-
-                {isMenuOpen && (
-                  <div
-                    role="menu"
-                    className={`absolute right-0 z-40 w-52 py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink ${
-                      openMenuUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-                    }`}
-                  >
+                {/* 4. Próxima (destaque âmbar/laranja — em Pendente ou Em Rota) */}
+                {canChangeStatus &&
+                  (order.status === 'pendente' || order.status === 'em_rota') && (
                     <button
                       type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onCloseMenu();
-                        onOpenDetails(order);
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
+                      disabled={updating}
+                      onClick={() => onAdvanceStatus(order, 'proxima')}
+                      title="Definir como Próxima entrega e avisar no WhatsApp"
+                      aria-label={`Marcar pedido de ${order.cliente_nome} como próxima entrega`}
+                      className={`${actionBtnBase} bg-amber-500 hover:bg-amber-600 text-white border-amber-500 shadow-xs`}
                     >
-                      <Eye className="w-3.5 h-3.5 text-primary shrink-0" />
-                      <span>Ver Detalhes Completos</span>
+                      <BellRing className="w-4 h-4 shrink-0" />
+                      <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                        Próxima
+                      </span>
                     </button>
+                  )}
 
-                    {canAdjust && (
+                {/* 5. Entregue (Pendente, Em Rota ou Próxima) */}
+                {canChangeStatus &&
+                  (order.status === 'pendente' ||
+                    order.status === 'em_rota' ||
+                    order.status === 'proxima') && (
+                    <button
+                      type="button"
+                      disabled={updating}
+                      onClick={() => onAdvanceStatus(order, 'entregue')}
+                      title="Marcar como Entregue"
+                      aria-label={`Marcar pedido de ${order.cliente_nome} como entregue`}
+                      className={`${actionBtnBase} bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                        Entregue
+                      </span>
+                    </button>
+                  )}
+
+                {/* 6. ⋮ Mais */}
+                <div className="relative flex" data-order-menu-root>
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={isMenuOpen}
+                    title="Mais opções"
+                    aria-label={`Mais opções para ${order.cliente_nome}`}
+                    onClick={() => onToggleMenu(order.id)}
+                    className={`${actionBtnBase} w-full ${
+                      isMenuOpen
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-surface-2 text-ink/80 hover:text-ink hover:border-primary/40 border-border'
+                    }`}
+                  >
+                    <MoreVertical className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      Mais
+                    </span>
+                  </button>
+
+                  {isMenuOpen && (
+                    <div
+                      role="menu"
+                      className={`absolute right-0 z-40 w-52 py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink ${
+                        openMenuUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                      }`}
+                    >
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           onCloseMenu();
-                          onOpenAdjust(order);
+                          onOpenDetails(order);
                         }}
                         className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
                       >
-                        <Bike className="w-3.5 h-3.5 text-primary shrink-0" />
-                        <span>Atribuir Entregador</span>
+                        <Eye className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span>Ver Detalhes Completos</span>
                       </button>
-                    )}
 
-                    {canEdit && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onCloseMenu();
-                          onEditOrder(order);
-                        }}
-                        className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5 text-primary shrink-0" />
-                        <span>Editar Pedido</span>
-                      </button>
-                    )}
-
-                    {onChangeDeliveryDate &&
-                      (canEdit || (!isDriver && canChangeStatus)) && (
+                      {canAdjust && (
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
                             onCloseMenu();
-                            onChangeDeliveryDate(order);
+                            onOpenAdjust(order);
                           }}
                           className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
                         >
-                          <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
-                          <span>📅 Alterar Data da Entrega</span>
+                          <Bike className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span>Atribuir Entregador</span>
                         </button>
                       )}
 
-                    {canChangeStatus &&
-                      (order.status === 'pendente' || order.status === 'em_rota') && (
+                      {canEdit && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onCloseMenu();
+                            onEditOrder(order);
+                          }}
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span>Editar Pedido</span>
+                        </button>
+                      )}
+
+                      {onChangeDeliveryDate &&
+                        (canEdit || (!isDriver && canChangeStatus)) && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onCloseMenu();
+                              onChangeDeliveryDate(order);
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
+                          >
+                            <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span>Alterar Data da Entrega</span>
+                          </button>
+                        )}
+
+                      {canChangeStatus &&
+                        (order.status === 'pendente' || order.status === 'em_rota') && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={updating}
+                            onClick={() => {
+                              onCloseMenu();
+                              onAdvanceStatus(order, 'proxima');
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <BellRing className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <span>Definir como Próxima</span>
+                          </button>
+                        )}
+
+                      {!isDriver &&
+                        canChangeStatus &&
+                        (order.status === 'entregue' || order.status === 'cancelado') && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={updating}
+                            onClick={() => {
+                              onCloseMenu();
+                              onAdvanceStatus(order, 'pendente');
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>Reabrir para Pendente</span>
+                          </button>
+                        )}
+
+                      {!isDriver && canChangeStatus && order.status !== 'cancelado' && (
                         <button
                           type="button"
                           role="menuitem"
                           disabled={updating}
                           onClick={() => {
                             onCloseMenu();
-                            onAdvanceStatus(order, 'proxima');
+                            onAdvanceStatus(order, 'cancelado');
                           }}
-                          className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50"
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          <Navigation className="w-3.5 h-3.5 text-violet-500 shrink-0" />
-                          <span>Definir como Próxima</span>
+                          <Ban className="w-3.5 h-3.5 shrink-0" />
+                          <span>Cancelar Pedido</span>
                         </button>
                       )}
 
-                    {!isDriver &&
-                      canChangeStatus &&
-                      (order.status === 'entregue' || order.status === 'cancelado') && (
+                      {canDelete && (
                         <button
                           type="button"
                           role="menuitem"
                           disabled={updating}
                           onClick={() => {
                             onCloseMenu();
-                            onAdvanceStatus(order, 'pendente');
+                            onRequestDelete(order);
                           }}
-                          className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50"
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 border-t border-border mt-1 pt-2 transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          <RotateCcw className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                          <span>Reabrir para Pendente</span>
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Excluir Pedido</span>
                         </button>
                       )}
-
-                    {!isDriver && canChangeStatus && order.status !== 'cancelado' && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={updating}
-                        onClick={() => {
-                          onCloseMenu();
-                          onAdvanceStatus(order, 'cancelado');
-                        }}
-                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <Ban className="w-3.5 h-3.5 shrink-0" />
-                        <span>Cancelar Pedido</span>
-                      </button>
-                    )}
-
-                    {canDelete && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={updating}
-                        onClick={() => {
-                          onCloseMenu();
-                          onRequestDelete(order);
-                        }}
-                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 border-t border-border mt-1 pt-2 transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Excluir Pedido</span>
-                      </button>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

@@ -270,6 +270,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
   }, [externalDateFilter]);
 
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [openMenuOrderId, setOpenMenuOrderId] = useState<string | null>(null);
   const [detailOrder, setDetailOrder] = useState<Pedido | null>(null);
 
@@ -440,7 +441,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           : 'confirmacao');
       setWaModalState({ order, templateKey: key });
       void fetchWhatsappTemplates().then((res) => {
-        if (res.data) setWaTemplates(res.data);
+        if (res.data) {
+          const next = res.data;
+          setWaTemplates((prev) =>
+            prev.msg_whatsapp_confirmacao === next.msg_whatsapp_confirmacao &&
+            prev.msg_whatsapp_em_rota === next.msg_whatsapp_em_rota &&
+            prev.msg_whatsapp_proxima === next.msg_whatsapp_proxima &&
+            prev.msg_whatsapp_entregue === next.msg_whatsapp_entregue
+              ? prev
+              : next
+          );
+        }
       });
     },
     []
@@ -465,6 +476,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
     return map;
   }, [drivers]);
+
+  const productUnitsById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of products) {
+      const units =
+        p.tipo_produto === 'kit'
+          ? Math.max(1, Number(p.quantidade_por_kit) || 1)
+          : 1;
+      map.set(p.id, units);
+    }
+    return map;
+  }, [products]);
 
   // Role isolation guard on client side
   const roleScopedOrders = useMemo(() => {
@@ -933,6 +956,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     };
   }, [draggingId, visibleOrders, persistQueueOrder]);
 
+  const handleToggleExpandCard = useCallback((orderId: string) => {
+    setOpenMenuOrderId(null);
+    setExpandedOrderId((prev) => (prev === orderId ? null : orderId));
+  }, []);
+
   const handleStatusChange = async (order: Pedido, nextStatus: OrderStatus) => {
     if (order.status === nextStatus) return;
 
@@ -942,13 +970,22 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       return;
     }
 
+    const prevStatus = order.status;
+    const prevOrders = ordersRef.current;
+
     setUpdatingId(order.id);
     setSupabaseError(null);
+    setOpenMenuOrderId(null);
+    setExpandedOrderId((prev) => (prev === order.id ? null : prev));
+    setOrders((prev) =>
+      prev.map((o) => (o.id === order.id ? { ...o, status: nextStatus } : o))
+    );
 
     const res = await transitionOrderStatus(order, nextStatus, currentUser);
     setUpdatingId(null);
 
     if (!res.ok) {
+      setOrders(prevOrders);
       if (res.error) setSupabaseError(res.error);
       return;
     }
@@ -957,7 +994,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
     if (nextStatus === 'proxima') {
       openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');
-    } else if (nextStatus === 'em_rota') {
+    } else if (nextStatus === 'em_rota' && prevStatus !== 'proxima') {
       openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
     } else if (nextStatus === 'pendente') {
       openWhatsAppPreview({ ...order, status: 'pendente' }, 'confirmacao');
@@ -1241,6 +1278,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 aria-selected={active}
                 onClick={() => {
                   setOpenMenuOrderId(null);
+                  setExpandedOrderId(null);
                   setQueueFilter(tab.key);
                 }}
                 className={`min-h-[36px] px-0.5 sm:px-2 rounded-lg text-[10px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 transition-all cursor-pointer min-w-0 ${tabClass}`}
@@ -1710,6 +1748,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           isDragging={draggingId === order.id}
                           updating={updatingId === order.id}
                           softCompleted={false}
+                          isExpanded={expandedOrderId === order.id}
                           isMenuOpen={openMenuOrderId === order.id}
                           openMenuUpward={openUpward}
                           driverName={
@@ -1718,8 +1757,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                               : null
                           }
                           deliveryResult={deliveryResultsMap[order.id]}
+                          productUnitsById={productUnitsById}
                           registerCardRef={registerCardRef}
                           onStartDrag={handleStartDrag}
+                          onToggleExpand={handleToggleExpandCard}
                           onAdvanceStatus={handleStatusChange}
                           onOpenDetails={(ord) => setDetailOrder(ord)}
                           onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
@@ -1773,6 +1814,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 isDragging={draggingId === order.id}
                 updating={updatingId === order.id}
                 softCompleted={order.status === 'entregue'}
+                isExpanded={expandedOrderId === order.id}
                 isMenuOpen={openMenuOrderId === order.id}
                 openMenuUpward={openUpward}
                 driverName={
@@ -1781,8 +1823,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     : null
                 }
                 deliveryResult={deliveryResultsMap[order.id]}
+                productUnitsById={productUnitsById}
                 registerCardRef={registerCardRef}
                 onStartDrag={handleStartDrag}
+                onToggleExpand={handleToggleExpandCard}
                 onAdvanceStatus={handleStatusChange}
                 onOpenDetails={(ord) => setDetailOrder(ord)}
                 onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}

@@ -99,9 +99,8 @@ export const DEFAULT_WA_TEMPLATES: WhatsAppTemplatesConfig = {
 *Itens:* {itens}
 *Endereço:* {endereco}
 *Valor a pagar:* {total} ({pagamento})`,
-  msg_whatsapp_proxima: `Olá {nome}! Você é a *próxima entrega* da rota! 🛵⚡
-Nosso entregador já está a caminho do seu endereço: {endereco}
-*Total:* {total} ({pagamento})`,
+  msg_whatsapp_proxima:
+    'Olá {nome}! Sua entrega é a PRÓXIMA da nossa rota! 📍 Endereço: {endereco} | 💰 Total: {total} ({pagamento}). Já estamos chegando!',
   msg_whatsapp_entregue: `Olá {nome}! Seu pedido foi entregue com sucesso 🎉
 *Itens:* {itens}
 *Total:* {total} ({pagamento})
