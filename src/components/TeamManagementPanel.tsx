@@ -20,6 +20,7 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { EQUIPE_PROFILE_COLUMNS } from '../lib/authProfile';
 import {
+  completeTeamMemberWithoutAuthSignUp,
   createSellerOrDriverDirect,
   setSellerActiveDirect,
   updateTeamMemberDirect,
@@ -218,13 +219,16 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
   const [sellerNome, setSellerNome] = useState('');
   const [sellerEmail, setSellerEmail] = useState('');
   const [sellerPassword, setSellerPassword] = useState('');
-  const [sellerRole, setSellerRole] = useState<'vendedor' | 'entregador'>('vendedor');
+  const [sellerRole, setSellerRole] = useState<TeamRole>('vendedor');
   const [showSellerPassword, setShowSellerPassword] = useState(false);
   const [sellerPerms, setSellerPerms] = useState<PermissionsMap>(() =>
     getDefaultPermissionsForRole('vendedor')
   );
   const [savingSeller, setSavingSeller] = useState(false);
   const [sellerFormError, setSellerFormError] = useState<string | null>(null);
+  const [pendingAuthUserId, setPendingAuthUserId] = useState<string | null>(null);
+  const [authExistsWithoutTeamRow, setAuthExistsWithoutTeamRow] = useState(false);
+  const [manualAuthUidInput, setManualAuthUidInput] = useState('');
 
   const [resetPasswordMember, setResetPasswordMember] =
     useState<UsuarioEquipe | null>(null);
@@ -290,6 +294,9 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
     setSellerPassword('');
     setSellerRole('vendedor');
     setSellerFormError(null);
+    setPendingAuthUserId(null);
+    setAuthExistsWithoutTeamRow(false);
+    setManualAuthUidInput('');
     setResetPasswordMember(null);
     setResetPasswordError(null);
     void loadTeamUsers();
@@ -379,6 +386,7 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
         email: cleanEmail,
         perfil: memberPerfil,
         ativo: memberAtivo,
+        gerenciar_equipe: memberPerfil === 'admin',
         ver_dashboard: perms.ver_dashboard,
         ver_financeiro: memberPerfil === 'admin' ? perms.ver_financeiro : false,
         lancar_despesas: memberPerfil === 'admin' ? perms.lancar_despesas : false,
@@ -415,13 +423,22 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
 
         toast.success('Membro atualizado com sucesso');
       } else {
-        const { error } = await supabase.from('usuarios_equipe').insert([payload]);
-        if (error) {
-          setTeamError(extractSupabaseError(error));
+        const { data: insertedRow, error } = await supabase
+          .from('usuarios_equipe')
+          .insert([payload])
+          .select('id')
+          .single();
+        if (error || !insertedRow) {
+          setTeamError(
+            extractSupabaseError(
+              error,
+              'Erro ao gravar o registro em usuarios_equipe.'
+            )
+          );
           return;
         }
-        toast.success(
-          'Cadastro interno criado em usuarios_equipe. Utilize "Adicionar vendedor/entregador" para criar já vinculado ao login.'
+        toast(
+          'Cadastro interno salvo em usuarios_equipe (sem vínculo Auth). Utilize "Adicionar vendedor / entregador" para criar o login completo.'
         );
       }
 
@@ -446,6 +463,9 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
     setShowSellerPassword(false);
     setSellerPerms(getDefaultPermissionsForRole('vendedor'));
     setSellerFormError(null);
+    setPendingAuthUserId(null);
+    setAuthExistsWithoutTeamRow(false);
+    setManualAuthUidInput('');
     setIsAddingSeller(true);
   };
 
@@ -453,9 +473,12 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
     setIsAddingSeller(false);
     setSellerPassword('');
     setSellerFormError(null);
+    setPendingAuthUserId(null);
+    setAuthExistsWithoutTeamRow(false);
+    setManualAuthUidInput('');
   };
 
-  const handleSellerRoleChange = (nextRole: 'vendedor' | 'entregador') => {
+  const handleSellerRoleChange = (nextRole: TeamRole) => {
     setSellerRole(nextRole);
     setSellerPerms(getDefaultPermissionsForRole(nextRole));
   };
@@ -465,8 +488,27 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
     setSellerPerms((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const handleCreateSeller = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const getNormalizedSellerPermissions = (): PermissionsMap => {
+    if (sellerRole === 'admin') {
+      return sellerPerms;
+    }
+    if (sellerRole === 'vendedor') {
+      return {
+        ...sellerPerms,
+        ver_financeiro: false,
+        lancar_despesas: false,
+        ver_todos_clientes: false,
+      };
+    }
+    return {
+      ...sellerPerms,
+      ver_financeiro: false,
+      lancar_despesas: false,
+    };
+  };
+
+  const handleCreateSeller = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const cleanNome = sellerNome.trim();
     const cleanEmail = sellerEmail.trim().toLowerCase();
 
@@ -478,7 +520,7 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
       setSellerFormError('Informe um endereço de e-mail válido.');
       return;
     }
-    if (sellerPassword.length < 6) {
+    if (!pendingAuthUserId && sellerPassword.length < 6) {
       setSellerFormError('A senha inicial deve ter pelo menos 6 caracteres.');
       return;
     }
@@ -493,40 +535,101 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
         email: cleanEmail,
         password: sellerPassword,
         perfil: sellerRole,
-        permissions:
-          sellerRole === 'vendedor'
-            ? {
-                ...sellerPerms,
-                ver_financeiro: false,
-                lancar_despesas: false,
-                ver_todos_clientes: false,
-              }
-            : {
-                ...sellerPerms,
-                ver_financeiro: false,
-                lancar_despesas: false,
-              },
+        permissions: getNormalizedSellerPermissions(),
+        existingAuthUserId: pendingAuthUserId,
       });
 
       if (!result.ok) {
+        setPendingAuthUserId(result.partialAuthUserId ?? null);
+        setAuthExistsWithoutTeamRow(Boolean(result.authExistsWithoutTeamRow));
         setSellerFormError(
           result.error || 'Não foi possível cadastrar o membro.'
         );
         return;
       }
 
+      setPendingAuthUserId(null);
+      setAuthExistsWithoutTeamRow(false);
+      setManualAuthUidInput('');
       setSellerPassword('');
       setSellerNome('');
       setSellerEmail('');
       setIsAddingSeller(false);
-      toast.success(
-        result.message || 'Cadastro concluído e pronto para acessar com e-mail e senha!'
-      );
+      if (result.fullyLinked) {
+        toast.success(result.message || 'Usuário criado com sucesso!');
+      } else {
+        toast(
+          result.message ||
+            'Registro salvo em usuarios_equipe (pendente de vínculo Auth).'
+        );
+      }
       await loadTeamUsers();
       onConfigChanged();
     } catch (err: any) {
       setSellerFormError(
         err?.message || 'Erro inesperado ao cadastrar membro.'
+      );
+    } finally {
+      setSavingSeller(false);
+    }
+  };
+
+  const handleCompleteTeamRowOnly = async () => {
+    const cleanNome = sellerNome.trim();
+    const cleanEmail = sellerEmail.trim().toLowerCase();
+
+    if (cleanNome.length < 2) {
+      setSellerFormError('Informe o nome completo.');
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setSellerFormError('Informe um endereço de e-mail válido.');
+      return;
+    }
+
+    const uidToUse = pendingAuthUserId || manualAuthUidInput.trim() || null;
+
+    setSavingSeller(true);
+    setSellerFormError(null);
+    setTeamError(null);
+
+    try {
+      const result = await completeTeamMemberWithoutAuthSignUp({
+        nome: cleanNome,
+        email: cleanEmail,
+        perfil: sellerRole,
+        permissions: getNormalizedSellerPermissions(),
+        authUserId: uidToUse,
+      });
+
+      if (!result.ok) {
+        setSellerFormError(
+          result.error || 'Não foi possível gravar o membro em usuarios_equipe.'
+        );
+        return;
+      }
+
+      setPendingAuthUserId(null);
+      setAuthExistsWithoutTeamRow(false);
+      setManualAuthUidInput('');
+      setSellerPassword('');
+      setSellerNome('');
+      setSellerEmail('');
+      setIsAddingSeller(false);
+
+      if (result.fullyLinked) {
+        toast.success(result.message || 'Usuário criado com sucesso!');
+      } else {
+        toast(
+          result.message ||
+            'Registro salvo em usuarios_equipe (sem user.id do Auth vinculado ainda).'
+        );
+      }
+      await loadTeamUsers();
+      onConfigChanged();
+    } catch (err: any) {
+      setSellerFormError(
+        err?.message || 'Erro inesperado ao gravar em usuarios_equipe.'
       );
     } finally {
       setSavingSeller(false);
@@ -781,9 +884,68 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
         {sellerFormError && (
           <div
             role="alert"
-            className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold text-rose-700 dark:text-rose-300"
+            className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200 space-y-2.5"
           >
-            {sellerFormError}
+            <p className="font-semibold leading-relaxed">{sellerFormError}</p>
+
+            {pendingAuthUserId && (
+              <div className="pt-2 border-t border-rose-200/80 dark:border-rose-800/50 space-y-2">
+                <p className="text-[11px] font-medium">
+                  A conta no Auth já está pronta (<code className="font-mono">{pendingAuthUserId}</code>). Corrija o problema acima (se necessário) e conclua apenas a inserção em <code className="font-mono">usuarios_equipe</code>:
+                </p>
+                <Button
+                  type="button"
+                  variant="gradient"
+                  size="sm"
+                  loading={savingSeller}
+                  onClick={() => void handleCreateSeller()}
+                >
+                  Concluir gravação em usuarios_equipe
+                </Button>
+              </div>
+            )}
+
+            {!pendingAuthUserId && authExistsWithoutTeamRow && (
+              <div className="pt-2 border-t border-rose-200/80 dark:border-rose-800/50 space-y-2.5">
+                <p className="text-[11px] font-medium leading-relaxed">
+                  O e-mail <strong>{sellerEmail.trim().toLowerCase()}</strong> já possui login no Supabase Auth, mas <strong>não</strong> tem registro em <code className="font-mono">usuarios_equipe</code>.
+                </p>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold">
+                    User UID do Supabase Auth (opcional — cole para vincular direto)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: 550e8400-e29b-41d4-a716-446655440000"
+                    value={manualAuthUidInput}
+                    onChange={(e) => setManualAuthUidInput(e.target.value)}
+                    className="w-full h-9 px-3 bg-surface border border-border rounded-lg text-base sm:text-xs font-mono text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={savingSeller}
+                    onClick={() => void handleCreateSeller()}
+                  >
+                    Tentar recuperar user.id com a senha
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="gradient"
+                    size="sm"
+                    loading={savingSeller}
+                    onClick={() => void handleCompleteTeamRowOnly()}
+                  >
+                    Concluir inserção em usuarios_equipe
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -815,14 +977,13 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
                 <select
                   value={sellerRole}
                   onChange={(e) =>
-                    handleSellerRoleChange(
-                      e.target.value as 'vendedor' | 'entregador'
-                    )
+                    handleSellerRoleChange(e.target.value as TeamRole)
                   }
                   className="w-full min-h-[44px] px-3.5 py-2 bg-surface border border-border rounded-xl text-base sm:text-sm font-semibold text-ink outline-none focus:border-primary"
                 >
                   <option value="vendedor">Vendedor</option>
                   <option value="entregador">Entregador</option>
+                  <option value="admin">Admin</option>
                 </select>
               </div>
             </div>
@@ -840,6 +1001,8 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
                   value={sellerEmail}
                   onChange={(e) => {
                     setSellerEmail(e.target.value);
+                    setPendingAuthUserId(null);
+                    setAuthExistsWithoutTeamRow(false);
                     if (sellerFormError) setSellerFormError(null);
                   }}
                   className="w-full min-h-[44px] px-3.5 py-2 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
@@ -853,8 +1016,8 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
                 <div className="relative">
                   <input
                     type={showSellerPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
+                    required={!pendingAuthUserId}
+                    minLength={pendingAuthUserId ? undefined : 6}
                     autoComplete="new-password"
                     placeholder="Mínimo 6 caracteres"
                     value={sellerPassword}
@@ -896,7 +1059,7 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {PERMISSION_GROUPS.map((group) => {
                 const allowedItems = group.items.filter((item) => {
-                  if (item.key === 'ver_financeiro' || item.key === 'lancar_despesas') {
+                  if (sellerRole !== 'admin' && (item.key === 'ver_financeiro' || item.key === 'lancar_despesas')) {
                     return false;
                   }
                   if (sellerRole === 'vendedor' && SELLER_RESTRICTED_PERMISSIONS.has(item.key)) {
@@ -955,9 +1118,13 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
             >
               {savingSeller
                 ? 'Cadastrando...'
-                : sellerRole === 'entregador'
-                ? 'Criar Entregador'
-                : 'Criar Vendedor'}
+                : pendingAuthUserId
+                  ? 'Concluir gravação na equipe'
+                  : sellerRole === 'entregador'
+                    ? 'Criar Entregador'
+                    : sellerRole === 'admin'
+                      ? 'Criar Administrador'
+                      : 'Criar Vendedor'}
             </Button>
           </div>
         </form>

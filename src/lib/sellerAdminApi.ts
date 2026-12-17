@@ -17,6 +17,15 @@ export interface CreateTeamMemberInput {
   password: string;
   perfil?: TeamRole;
   permissions: SellerPermissionsPayload;
+  existingAuthUserId?: string | null;
+}
+
+export interface CompleteTeamMemberWithoutSignUpInput {
+  nome: string;
+  email: string;
+  perfil?: TeamRole;
+  permissions: SellerPermissionsPayload;
+  authUserId?: string | null;
 }
 
 export interface UpdateTeamMemberInput {
@@ -35,10 +44,17 @@ export interface SetSellerActiveInput {
 
 export interface SellerActionResult {
   ok: boolean;
+  fullyLinked?: boolean;
   member?: UsuarioEquipe;
   message?: string;
   error?: string;
+  partialAuthUserId?: string | null;
+  authExistsWithoutTeamRow?: boolean;
+  existingMemberId?: string | null;
 }
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function buildBooleanPermissions(
   perfil: TeamRole,
@@ -66,17 +82,48 @@ function buildBooleanPermissions(
   };
 }
 
+function formatDatabaseErrorMessage(err: unknown, fallback: string): string {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err.trim() || fallback;
+  if (typeof err !== 'object') return fallback;
+
+  const source = err as {
+    code?: string;
+    message?: string;
+    details?: string;
+    hint?: string;
+  };
+  const parts: string[] = [];
+  if (source.code) parts.push(`[${source.code}]`);
+  if (source.message) parts.push(source.message);
+  if (source.details) parts.push(`Detalhes: ${source.details}`);
+  if (source.hint) parts.push(`Dica: ${source.hint}`);
+
+  return parts.length > 0 ? parts.join(' — ') : fallback;
+}
+
+function isAlreadyRegisteredAuthError(err?: {
+  message?: string;
+  code?: string;
+} | null): boolean {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  const code = String(err.code || '').toLowerCase();
+  return (
+    code === 'user_already_exists' ||
+    code === 'email_exists' ||
+    msg.includes('already registered') ||
+    msg.includes('already exists') ||
+    msg.includes('user already registered')
+  );
+}
+
 function mapSignUpErrorMessage(err: { message?: string; code?: string }): string {
   const msg = String(err.message || '').toLowerCase();
   const code = String(err.code || '').toLowerCase();
 
-  if (
-    code === 'user_already_exists' ||
-    code === 'email_exists' ||
-    msg.includes('already registered') ||
-    msg.includes('already exists')
-  ) {
-    return 'Este e-mail já está cadastrado no Supabase Auth. Utilize outro e-mail.';
+  if (isAlreadyRegisteredAuthError(err)) {
+    return 'Este e-mail já está cadastrado no Supabase Auth.';
   }
 
   if (msg.includes('password should be at least') || code === 'weak_password') {
@@ -88,6 +135,115 @@ function mapSignUpErrorMessage(err: { message?: string; code?: string }): string
   }
 
   return err.message || 'Não foi possível criar a conta no Supabase Auth.';
+}
+
+function createEphemeralAuthClient() {
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
+async function lookupTeamMemberByEmail(cleanEmail: string): Promise<{
+  member: { id: string; nome: string; email: string; auth_user_id: string | null } | null;
+  error: string | null;
+}> {
+  const { data, error } = await supabase
+    .from('usuarios_equipe')
+    .select('id, nome, email, auth_user_id')
+    .ilike('email', cleanEmail)
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    return {
+      member: null,
+      error: formatDatabaseErrorMessage(
+        error,
+        'Erro ao consultar duplicidade de e-mail em usuarios_equipe.'
+      ),
+    };
+  }
+
+  return {
+    member: (data as {
+      id: string;
+      nome: string;
+      email: string;
+      auth_user_id: string | null;
+    } | null) ?? null,
+    error: null,
+  };
+}
+
+async function persistTeamMemberRow(params: {
+  existingMemberId: string | null;
+  authUserId: string | null;
+  nome: string;
+  email: string;
+  perfil: TeamRole;
+  permissions: SellerPermissionsPayload;
+}): Promise<{ data: UsuarioEquipe | null; error: string | null }> {
+  const booleanPermissions = buildBooleanPermissions(params.perfil, params.permissions);
+
+  const dbPayload: Record<string, unknown> = {
+    auth_user_id: params.authUserId,
+    nome: params.nome,
+    email: params.email,
+    perfil: params.perfil,
+    ativo: true,
+    gerenciar_equipe: params.perfil === 'admin',
+    ...booleanPermissions,
+  };
+
+  if (params.existingMemberId) {
+    const { data, error } = await supabase
+      .from('usuarios_equipe')
+      .update(dbPayload)
+      .eq('id', params.existingMemberId)
+      .select(EQUIPE_PROFILE_COLUMNS)
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) {
+      return {
+        data: null,
+        error: formatDatabaseErrorMessage(
+          error,
+          'Não foi possível atualizar o registro existente em usuarios_equipe.'
+        ),
+      };
+    }
+
+    return {
+      data: data as unknown as UsuarioEquipe,
+      error: null,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('usuarios_equipe')
+    .insert([dbPayload])
+    .select(EQUIPE_PROFILE_COLUMNS)
+    .single();
+
+  if (error || !data) {
+    return {
+      data: null,
+      error: formatDatabaseErrorMessage(
+        error,
+        'Ocorreu um erro ao gravar o registro em usuarios_equipe.'
+      ),
+    };
+  }
+
+  return {
+    data: data as unknown as UsuarioEquipe,
+    error: null,
+  };
 }
 
 export async function createSellerOrDriverDirect(
@@ -105,6 +261,7 @@ export async function createSellerOrDriverDirect(
   const cleanNome = input.nome.trim();
   const cleanEmail = input.email.trim().toLowerCase();
   const perfil: TeamRole = input.perfil || 'vendedor';
+  const providedAuthId = input.existingAuthUserId?.trim() || null;
 
   if (cleanNome.length < 2) {
     return { ok: false, error: 'Informe o nome completo (mínimo 2 caracteres).' };
@@ -112,134 +269,206 @@ export async function createSellerOrDriverDirect(
   if (!cleanEmail || !cleanEmail.includes('@')) {
     return { ok: false, error: 'Informe um endereço de e-mail válido.' };
   }
-  if (input.password.length < 6) {
+  if (!providedAuthId && input.password.length < 6) {
     return { ok: false, error: 'A senha inicial deve ter pelo menos 6 caracteres.' };
   }
 
-  const { data: existingMember, error: lookupError } = await supabase
-    .from('usuarios_equipe')
-    .select('id, email, auth_user_id')
-    .ilike('email', cleanEmail)
-    .limit(1)
-    .maybeSingle();
-
-  if (lookupError) {
-    return {
-      ok: false,
-      error: lookupError.message || 'Erro ao verificar duplicidade de e-mail na equipe.',
-    };
+  // 1. Verificar ANTES do signUp se o e-mail já existe em public.usuarios_equipe
+  const lookup = await lookupTeamMemberByEmail(cleanEmail);
+  if (lookup.error) {
+    return { ok: false, error: lookup.error };
   }
 
-  if (existingMember?.auth_user_id) {
+  if (lookup.member?.auth_user_id) {
     return {
       ok: false,
       error: 'Este e-mail já pertence a um usuário cadastrado e vinculado na equipe.',
     };
   }
 
-  const tempClient = createClient(supabaseUrl, supabaseAnonKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
+  // 2. Criar no Supabase Auth (ou recuperar user.id caso já exista no Auth sem linha em usuarios_equipe)
+  let authUserId: string | null = providedAuthId;
+  let recoveredExistingAuth = false;
 
-  const { data: signUpData, error: signUpError } = await tempClient.auth.signUp({
-    email: cleanEmail,
-    password: input.password,
-    options: {
-      data: {
-        name: cleanNome,
+  if (!authUserId) {
+    const tempClient = createEphemeralAuthClient();
+
+    const { data: signUpData, error: signUpError } = await tempClient.auth.signUp({
+      email: cleanEmail,
+      password: input.password,
+      options: {
+        data: {
+          name: cleanNome,
+        },
       },
-    },
-  });
+    });
 
-  if (signUpError) {
-    return {
-      ok: false,
-      error: mapSignUpErrorMessage(signUpError),
-    };
+    const isEmptyIdentities =
+      !signUpError &&
+      Array.isArray(signUpData?.user?.identities) &&
+      signUpData.user.identities.length === 0;
+
+    if (isAlreadyRegisteredAuthError(signUpError) || isEmptyIdentities) {
+      // E-mail já existe no Auth, mas verificamos acima que NÃO está vinculado em usuarios_equipe.
+      // Tentar recuperar automaticamente o user.id via signInWithPassword em cliente isolado.
+      const { data: signInData, error: signInErr } =
+        await tempClient.auth.signInWithPassword({
+          email: cleanEmail,
+          password: input.password,
+        });
+
+      await tempClient.auth.signOut().catch(() => {});
+
+      if (signInData?.user?.id) {
+        authUserId = signInData.user.id;
+        recoveredExistingAuth = true;
+      } else {
+        const reasonHint = signInErr?.message
+          ? ` Motivo ao validar senha existente: ${signInErr.message}.`
+          : '';
+        return {
+          ok: false,
+          authExistsWithoutTeamRow: true,
+          existingMemberId: lookup.member?.id ?? null,
+          error:
+            `Este e-mail já existe no Supabase Auth, mas NÃO está cadastrado em public.usuarios_equipe.${reasonHint} ` +
+            'Informe a senha já cadastrada no Auth para recuperar o user.id automaticamente, cole o User UID do Auth ou conclua apenas a gravação em usuarios_equipe.',
+        };
+      }
+    } else if (signUpError) {
+      await tempClient.auth.signOut().catch(() => {});
+      return {
+        ok: false,
+        error: mapSignUpErrorMessage(signUpError),
+      };
+    } else {
+      authUserId = signUpData?.user?.id ?? null;
+      await tempClient.auth.signOut().catch(() => {});
+    }
   }
 
-  const authUserId = signUpData?.user?.id;
   if (!authUserId) {
     return {
       ok: false,
-      error: 'O Supabase Auth não retornou o identificador (auth_user_id) do usuário criado.',
+      error:
+        'O Supabase Auth não retornou o identificador (user.id) para vincular em usuarios_equipe.',
     };
   }
 
-  if (
-    Array.isArray(signUpData.user?.identities) &&
-    signUpData.user.identities.length === 0
-  ) {
-    return {
-      ok: false,
-      error: 'Este e-mail já está registrado no Supabase Auth.',
-    };
-  }
-
-  const booleanPermissions = buildBooleanPermissions(perfil, input.permissions);
-
-  const dbPayload = {
-    auth_user_id: authUserId,
+  // 3. Inserir ou atualizar em public.usuarios_equipe (garantindo gerenciar_equipe)
+  const saved = await persistTeamMemberRow({
+    existingMemberId: lookup.member?.id ?? null,
+    authUserId,
     nome: cleanNome,
     email: cleanEmail,
-    senha: input.password,
     perfil,
-    ativo: true,
-    ...booleanPermissions,
-  };
+    permissions: input.permissions,
+  });
 
-  if (existingMember?.id) {
-    const { data, error } = await supabase
-      .from('usuarios_equipe')
-      .update(dbPayload)
-      .eq('id', existingMember.id)
-      .select(EQUIPE_PROFILE_COLUMNS)
-      .limit(1)
-      .maybeSingle();
-
-    if (error || !data) {
-      return {
-        ok: false,
-        error:
-          error?.message ||
-          'Conta Auth criada, mas não foi possível vincular o membro em usuarios_equipe.',
-      };
-    }
-
+  if (saved.error || !saved.data) {
     return {
-      ok: true,
-      member: data as unknown as UsuarioEquipe,
-      message: `${
-        perfil === 'entregador' ? 'Entregador' : 'Vendedor'
-      } cadastrado e liberado para acesso com e-mail e senha.`,
+      ok: false,
+      partialAuthUserId: authUserId,
+      existingMemberId: lookup.member?.id ?? null,
+      error:
+        `Login ${recoveredExistingAuth ? 'recuperado' : 'criado'} no Supabase Auth (user.id: ${authUserId}), ` +
+        `mas falhou ao gravar em usuarios_equipe: ${saved.error || 'Erro desconhecido no banco.'}`,
     };
   }
 
-  const { data, error } = await supabase
-    .from('usuarios_equipe')
-    .insert([dbPayload])
-    .select(EQUIPE_PROFILE_COLUMNS)
-    .single();
-
-  if (error || !data) {
+  // 4. Confirmar persistência em ambos (Auth + usuarios_equipe) antes de exibir sucesso
+  const isConfirmedInBoth =
+    Boolean(saved.data.id) && saved.data.auth_user_id === authUserId;
+  if (!isConfirmedInBoth) {
     return {
       ok: false,
+      partialAuthUserId: authUserId,
       error:
-        error?.message ||
-        'Conta Auth criada, mas ocorreu um erro ao gravar o registro em usuarios_equipe.',
+        'Registro salvo parcialmente sem confirmação do vínculo auth_user_id em usuarios_equipe.',
     };
   }
 
   return {
     ok: true,
-    member: data as unknown as UsuarioEquipe,
-    message: `${
-      perfil === 'entregador' ? 'Entregador' : 'Vendedor'
-    } cadastrado e liberado para acesso com e-mail e senha.`,
+    fullyLinked: true,
+    member: saved.data,
+    message: recoveredExistingAuth
+      ? 'Usuário criado com sucesso! Conta Auth existente vinculada e salva em usuarios_equipe.'
+      : 'Usuário criado com sucesso! Acesso liberado com e-mail e senha.',
+  };
+}
+
+export async function completeTeamMemberWithoutAuthSignUp(
+  input: CompleteTeamMemberWithoutSignUpInput
+): Promise<SellerActionResult> {
+  if (!isSupabaseConfigured) {
+    return {
+      ok: false,
+      error:
+        supabaseConfigError ||
+        'Configuração do Supabase ausente para executar esta operação.',
+    };
+  }
+
+  const cleanNome = input.nome.trim();
+  const cleanEmail = input.email.trim().toLowerCase();
+  const perfil: TeamRole = input.perfil || 'vendedor';
+  const cleanUid = input.authUserId?.trim() || null;
+
+  if (cleanNome.length < 2) {
+    return { ok: false, error: 'Informe o nome completo (mínimo 2 caracteres).' };
+  }
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { ok: false, error: 'Informe um endereço de e-mail válido.' };
+  }
+  if (cleanUid && !UUID_REGEX.test(cleanUid)) {
+    return {
+      ok: false,
+      error:
+        'O User UID informado não é um UUID válido (ex: 00000000-0000-0000-0000-000000000000).',
+    };
+  }
+
+  const lookup = await lookupTeamMemberByEmail(cleanEmail);
+  if (lookup.error) {
+    return { ok: false, error: lookup.error };
+  }
+
+  if (lookup.member?.auth_user_id && (!cleanUid || lookup.member.auth_user_id === cleanUid)) {
+    return {
+      ok: false,
+      error: 'Este e-mail já está cadastrado e vinculado na equipe.',
+    };
+  }
+
+  const saved = await persistTeamMemberRow({
+    existingMemberId: lookup.member?.id ?? null,
+    authUserId: cleanUid,
+    nome: cleanNome,
+    email: cleanEmail,
+    perfil,
+    permissions: input.permissions,
+  });
+
+  if (saved.error || !saved.data) {
+    return {
+      ok: false,
+      authExistsWithoutTeamRow: true,
+      partialAuthUserId: cleanUid,
+      error:
+        saved.error || 'Erro ao concluir gravação do membro em usuarios_equipe.',
+    };
+  }
+
+  const hasAuthLink = Boolean(saved.data.auth_user_id);
+
+  return {
+    ok: true,
+    fullyLinked: hasAuthLink,
+    member: saved.data,
+    message: hasAuthLink
+      ? 'Usuário criado com sucesso! Registro vinculado ao user.id e salvo em usuarios_equipe.'
+      : 'Registro salvo em usuarios_equipe (pendente de vínculo com o user.id do Auth).',
   };
 }
 
@@ -260,7 +489,10 @@ export async function updateTeamMemberDirect(
   if (typeof input.email === 'string') {
     updatePayload.email = input.email.trim().toLowerCase();
   }
-  if (input.perfil) updatePayload.perfil = input.perfil;
+  if (input.perfil) {
+    updatePayload.perfil = input.perfil;
+    updatePayload.gerenciar_equipe = input.perfil === 'admin';
+  }
   if (typeof input.ativo === 'boolean') updatePayload.ativo = input.ativo;
 
   if (input.permissions) {
@@ -269,6 +501,7 @@ export async function updateTeamMemberDirect(
       updatePayload,
       buildBooleanPermissions(resolvedPerfil, input.permissions)
     );
+    updatePayload.gerenciar_equipe = resolvedPerfil === 'admin';
   }
 
   const { data, error } = await supabase
@@ -282,7 +515,10 @@ export async function updateTeamMemberDirect(
   if (error || !data) {
     return {
       ok: false,
-      error: error?.message || 'Não foi possível atualizar o membro em usuarios_equipe.',
+      error: formatDatabaseErrorMessage(
+        error,
+        'Não foi possível atualizar o membro em usuarios_equipe.'
+      ),
     };
   }
 
@@ -316,9 +552,10 @@ export async function setSellerActiveDirect(
   if (error || !data) {
     return {
       ok: false,
-      error:
-        error?.message ||
-        'Não foi possível atualizar o status de acesso em usuarios_equipe.',
+      error: formatDatabaseErrorMessage(
+        error,
+        'Não foi possível atualizar o status de acesso em usuarios_equipe.'
+      ),
     };
   }
 

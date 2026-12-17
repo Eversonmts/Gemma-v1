@@ -64,6 +64,7 @@ export interface UsuarioEquipe {
   // Produtos & Estoque
   ver_produtos: boolean;
   editar_produtos_estoque: boolean;
+  gerenciar_equipe?: boolean;
   // Recebimento de Comissões (Pix)
   tipo_chave_pix?: string | null;
   chave_pix?: string | null;
