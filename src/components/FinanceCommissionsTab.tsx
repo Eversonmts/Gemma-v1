@@ -2,18 +2,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Award,
+  BarChart3,
   Calendar,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Edit2,
   FileText,
-  ListChecks,
   Megaphone,
   Plus,
   RefreshCw,
+  ShoppingBag,
   Trash2,
   TrendingUp,
   Upload,
@@ -83,7 +82,6 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const [copiedPixId, setCopiedPixId] = useState<string | null>(null);
-  const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({});
 
   // Add / Edit Tier Modal
   const [isTierModalOpen, setIsTierModalOpen] = useState(false);
@@ -504,12 +502,8 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     onCommissionChanged?.();
   };
 
-  const openAdSpendModal = (preselectedSellerId?: string) => {
-    const defaultSellerId =
-      preselectedSellerId ||
-      activeSellers[0]?.id ||
-      sellersInCycle[0]?.vendedor_id ||
-      '';
+  const openAdSpendModal = () => {
+    const defaultSellerId = activeSellers[0]?.id || sellersInCycle[0]?.vendedor_id || '';
     setAdVendedorId(defaultSellerId);
     setAdValor('');
     setAdData(todayISO());
@@ -588,80 +582,127 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   };
 
   return (
-    <div className="w-full max-w-full min-w-0 space-y-3">
-      {/* Compact Cycle + ROI Toolbar */}
-      <GemaCard padding="sm" className="w-full max-w-full space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Calendar className="w-4 h-4 text-primary shrink-0" />
+    <div className="w-full max-w-full min-w-0 space-y-6">
+      {/* Cycle Header + Selector */}
+      <GemaCard padding="sm" className="w-full max-w-full space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-ink truncate">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs font-semibold text-muted">
+                  Ciclo Semanal de Comissões (Qui → Qua)
+                </p>
+                {activeCycle && (
+                  <Badge
+                    tone={
+                      activeCycle.isCurrent
+                        ? 'purple'
+                        : activeCycle.isClosed && totals.saldoAPagar > 0.009
+                          ? 'warning'
+                          : 'success'
+                    }
+                  >
+                    {activeCycle.isCurrent
+                      ? 'Ciclo Atual'
+                      : activeCycle.isClosed && totals.saldoAPagar > 0.009
+                        ? 'Fechado · Aguardando Sexta'
+                        : 'Ciclo Quitado'}
+                  </Badge>
+                )}
+              </div>
+              <p className="font-display text-base font-bold text-ink truncate mt-0.5">
                 {activeCycle?.label || getThursdayCycleRange().label}
               </p>
-              <p className="text-[10px] text-muted truncate">
-                Qui → Qua · Pix na Sexta · ROI: {formatMonthLabel(roiMesRef)}
+              <p className="text-[11px] text-muted">
+                Quinta-feira (00:00) até Quarta-feira (23:59) · Conferência na Quinta ·
+                Pagamento toda Sexta-feira via Pix
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
               type="button"
-              onClick={() => openAdSpendModal()}
-              className="h-8 px-2.5 rounded-lg gema-gradient text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              size="sm"
+              variant="gradient"
+              onClick={openAdSpendModal}
+              leftIcon={<Megaphone className="w-4 h-4" />}
+              className="min-h-[44px] w-full sm:w-auto"
             >
-              <Megaphone className="w-3.5 h-3.5 shrink-0" />
-              <span>+ Aporte Anúncio</span>
-            </button>
-            <button
-              type="button"
+              + Lançar Aporte de Anúncio
+            </Button>
+
+            <select
+              value={activeCycle?.ciclo_chave || ''}
+              onChange={(e) => setSelectedCicloChave(e.target.value)}
+              aria-label="Selecionar ciclo semanal de comissões"
+              className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
+            >
+              {cycleOptions.map((c) => (
+                <option key={c.ciclo_chave} value={c.ciclo_chave}>
+                  {c.label}
+                  {c.isCurrent
+                    ? ' (Atual)'
+                    : c.isClosed && c.saldoPendenteTotal > 0.009
+                      ? ` (A pagar: ${formatBRL(c.saldoPendenteTotal)})`
+                      : ''}
+                </option>
+              ))}
+            </select>
+
+            <Button
+              size="sm"
+              variant="outline"
               onClick={handleRefreshAll}
-              title="Atualizar"
-              aria-label="Atualizar comissões"
-              className="w-8 h-8 rounded-lg border border-border bg-surface-2 text-ink inline-flex items-center justify-center cursor-pointer hover:border-primary/40"
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              className="min-h-[44px]"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
+              Atualizar
+            </Button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-          <select
-            value={activeCycle?.ciclo_chave || ''}
-            onChange={(e) => setSelectedCicloChave(e.target.value)}
-            aria-label="Selecionar ciclo semanal"
-            className="w-full min-w-0 h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
-          >
-            {cycleOptions.map((c) => (
-              <option key={c.ciclo_chave} value={c.ciclo_chave}>
-                {c.label}
-                {c.isCurrent
-                  ? ' (Atual)'
-                  : c.isClosed && c.saldoPendenteTotal > 0.009
-                    ? ` (A pagar: ${formatBRL(c.saldoPendenteTotal)})`
-                    : ''}
-              </option>
-            ))}
-          </select>
-
-          <input
-            id="roi-mes-ref"
-            type="month"
-            aria-label="Mês referência ROI"
-            value={roiMesRef}
-            onChange={(e) => {
-              if (e.target.value) setRoiMesRef(e.target.value);
-            }}
-            className="w-full min-w-0 h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-base sm:text-xs font-mono-num font-semibold text-ink outline-none focus:border-primary"
-          />
+        {/* Month Reference Bar for ROI & Sponsored Ads */}
+        <div className="pt-2.5 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <BarChart3 className="w-4 h-4 text-primary shrink-0" />
+            <span className="text-xs font-semibold text-ink">
+              Mês de referência do ROI &amp; Anúncios:
+            </span>
+            <span className="text-xs font-bold text-primary">
+              {formatMonthLabel(roiMesRef)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="roi-mes-ref"
+              className="text-[11px] font-semibold text-muted whitespace-nowrap"
+            >
+              Mês ROI:
+            </label>
+            <input
+              id="roi-mes-ref"
+              type="month"
+              value={roiMesRef}
+              onChange={(e) => {
+                if (e.target.value) setRoiMesRef(e.target.value);
+              }}
+              className="min-h-[40px] px-3 py-1.5 bg-surface-2 border border-border rounded-xl text-xs font-mono-num font-semibold text-ink outline-none focus:border-primary"
+            />
+          </div>
         </div>
 
         {closedCycleWithPending && (
-          <div className="py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <AlertCircle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
-              <p className="text-[11px] font-semibold text-amber-950 dark:text-amber-200 truncate">
-                Ciclo {closedCycleWithPending.label} pendente:{' '}
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5 sm:mt-0" />
+              <p className="text-xs font-medium text-amber-950 dark:text-amber-200">
+                Ciclo fechado{' '}
+                <strong className="font-bold">{closedCycleWithPending.label}</strong>{' '}
+                aguarda pagamento na Sexta:{' '}
                 <strong className="font-mono-num">
                   {formatBRL(closedCycleWithPending.saldoPendenteTotal)}
                 </strong>
@@ -670,9 +711,9 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
             <button
               type="button"
               onClick={() => setSelectedCicloChave(closedCycleWithPending.ciclo_chave)}
-              className="h-7 px-2 rounded-md bg-amber-900 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer shrink-0"
+              className="min-h-[38px] px-3.5 rounded-xl bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
             >
-              Abrir
+              Abrir Ciclo Fechado
             </button>
           </div>
         )}
@@ -681,71 +722,88 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
       <SupabaseErrorAlert error={error} onDismiss={() => setError(null)} />
       <SupabaseErrorAlert error={roiWarning} onDismiss={() => setRoiWarning(null)} />
 
-      {/* Compact 2x2 Summary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+      {/* 5 Top Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
         <StatCard
-          label="Vendas no Ciclo"
+          label="Total em Vendas (Ciclo)"
           value={loading ? '—' : formatBRL(totals.volumeTotal)}
-          helper={`${totals.totalPedidos} pedidos`}
-          icon={<TrendingUp />}
+          helper={activeCycle?.label || 'Ciclo semanal'}
+          icon={<TrendingUp className="w-5 h-5" />}
           tone="purple"
         />
 
         <StatCard
-          label="Entregues"
+          label="Total em Pedidos"
+          value={loading ? '—' : String(totals.totalPedidos)}
+          helper={`${totals.pendentes} pendentes · ${totals.emRota} em rota`}
+          icon={<ShoppingBag className="w-5 h-5" />}
+          tone="warning"
+        />
+
+        <StatCard
+          label="Pedidos Entregues"
           value={loading ? '—' : String(totals.entregues)}
-          helper={`${totals.pendentes} pend · ${totals.emRota} rota`}
-          icon={<CheckCircle2 />}
+          helper={`${totals.cancelados} cancelados no ciclo`}
+          icon={<CheckCircle2 className="w-5 h-5" />}
           tone="success"
         />
 
         <StatCard
           gradient
-          label="Comissão a Pagar"
+          label="Comissão Total a Pagar"
           value={loading ? '—' : formatBRL(totals.saldoAPagar)}
           helper={`Gerado: ${formatBRL(totals.totalComissao)} · Pago: ${formatBRL(
             totals.valorJaPago
           )}`}
-          icon={<Wallet />}
-          actionHint="Pix Sexta"
+          icon={<Wallet className="w-5 h-5" />}
+          actionHint="Pix Sexta-feira"
         />
 
         <StatCard
           label="Vendedores Ativos"
           value={loading ? '—' : String(totals.ativos)}
-          helper={`${sellersInCycle.length} no ciclo`}
-          icon={<Users />}
+          helper={`${sellersInCycle.length} ${
+            sellersInCycle.length === 1 ? 'vendedor no ciclo' : 'vendedores no ciclo'
+          }`}
+          icon={<Users className="w-5 h-5" />}
           tone="purple"
         />
       </div>
 
-      {/* Compact Seller Cards */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-ink truncate">
-            Vendedores &amp; Comissões ({sellersInCycle.length})
-          </h2>
-          <span className="text-[11px] text-muted truncate">
-            {activeCycle?.label}
-          </span>
+      {/* Individual Seller Cards */}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-ink">
+              Vendedores &amp; Pagamentos da Semana
+            </h2>
+            <p className="text-xs text-muted mt-0.5">
+              Apenas vendedores ativos/comercial (entregadores não participam). Confira
+              entregas, chave Pix e registre o comprovante de pagamento em{' '}
+              <strong className="text-ink">{activeCycle?.label}</strong>.
+            </p>
+          </div>
+          <Badge tone="purple">{sellersInCycle.length} vendedores</Badge>
         </div>
 
         {loading ? (
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[1, 2].map((i) => (
-              <SkeletonBlock key={i} className="h-28 w-full rounded-xl" />
+              <GemaCard key={i} padding="md">
+                <SkeletonBlock className="h-56 w-full rounded-2xl" />
+              </GemaCard>
             ))}
           </div>
         ) : sellersInCycle.length === 0 ? (
-          <GemaCard padding="sm">
+          <GemaCard padding="md">
             <EmptyState
-              icon={<Users className="w-5 h-5" />}
-              title="Nenhum vendedor neste ciclo"
-              description="Cadastre vendedores em Equipe e Auditoria ou troque o ciclo."
+              icon={<Users className="w-6 h-6" />}
+              title="Nenhum vendedor encontrado para este ciclo"
+              description="Cadastre vendedores em Equipe e Auditoria ou selecione outro ciclo semanal."
             />
           </GemaCard>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {sellersInCycle.map((s) => {
               const tierInfo = resolveSellerTier(s.pedidos_entregues, faixas, s);
               const inProgressCount = s.pedidos_pendentes + s.pedidos_em_rota;
@@ -754,257 +812,302 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               const isFullyPaid =
                 s.valor_comissao_total > 0 && s.saldo_a_receber <= 0.009;
 
-              const roi = roiBySeller.get(s.vendedor_id);
-              const investido = roi?.total_investido_anuncios ?? 0;
-              const cpa = roi?.custo_por_pedido_anuncio ?? 0;
-              const lucroLiquido = roi?.lucro_liquido_vendedor ?? 0;
-              const isViable = lucroLiquido >= 0;
-              const countedOrders = s.pedidos_contabilizados || [];
-              const auditKey = `${s.vendedor_id}-${s.ciclo_chave}`;
-              const isAuditExpanded = Boolean(expandedAuditIds[auditKey]);
-
               return (
-                <div
-                  key={auditKey}
-                  className="p-2.5 rounded-xl border border-border bg-surface gema-card-shadow space-y-2 min-w-0"
+                <GemaCard
+                  key={`${s.vendedor_id}-${s.ciclo_chave}`}
+                  padding="md"
+                  className="w-full max-w-full min-w-0 flex flex-col justify-between gap-4"
                 >
-                  {/* Compact Header: Name + Copyable Pix + Action Buttons */}
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            s.vendedor_ativo ? 'bg-emerald-500' : 'bg-muted'
-                          }`}
-                        />
-                        <h3 className="text-sm font-bold text-ink truncate">
+                  {/* Header: Seller Name + Status Badge + Tier */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-display text-lg font-bold text-ink truncate">
                           {s.vendedor_nome}
                         </h3>
-                        {isFullyPaid && (
-                          <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-                            • Quitado
-                          </span>
-                        )}
+                        <Badge tone={s.vendedor_ativo ? 'success' : 'neutral'}>
+                          {s.vendedor_ativo ? 'Ativo' : 'Inativo'}
+                        </Badge>
+                        {isFullyPaid && <Badge tone="success">Ciclo Quitado</Badge>}
                       </div>
+                      <p className="text-xs text-muted">
+                        Faixa no ciclo:{' '}
+                        <strong className="text-ink">{faixaLabel}</strong> ·{' '}
+                        <strong className="font-mono-num text-primary">
+                          {formatBRL(s.valor_por_pedido)} / pedido
+                        </strong>
+                      </p>
+                    </div>
 
+                    <Badge
+                      tone={tierInfo.currentTier || s.faixa_descricao ? 'purple' : 'neutral'}
+                    >
+                      {formatBRL(s.valor_por_pedido)}/ped
+                    </Badge>
+                  </div>
+
+                  {/* Operational Metrics Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <div className="p-2.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50">
+                      <span className="block text-[11px] font-medium text-emerald-900 dark:text-emerald-300">
+                        Entregues
+                      </span>
+                      <strong className="font-mono-num text-lg font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 block">
+                        {s.pedidos_entregues}
+                      </strong>
+                    </div>
+
+                    <div className="p-2.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50">
+                      <span className="block text-[11px] font-medium text-amber-900 dark:text-amber-300">
+                        Pend. / Em Rota
+                      </span>
+                      <strong className="font-mono-num text-lg font-bold text-amber-700 dark:text-amber-300 mt-0.5 block">
+                        {inProgressCount}
+                      </strong>
+                      <span className="text-[10px] text-amber-800/80 dark:text-amber-300/75 tabular-nums">
+                        {s.pedidos_pendentes}p · {s.pedidos_em_rota}r
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-2xl bg-rose-50/60 dark:bg-rose-950/25 border border-rose-200/70 dark:border-rose-900/50">
+                      <span className="block text-[11px] font-medium text-rose-800 dark:text-rose-300">
+                        Cancelados
+                      </span>
+                      <strong className="font-mono-num text-lg font-bold text-rose-700 dark:text-rose-300 mt-0.5 block">
+                        {s.pedidos_cancelados}
+                      </strong>
+                    </div>
+
+                    <div className="p-2.5 rounded-2xl bg-surface-2 border border-border">
+                      <span className="block text-[11px] font-medium text-muted">
+                        Pedidos no Ciclo
+                      </span>
+                      <strong className="font-mono-num text-base font-bold text-ink mt-0.5 block">
+                        {s.total_pedidos}
+                      </strong>
+                    </div>
+
+                    <div className="col-span-2 p-2.5 rounded-2xl bg-surface-2 border border-border">
+                      <span className="block text-[11px] font-medium text-muted">
+                        Volume Vendido no Ciclo
+                      </span>
+                      <strong className="font-mono-num text-base font-bold text-ink mt-0.5 block truncate">
+                        {formatBRL(s.volume_total_vendas)}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {/* Pix Key Block */}
+                  <div className="p-3 rounded-2xl bg-surface-2 border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                        Chave Pix para Pagamento{' '}
+                        {s.tipo_chave_pix ? `(${s.tipo_chave_pix})` : ''}
+                      </span>
                       {s.chave_pix ? (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPix(s.vendedor_id, s.chave_pix!)}
-                          title="Copiar chave Pix"
-                          className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-mono-num text-primary hover:underline cursor-pointer max-w-full"
-                        >
-                          {copiedPixId === s.vendedor_id ? (
-                            <Check className="w-3 h-3 text-emerald-600 shrink-0" />
-                          ) : (
-                            <Copy className="w-3 h-3 shrink-0" />
-                          )}
-                          <span className="truncate">
-                            Pix{s.tipo_chave_pix ? ` (${s.tipo_chave_pix})` : ''}:{' '}
-                            {s.chave_pix}
-                          </span>
-                        </button>
+                        <p className="font-mono-num text-sm font-bold text-ink truncate mt-0.5">
+                          {s.chave_pix}
+                        </p>
                       ) : (
-                        <p className="mt-0.5 text-[10px] text-amber-700 dark:text-amber-400">
-                          Sem chave Pix cadastrada
+                        <p className="text-xs font-medium text-amber-700 dark:text-amber-300 mt-0.5">
+                          Vendedor ainda não cadastrou chave Pix
                         </p>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
+                    {s.chave_pix && (
+                      <Button
                         type="button"
-                        onClick={() => openAdSpendModal(s.vendedor_id)}
-                        title="Lançar aporte de anúncio para este vendedor"
-                        className="h-7 px-2 rounded-lg border border-primary/30 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 hover:bg-primary hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleCopyPix(s.vendedor_id, s.chave_pix!)}
+                        leftIcon={
+                          copiedPixId === s.vendedor_id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-primary" />
+                          )
+                        }
+                        className="min-h-[40px] shrink-0 self-start sm:self-center"
                       >
-                        <Megaphone className="w-3 h-3 shrink-0" />
-                        <span>+ Aporte</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openPayoutModal(s)}
-                        className={`h-7 px-2 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                          hasBalanceToPay
-                            ? 'gema-gradient text-white'
-                            : 'border border-border bg-surface-2 text-ink hover:border-primary/40'
-                        }`}
-                      >
-                        <span>💸 Pagar</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Mini 4-Column Metrics Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    <div className="p-1.5 rounded-lg bg-surface-2 border border-border/70 min-w-0">
-                      <span className="block text-[10px] text-muted truncate">
-                        Entregues
-                      </span>
-                      <strong className="font-mono-num text-xs font-bold text-ink block truncate">
-                        {s.pedidos_entregues}{' '}
-                        <span className="text-[10px] font-normal text-muted">
-                          ({inProgressCount} atv)
-                        </span>
-                      </strong>
-                    </div>
-
-                    <div className="p-1.5 rounded-lg bg-surface-2 border border-border/70 min-w-0">
-                      <span className="block text-[10px] text-muted truncate">
-                        Faixa Atual
-                      </span>
-                      <strong className="font-mono-num text-xs font-bold text-primary block truncate">
-                        {formatBRL(s.valor_por_pedido)}/ped
-                      </strong>
-                      <span className="block text-[9px] text-muted truncate">
-                        {faixaLabel}
-                      </span>
-                    </div>
-
-                    <div className="p-1.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 min-w-0">
-                      <span className="block text-[10px] text-emerald-800 dark:text-emerald-300 truncate">
-                        A Pagar
-                      </span>
-                      <strong
-                        className={`font-mono-num text-xs font-bold block truncate ${
-                          hasBalanceToPay
-                            ? 'text-emerald-700 dark:text-emerald-300'
-                            : 'text-muted'
-                        }`}
-                      >
-                        {formatBRL(s.saldo_a_receber)}
-                      </strong>
-                      <span className="block text-[9px] font-mono-num text-muted truncate">
-                        Ger: {formatBRL(s.valor_comissao_total)}
-                      </span>
-                    </div>
-
-                    <div
-                      className={`p-1.5 rounded-lg border min-w-0 ${
-                        isViable
-                          ? 'bg-surface-2 border-border/70'
-                          : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/50'
-                      }`}
-                    >
-                      <span className="block text-[10px] text-muted truncate">
-                        Ads / ROI Mês
-                      </span>
-                      <strong
-                        className={`font-mono-num text-xs font-bold block truncate ${
-                          isViable
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {roiLoading && !roi ? '—' : formatBRL(lucroLiquido)}
-                      </strong>
-                      <span className="block text-[9px] font-mono-num text-muted truncate">
-                        Ads: {formatBRL(investido)} · CPA: {formatBRL(cpa)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Quick Audit Toggle: Ver pedidos contabilizados (X) */}
-                  <div className="pt-1 border-t border-border/70">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedAuditIds((prev) => ({
-                          ...prev,
-                          [auditKey]: !prev[auditKey],
-                        }))
-                      }
-                      className="w-full h-7 px-2 rounded-lg bg-surface-2 hover:bg-primary-soft/60 border border-border/80 text-[11px] font-semibold text-ink flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                    >
-                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                        <ListChecks className="w-3.5 h-3.5 text-primary shrink-0" />
-                        <span className="truncate">
-                          Ver pedidos contabilizados ({countedOrders.length})
-                        </span>
-                      </span>
-                      {isAuditExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-muted shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
-                      )}
-                    </button>
-
-                    {isAuditExpanded && (
-                      <div className="mt-1.5 rounded-lg border border-border bg-surface-2/60 overflow-hidden">
-                        {countedOrders.length === 0 ? (
-                          <p className="px-2.5 py-2 text-[11px] text-muted text-center">
-                            Nenhum pedido entregue contabilizado neste ciclo.
-                          </p>
-                        ) : (
-                          <ul className="divide-y divide-border/70 max-h-56 overflow-y-auto">
-                            {countedOrders.map((ord) => (
-                              <li
-                                key={ord.id}
-                                className="px-2 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1 min-w-0">
-                                    <span className="font-semibold text-ink truncate">
-                                      {ord.cliente_nome}
-                                    </span>
-                                    {ord.matched_by === 'nome' && (
-                                      <span
-                                        title="Vinculado por nome do vendedor"
-                                        className="px-1 rounded text-[9px] font-semibold bg-primary-soft text-primary shrink-0"
-                                      >
-                                        Nome
-                                      </span>
-                                    )}
-                                    {ord.status_pagamento === 'fiado' && (
-                                      <span className="px-1 rounded text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
-                                        Fiado
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] text-muted font-mono-num truncate">
-                                    {formatShortDate(ord.data_referencia)} · Entregue
-                                  </p>
-                                </div>
-
-                                <strong className="font-mono-num text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                                  {formatBRL(ord.valor_total)}
-                                </strong>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
+                        {copiedPixId === s.vendedor_id ? 'Copiada!' : 'Copiar Pix'}
+                      </Button>
                     )}
                   </div>
-                </div>
+
+                  {/* Financial Settlement Strip */}
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-emerald-900/80 dark:text-emerald-300/80">
+                          Comissão Gerada
+                        </span>
+                        <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                          {formatBRL(s.valor_comissao_total)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-emerald-900/80 dark:text-emerald-300/80">
+                          Já Pago
+                        </span>
+                        <strong className="font-mono-num text-sm font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 block truncate">
+                          {formatBRL(s.valor_ja_pago)}
+                        </strong>
+                      </div>
+                      <div className="min-w-0 text-right">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-900 dark:text-emerald-200">
+                          Saldo a Pagar
+                        </span>
+                        <strong
+                          className={`font-mono-num text-lg sm:text-xl font-extrabold mt-0.5 block truncate ${
+                            hasBalanceToPay
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-muted'
+                          }`}
+                        >
+                          {formatBRL(s.saldo_a_receber)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant={hasBalanceToPay ? 'gradient' : 'outline'}
+                      onClick={() => openPayoutModal(s)}
+                      className="w-full min-h-[44px]"
+                    >
+                      {hasBalanceToPay
+                        ? '💸 Pagar Comissão & Enviar Comprovante'
+                        : 'Registrar Novo Pagamento / Comprovante'}
+                    </Button>
+                  </div>
+
+                  {/* Sponsored Ads Performance & ROI Section */}
+                  {(() => {
+                    const roi = roiBySeller.get(s.vendedor_id);
+                    const investido = roi?.total_investido_anuncios ?? 0;
+                    const qtdAportes = roi?.qtd_aportes ?? 0;
+                    const cpa = roi?.custo_por_pedido_anuncio ?? 0;
+                    const comissaoMes = roi?.total_comissao ?? 0;
+                    const lucroLiquido = roi?.lucro_liquido_vendedor ?? 0;
+                    const isViable = lucroLiquido >= 0;
+
+                    return (
+                      <div className="pt-3.5 border-t border-border space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-ink flex items-center gap-1.5">
+                              <span>📊 Desempenho &amp; Retorno sobre Anúncios</span>
+                            </p>
+                            <span className="text-[11px] text-muted">
+                              Consolidado de {formatMonthLabel(roiMesRef)}
+                            </span>
+                          </div>
+                          <Badge tone={isViable ? 'success' : 'danger'}>
+                            {isViable ? '✅ Viável / Lucrativo' : '⚠️ Atenção / Prejuízo'}
+                          </Badge>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="p-2.5 rounded-2xl bg-surface-2 border border-border min-w-0">
+                            <span className="block text-[11px] font-medium text-muted">
+                              Investido em Anúncios
+                            </span>
+                            <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                              {roiLoading && !roi ? '—' : formatBRL(investido)}
+                            </strong>
+                            <span className="text-[10px] text-muted tabular-nums">
+                              em {qtdAportes} {qtdAportes === 1 ? 'aporte' : 'aportes'}
+                            </span>
+                          </div>
+
+                          <div className="p-2.5 rounded-2xl bg-surface-2 border border-border min-w-0">
+                            <span className="block text-[11px] font-medium text-muted">
+                              Custo por Venda (CPA)
+                            </span>
+                            <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                              {roiLoading && !roi ? '—' : formatBRL(cpa)}
+                            </strong>
+                            <span className="text-[10px] text-muted">
+                              / pedido entregue
+                            </span>
+                          </div>
+
+                          <div className="p-2.5 rounded-2xl bg-surface-2 border border-border min-w-0">
+                            <span className="block text-[11px] font-medium text-muted">
+                              Comissão Gerada (Mês)
+                            </span>
+                            <strong className="font-mono-num text-sm font-bold text-ink mt-0.5 block truncate">
+                              {roiLoading && !roi ? '—' : formatBRL(comissaoMes)}
+                            </strong>
+                          </div>
+
+                          <div
+                            className={`p-2.5 rounded-2xl border min-w-0 ${
+                              isViable
+                                ? 'bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60'
+                                : 'bg-rose-50/75 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/60'
+                            }`}
+                          >
+                            <span
+                              className={`block text-[11px] font-semibold ${
+                                isViable
+                                  ? 'text-emerald-900 dark:text-emerald-300'
+                                  : 'text-rose-900 dark:text-rose-300'
+                              }`}
+                            >
+                              Lucro Líquido Real
+                            </span>
+                            <strong
+                              className={`font-mono-num text-base font-extrabold mt-0.5 block truncate ${
+                                isViable
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-rose-700 dark:text-rose-300'
+                              }`}
+                            >
+                              {roiLoading && !roi ? '—' : formatBRL(lucroLiquido)}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </GemaCard>
               );
             })}
           </div>
         )}
       </div>
 
-      {/* Compact Ad Spend History */}
+      {/* Sponsored Ad Spend History */}
       <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
-        <div className="px-3 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Megaphone className="w-4 h-4 text-primary shrink-0" />
-            <h2 className="text-sm font-bold text-ink truncate">
-              Aportes de Anúncios ({filteredAportes.length})
-            </h2>
-            <span className="text-xs font-mono-num font-bold text-primary shrink-0">
-              {formatBRL(totalAportesFiltrados)}
-            </span>
+        <div className="px-5 py-4 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Megaphone className="w-4 h-4 text-primary shrink-0" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-ink">
+                Histórico de Aportes de Anúncios
+              </h2>
+              <Badge tone="purple" className="tabular-nums">
+                {filteredAportes.length}{' '}
+                {filteredAportes.length === 1 ? 'aporte' : 'aportes'} ·{' '}
+                {formatBRL(totalAportesFiltrados)}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted mt-0.5">
+              Aportes lançados debitam automaticamente da Conta Mercadorias no extrato
+              financeiro.
+            </p>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={anuncioSellerFilter}
               onChange={(e) => setAnuncioSellerFilter(e.target.value)}
               aria-label="Filtrar aportes por vendedor"
-              className="h-8 px-2 bg-surface-2 border border-border rounded-lg text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
+              className="w-full sm:w-auto min-w-0 min-h-[42px] px-3 py-2 bg-surface-2 border border-border rounded-xl text-xs font-semibold text-ink outline-none focus:border-primary"
             >
-              <option value="todos">Todos vendedores</option>
+              <option value="todos">Todos os vendedores</option>
               {sellerFilterOptions.map((opt) => (
                 <option key={opt.id} value={opt.id}>
                   {opt.nome}
@@ -1012,60 +1115,76 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               ))}
             </select>
 
-            <button
+            <input
+              type="month"
+              aria-label="Filtrar aportes por mês"
+              value={roiMesRef}
+              onChange={(e) => {
+                if (e.target.value) setRoiMesRef(e.target.value);
+              }}
+              className="w-full sm:w-auto min-w-0 min-h-[42px] px-3 py-2 bg-surface-2 border border-border rounded-xl text-xs font-mono-num font-semibold text-ink outline-none focus:border-primary"
+            />
+
+            <Button
               type="button"
-              onClick={() => openAdSpendModal()}
-              className="h-8 px-2.5 rounded-lg border border-border bg-surface text-xs font-semibold text-ink hover:border-primary/40 inline-flex items-center gap-1 cursor-pointer"
+              size="sm"
+              variant="outline"
+              onClick={openAdSpendModal}
+              leftIcon={<Plus className="w-3.5 h-3.5 text-primary" />}
+              className="min-h-[42px]"
             >
-              <Plus className="w-3.5 h-3.5 text-primary" />
-              <span>Aporte</span>
-            </button>
+              Novo Aporte
+            </Button>
           </div>
         </div>
 
         {roiLoading ? (
-          <div className="p-2.5 space-y-1.5">
+          <div className="p-4 space-y-2">
             {[1, 2].map((i) => (
-              <SkeletonBlock key={i} className="h-10 w-full rounded-lg" />
+              <SkeletonBlock key={i} className="h-14 w-full rounded-xl" />
             ))}
           </div>
         ) : filteredAportes.length === 0 ? (
-          <div className="p-3 text-xs text-muted text-center">
-            Nenhum aporte de anúncio neste período.
+          <div className="p-6">
+            <EmptyState
+              icon={<Megaphone className="w-6 h-6" />}
+              title="Nenhum aporte de anúncio neste período"
+              description='Clique em "+ Lançar Aporte de Anúncio" para registrar investimentos patrocinados por vendedor.'
+            />
           </div>
         ) : (
           <ul className="divide-y divide-border">
             {filteredAportes.map((aporte) => (
               <li
                 key={aporte.id}
-                className="py-1.5 px-2.5 flex items-center justify-between gap-2 hover:bg-surface-2/40 transition-colors"
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-2/40 transition-colors"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-mono-num text-[11px] font-bold text-primary shrink-0">
-                      {formatShortDate(aporte.data_aporte).slice(0, 5)}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono-num text-xs font-bold text-primary bg-primary-soft px-2 py-0.5 rounded-lg">
+                      {formatShortDate(aporte.data_aporte)}
                     </span>
-                    <span className="text-xs font-semibold text-ink truncate">
+                    <strong className="text-sm font-bold text-ink truncate">
                       {aporte.vendedor_nome}
-                    </span>
-                    <span className="text-[10px] text-muted truncate shrink-0">
-                      · {aporte.plataforma}
-                    </span>
+                    </strong>
+                    <Badge tone="neutral">{aporte.plataforma}</Badge>
                   </div>
                   {aporte.observacao && (
-                    <p className="text-[11px] text-muted truncate">{aporte.observacao}</p>
+                    <p className="text-xs text-muted break-words">{aporte.observacao}</p>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <strong className="font-mono-num text-xs font-bold text-rose-600 dark:text-rose-400">
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                  <strong className="font-mono-num text-base font-extrabold text-rose-600 dark:text-rose-400">
                     -{formatBRL(aporte.valor)}
                   </strong>
                   <button
                     type="button"
                     onClick={() => setDeletingAporte(aporte)}
-                    aria-label={`Excluir aporte de ${aporte.vendedor_nome}`}
-                    className="w-7 h-7 rounded-md border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                    aria-label={`Excluir aporte de ${aporte.vendedor_nome} em ${formatShortDate(
+                      aporte.data_aporte
+                    )}`}
+                    className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 inline-flex items-center justify-center cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1076,73 +1195,100 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         )}
       </GemaCard>
 
-      {/* Compact Editable Tiers Table */}
+      {/* Editable Tiers Table */}
       <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
-        <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Award className="w-4 h-4 text-primary shrink-0" />
-            <h2 className="text-sm font-bold text-ink truncate">
-              Faixas de Comissão
-            </h2>
+        <div className="px-5 py-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-primary shrink-0" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-ink">
+                Tabela de Remuneração por Faixa de Pedidos
+              </h2>
+            </div>
+            <p className="text-xs text-muted mt-0.5">
+              Defina quantos pedidos entregues no ciclo semanal (Qui → Qua) ativam cada
+              valor por pedido. Alterações recalculam todas as comissões automaticamente.
+            </p>
           </div>
 
           <Button
             variant="gradient"
             size="sm"
             onClick={openCreateTier}
-            leftIcon={<Plus className="w-3.5 h-3.5" />}
-            className="h-7 px-2.5 text-[11px] rounded-lg shrink-0"
+            leftIcon={<Plus className="w-4 h-4" />}
+            className="self-start sm:self-auto shrink-0 min-h-[42px]"
           >
             Nova Faixa
           </Button>
         </div>
 
         {loading ? (
-          <div className="p-2.5 space-y-1.5">
+          <div className="p-4 space-y-2">
             {[1, 2].map((i) => (
-              <SkeletonBlock key={i} className="h-10 w-full rounded-lg" />
+              <SkeletonBlock key={i} className="h-14 w-full rounded-xl" />
             ))}
           </div>
         ) : faixas.length === 0 ? (
-          <div className="p-3 text-xs text-muted text-center">
-            Nenhuma faixa configurada.
+          <div className="p-6">
+            <EmptyState
+              icon={<Award className="w-6 h-6" />}
+              title="Nenhuma faixa de comissão configurada"
+              description='Toque em "Nova Faixa" para cadastrar a primeira regra de remuneração por pedido entregue.'
+            />
           </div>
         ) : (
           <ul className="divide-y divide-border">
             {faixas.map((faixa, idx) => (
               <li
                 key={faixa.id}
-                className="py-1.5 px-2.5 flex items-center justify-between gap-2 hover:bg-surface-2/40 transition-colors"
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-2/40 transition-colors"
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-6 h-6 rounded-md bg-primary-soft text-primary font-mono-num text-[11px] font-bold flex items-center justify-center shrink-0">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <span className="w-7 h-7 rounded-xl bg-primary-soft text-primary font-mono-num text-xs font-bold flex items-center justify-center shrink-0">
                     {idx + 1}
                   </span>
-                  <span className="text-xs font-semibold text-ink truncate">
-                    {formatTierRangeLabel(faixa)}
-                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-ink">
+                      {formatTierRangeLabel(faixa)}
+                    </p>
+                    <p className="text-xs text-muted">
+                      Mínimo: <strong className="text-ink">{faixa.qtd_min}</strong> ·{' '}
+                      Máximo:{' '}
+                      <strong className="text-ink">
+                        {faixa.qtd_max === null ? 'Sem limite (ou mais)' : faixa.qtd_max}
+                      </strong>
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <strong className="font-mono-num text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                    {formatBRL(faixa.valor_por_pedido)}/ped
-                  </strong>
-                  <button
-                    type="button"
-                    onClick={() => openEditTier(faixa)}
-                    title="Editar faixa"
-                    className="w-7 h-7 rounded-md border border-border bg-surface text-ink inline-flex items-center justify-center cursor-pointer"
-                  >
-                    <Edit2 className="w-3.5 h-3.5 text-primary" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeletingFaixa(faixa)}
-                    aria-label={`Excluir faixa ${formatTierRangeLabel(faixa)}`}
-                    className="w-7 h-7 rounded-md border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                  <div className="text-left sm:text-right">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-muted">
+                      Valor por Pedido
+                    </span>
+                    <strong className="font-mono-num text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+                      {formatBRL(faixa.valor_por_pedido)}
+                    </strong>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditTier(faixa)}
+                      className="min-h-[40px] px-3 rounded-xl border border-border bg-surface text-xs font-semibold text-ink hover:bg-surface-2 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit2 className="w-3.5 h-3.5 text-primary" />
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingFaixa(faixa)}
+                      aria-label={`Excluir faixa ${formatTierRangeLabel(faixa)}`}
+                      className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </li>
             ))}
@@ -1154,7 +1300,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
       <ModalShell
         open={Boolean(payoutTarget)}
         onClose={() => !paying && setPayoutTarget(null)}
-        title="Pagar Comissão & Comprovante"
+        title="Pagar Comissão & Enviar Comprovante"
         subtitle={
           payoutTarget
             ? `${payoutTarget.vendedor_nome} · ${payoutTarget.ciclo_label}`
@@ -1165,27 +1311,27 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         maxWidth="md"
       >
         {payoutTarget && (
-          <form onSubmit={handleConfirmPayout} className="p-4 space-y-3">
+          <form onSubmit={handleConfirmPayout} className="p-5 space-y-4">
             <SupabaseErrorAlert
               error={payoutModalError}
               onDismiss={() => setPayoutModalError(null)}
             />
 
-            <div className="p-3 rounded-xl bg-surface-2 border border-border space-y-2">
+            <div className="p-3.5 rounded-2xl bg-surface-2 border border-border space-y-2.5">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-muted">Saldo a Pagar</span>
-                <strong className="font-mono-num text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+                <span className="text-muted">Saldo a Pagar no Ciclo</span>
+                <strong className="font-mono-num text-lg font-extrabold text-emerald-600 dark:text-emerald-400">
                   {formatBRL(payoutTarget.saldo_a_receber)}
                 </strong>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted">
                 <span>Entregas: {payoutTarget.pedidos_entregues}</span>
                 <span>Já pago: {formatBRL(payoutTarget.valor_ja_pago)}</span>
               </div>
 
               <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <span className="block text-[10px] font-bold uppercase text-muted">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
                     Chave Pix{' '}
                     {payoutTarget.tipo_chave_pix
                       ? `(${payoutTarget.tipo_chave_pix})`
@@ -1210,16 +1356,15 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                         <Copy className="w-3.5 h-3.5 text-primary" />
                       )
                     }
-                    className="h-8"
                   >
-                    {copiedPixId === payoutTarget.vendedor_id ? 'Copiada' : 'Copiar'}
+                    {copiedPixId === payoutTarget.vendedor_id ? 'Copiada' : 'Copiar Pix'}
                   </Button>
                 )}
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold text-muted">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-muted">
                 Valor Pago (R$) *
               </label>
               <input
@@ -1231,19 +1376,21 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 placeholder="0,00"
                 value={payoutValor}
                 onChange={(e) => setPayoutValor(e.target.value)}
-                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold text-muted">
-                Comprovante do Pix (opcional)
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-muted">
+                Comprovante do Pix (Imagem ou PDF — opcional)
               </label>
-              <label className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-dashed border-primary/50 bg-primary-soft/35 hover:bg-primary-soft/60 flex items-center justify-between gap-2 cursor-pointer transition-colors">
-                <div className="flex items-center gap-2 min-w-0">
+              <label className="w-full min-h-[54px] px-3.5 py-3 rounded-xl border border-dashed border-primary/50 bg-primary-soft/35 hover:bg-primary-soft/60 flex items-center justify-between gap-3 cursor-pointer transition-colors">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Upload className="w-4 h-4 text-primary shrink-0" />
                   <span className="text-xs font-semibold text-ink truncate">
-                    {payoutFile ? payoutFile.name : 'Anexar PNG, JPG ou PDF'}
+                    {payoutFile
+                      ? payoutFile.name
+                      : 'Toque para anexar comprovante (PNG, JPG ou PDF)'}
                   </span>
                 </div>
                 {payoutFile ? (
@@ -1254,7 +1401,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                       setPayoutFile(null);
                     }}
                     aria-label="Remover arquivo"
-                    className="p-1 rounded-md text-muted hover:text-ink"
+                    className="p-1 rounded-lg text-muted hover:text-ink"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1273,8 +1420,8 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               </label>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold text-muted">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-muted">
                 Observação (opcional)
               </label>
               <input
@@ -1282,17 +1429,17 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 placeholder="Ex: Pix pago sexta-feira"
                 value={payoutObs}
                 onChange={(e) => setPayoutObs(e.target.value)}
-                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               />
             </div>
 
-            <div className="flex gap-2 pt-1">
+            <div className="flex gap-3 pt-1">
               <Button
                 type="button"
                 variant="secondary"
                 disabled={paying}
                 onClick={() => setPayoutTarget(null)}
-                className="flex-1 h-9"
+                className="flex-1 min-h-[44px]"
               >
                 Cancelar
               </Button>
@@ -1300,7 +1447,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 type="submit"
                 variant="gradient"
                 loading={paying}
-                className="flex-[2] h-9"
+                className="flex-[2] min-h-[44px]"
               >
                 {paying ? 'Registrando...' : 'Confirmar Pagamento'}
               </Button>
@@ -1314,21 +1461,21 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         open={isTierModalOpen}
         onClose={() => !savingTier && setIsTierModalOpen(false)}
         title={editingFaixa ? 'Editar Faixa de Comissão' : 'Nova Faixa de Comissão'}
-        subtitle="Remuneração progressiva por entregas no ciclo"
+        subtitle="Remuneração progressiva por quantidade de pedidos entregues no ciclo semanal"
         icon={<Award className="w-5 h-5" />}
         headerTone="gradient"
         maxWidth="md"
       >
-        <form onSubmit={handleSaveTier} className="p-4 space-y-3">
+        <form onSubmit={handleSaveTier} className="p-5 space-y-4">
           <SupabaseErrorAlert
             error={tierModalError}
             onDismiss={() => setTierModalError(null)}
           />
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1 min-w-0">
-              <label className="block text-[11px] font-semibold text-muted">
-                Qtd. Mínima *
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <label className="block text-xs font-semibold text-muted">
+                Qtd. Mínima de Pedidos *
               </label>
               <input
                 required
@@ -1338,13 +1485,13 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 inputMode="numeric"
                 value={qtdMinInput}
                 onChange={(e) => setQtdMinInput(e.target.value)}
-                className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
             </div>
 
-            <div className="space-y-1 min-w-0">
-              <label className="block text-[11px] font-semibold text-muted">
-                Qtd. Máxima {semLimite ? '' : '*'}
+            <div className="space-y-1.5 min-w-0">
+              <label className="block text-xs font-semibold text-muted">
+                Qtd. Máxima de Pedidos {semLimite ? '(Sem limite)' : '*'}
               </label>
               <input
                 required={!semLimite}
@@ -1356,12 +1503,12 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 placeholder={semLimite ? 'Sem limite' : 'Ex: 10'}
                 value={semLimite ? '' : qtdMaxInput}
                 onChange={(e) => setQtdMaxInput(e.target.value)}
-                className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary disabled:opacity-50"
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary disabled:opacity-50"
               />
             </div>
           </div>
 
-          <label className="flex items-center gap-2 p-2.5 rounded-lg bg-surface-2 border border-border cursor-pointer select-none">
+          <label className="flex items-center gap-2.5 p-3 rounded-xl bg-surface-2 border border-border cursor-pointer select-none">
             <input
               type="checkbox"
               checked={semLimite}
@@ -1373,9 +1520,9 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
             </span>
           </label>
 
-          <div className="space-y-1">
-            <label className="block text-[11px] font-semibold text-muted">
-              Valor por Pedido Entregue (R$) *
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
+              Valor Pago por Pedido Entregue (R$) *
             </label>
             <input
               required
@@ -1386,17 +1533,17 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               placeholder="Ex: 10,00"
               value={valorPorPedidoInput}
               onChange={(e) => setValorPorPedidoInput(e.target.value)}
-              className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
             />
           </div>
 
-          <div className="flex gap-2 pt-1">
+          <div className="flex gap-3 pt-2">
             <Button
               type="button"
               variant="secondary"
               disabled={savingTier}
               onClick={() => setIsTierModalOpen(false)}
-              className="flex-1 h-9"
+              className="flex-1 min-h-[44px]"
             >
               Cancelar
             </Button>
@@ -1404,7 +1551,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               type="submit"
               variant="gradient"
               loading={savingTier}
-              className="flex-[2] h-9"
+              className="flex-[2] min-h-[44px]"
             >
               {savingTier ? 'Salvando...' : 'Salvar Faixa'}
             </Button>
@@ -1416,22 +1563,34 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
       <ModalShell
         open={Boolean(deletingFaixa)}
         onClose={() => !deleting && setDeletingFaixa(null)}
-        title="Excluir Faixa"
+        title="Excluir Faixa de Comissão"
         subtitle={deletingFaixa ? formatTierRangeLabel(deletingFaixa) : undefined}
         icon={<Trash2 className="w-5 h-5" />}
         headerTone="danger"
         maxWidth="md"
       >
-        <div className="p-4 space-y-3">
-          <p className="text-xs text-ink leading-relaxed">
-            Excluir esta faixa de remuneração? As comissões serão recalculadas automaticamente.
+        <div className="p-5 space-y-4">
+          <p className="text-sm text-ink leading-relaxed">
+            Tem certeza que deseja excluir esta faixa de remuneração? As comissões dos
+            vendedores serão recalculadas automaticamente com base nas faixas restantes.
           </p>
-          <div className="flex gap-2">
+          {deletingFaixa && (
+            <div className="p-3 rounded-xl bg-surface-2 border border-border text-xs space-y-1">
+              <p className="font-bold text-ink">{formatTierRangeLabel(deletingFaixa)}</p>
+              <p className="text-muted">
+                Valor por pedido:{' '}
+                <strong className="font-mono-num text-ink">
+                  {formatBRL(deletingFaixa.valor_por_pedido)}
+                </strong>
+              </p>
+            </div>
+          )}
+          <div className="flex gap-3 pt-1">
             <Button
               variant="outline"
               disabled={deleting}
               onClick={() => setDeletingFaixa(null)}
-              className="flex-1 h-9"
+              className="flex-1 min-h-[44px]"
             >
               Cancelar
             </Button>
@@ -1439,7 +1598,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               variant="danger"
               loading={deleting}
               onClick={handleConfirmDeleteTier}
-              className="flex-1 h-9"
+              className="flex-1 min-h-[44px]"
             >
               Sim, Excluir
             </Button>
@@ -1452,26 +1611,26 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         open={isAdModalOpen}
         onClose={() => !savingAd && setIsAdModalOpen(false)}
         title="Lançar Aporte de Anúncio"
-        subtitle="Debita automaticamente da Conta Mercadorias no extrato."
+        subtitle="O lançamento debita automaticamente da Conta Mercadorias no extrato."
         icon={<Megaphone className="w-5 h-5" />}
         headerTone="gradient"
         maxWidth="md"
       >
-        <form onSubmit={handleSaveAdSpend} className="p-4 space-y-3">
+        <form onSubmit={handleSaveAdSpend} className="p-5 space-y-4">
           <SupabaseErrorAlert
             error={adModalError}
             onDismiss={() => setAdModalError(null)}
           />
 
-          <div className="space-y-1">
-            <label className="block text-[11px] font-semibold text-muted">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
               Vendedor Patrocinado *
             </label>
             <select
               required
               value={adVendedorId}
               onChange={(e) => setAdVendedorId(e.target.value)}
-              className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-semibold text-ink outline-none focus:border-primary"
+              className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
             >
               <option value="">Selecione um vendedor ativo...</option>
               {activeSellers.map((seller) => (
@@ -1482,10 +1641,10 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1 min-w-0">
-              <label className="block text-[11px] font-semibold text-muted">
-                Valor (R$) *
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <label className="block text-xs font-semibold text-muted">
+                Valor do Aporte (R$) *
               </label>
               <input
                 required
@@ -1496,33 +1655,33 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 placeholder="Ex: 30,00"
                 value={adValor}
                 onChange={(e) => setAdValor(e.target.value)}
-                className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
             </div>
 
-            <div className="space-y-1 min-w-0">
-              <label className="block text-[11px] font-semibold text-muted">
-                Data *
+            <div className="space-y-1.5 min-w-0">
+              <label className="block text-xs font-semibold text-muted">
+                Data do Aporte *
               </label>
               <input
                 required
                 type="date"
                 value={adData}
                 onChange={(e) => setAdData(e.target.value)}
-                className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               />
             </div>
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-[11px] font-semibold text-muted">
-              Plataforma *
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
+              Plataforma / Canal *
             </label>
             <select
               required
               value={adPlataforma}
               onChange={(e) => setAdPlataforma(e.target.value)}
-              className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-semibold text-ink outline-none focus:border-primary"
+              className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
             >
               <option value="Meta / Instagram">Meta / Instagram</option>
               <option value="WhatsApp Ads">WhatsApp Ads</option>
@@ -1531,26 +1690,26 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
             </select>
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-[11px] font-semibold text-muted">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-muted">
               Observação (opcional)
             </label>
             <input
               type="text"
-              placeholder="Ex: Campanha semana / Tráfego local"
+              placeholder="Ex: Campanha semana do consumidor / Tráfego local"
               value={adObs}
               onChange={(e) => setAdObs(e.target.value)}
-              className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+              className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
             />
           </div>
 
-          <div className="flex gap-2 pt-1">
+          <div className="flex gap-3 pt-1">
             <Button
               type="button"
               variant="secondary"
               disabled={savingAd}
               onClick={() => setIsAdModalOpen(false)}
-              className="flex-1 h-9"
+              className="flex-1 min-h-[44px]"
             >
               Cancelar
             </Button>
@@ -1558,7 +1717,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               type="submit"
               variant="gradient"
               loading={savingAd}
-              className="flex-[2] h-9"
+              className="flex-[2] min-h-[44px]"
             >
               {savingAd ? 'Lançando...' : 'Salvar Aporte'}
             </Button>
@@ -1580,12 +1739,13 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         headerTone="danger"
         maxWidth="md"
       >
-        <div className="p-4 space-y-3">
-          <p className="text-xs text-ink leading-relaxed">
-            Remover este lançamento de anúncio? O CPA e Lucro Líquido do vendedor serão atualizados.
+        <div className="p-5 space-y-4">
+          <p className="text-sm text-ink leading-relaxed">
+            Deseja remover este lançamento de anúncio? O cálculo de CPA e Lucro Líquido do
+            vendedor será atualizado automaticamente.
           </p>
           {deletingAporte && (
-            <div className="p-2.5 rounded-lg bg-surface-2 border border-border text-xs">
+            <div className="p-3 rounded-xl bg-surface-2 border border-border text-xs space-y-1">
               <p className="font-bold text-ink">
                 {deletingAporte.vendedor_nome} · {deletingAporte.plataforma}
               </p>
@@ -1594,15 +1754,16 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                 <strong className="font-mono-num text-rose-600 dark:text-rose-400">
                   {formatBRL(deletingAporte.valor)}
                 </strong>
+                {deletingAporte.observacao ? ` · ${deletingAporte.observacao}` : ''}
               </p>
             </div>
           )}
-          <div className="flex gap-2">
+          <div className="flex gap-3 pt-1">
             <Button
               variant="outline"
               disabled={deletingAd}
               onClick={() => setDeletingAporte(null)}
-              className="flex-1 h-9"
+              className="flex-1 min-h-[44px]"
             >
               Cancelar
             </Button>
@@ -1610,7 +1771,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               variant="danger"
               loading={deletingAd}
               onClick={handleConfirmDeleteAporte}
-              className="flex-1 h-9"
+              className="flex-1 min-h-[44px]"
             >
               Sim, Excluir
             </Button>

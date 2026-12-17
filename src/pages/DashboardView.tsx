@@ -12,7 +12,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { formatBRL, formatShortDate, getPeriodRange, todayISO } from '../lib/format';
+import { formatBRL, getPeriodRange, todayISO } from '../lib/format';
 import {
   EMPTY_FINANCEIRO_SALDOS,
   fetchFinanceiroExtrato,
@@ -27,8 +27,6 @@ import {
   formatTierRangeLabel,
   getThursdayCycleRange,
   isCurrentWeeklyCycle,
-  matchOrderSeller,
-  resolveCommissionOrderDateISO,
   resolveSellerTier,
 } from '../lib/commissionApi';
 import {
@@ -66,9 +64,7 @@ interface DashboardViewProps {
   onOpenEarnings?: () => void;
 }
 
-function getLastNDays(
-  n: number
-): Array<{ iso: string; shortLabel: string; fullLabel: string }> {
+function getLastNDays(n: number): Array<{ iso: string; shortLabel: string; fullLabel: string }> {
   const days: Array<{ iso: string; shortLabel: string; fullLabel: string }> = [];
   const weekdayFmt = new Intl.DateTimeFormat('pt-BR', { weekday: 'short' });
   const fullFmt = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short' });
@@ -140,11 +136,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         const [ordersRes, cyclesRes, paymentsRes, faixasRes] = await Promise.all([
           supabase
             .from('pedidos')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(1500),
+            .select('id, status, data_entrega, created_at, vendedor_id')
+            .eq('vendedor_id', currentUser.id)
+            .order('data_entrega', { ascending: false }),
           isSeller
-            ? fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome)
+            ? fetchSellerWeeklyCommissions(currentUser.id)
             : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
           isSeller
             ? fetchSellerCommissionPayments(currentUser.id)
@@ -173,7 +169,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const [ordersRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
         supabase
           .from('pedidos')
-          .select('id, cliente_nome, status, valor_total, data_entrega, created_at')
+          .select('id, status, valor_total, data_entrega, created_at')
           .order('data_entrega', { ascending: false }),
         canSeeFinance
           ? fetchFinanceiroSaldos()
@@ -221,7 +217,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, isSeller, canSeeFinance, canOpenClientsOrFiado, currentUser?.id, currentUser?.nome]);
+  }, [isAdmin, isSeller, canSeeFinance, canOpenClientsOrFiado, currentUser?.id]);
 
   useEffect(() => {
     loadData();
@@ -230,32 +226,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const sellerMetrics = useMemo(() => {
     const monthRange = getPeriodRange('mes');
 
-    const ownOrders =
-      currentUser?.id && currentUser?.nome
-        ? orders.filter((o) =>
-            Boolean(
-              matchOrderSeller(o, [
-                { id: currentUser.id, nome: currentUser.nome },
-              ])
-            )
-          )
-        : currentUser?.id
-          ? orders.filter((o) => o.vendedor_id === currentUser.id)
-          : [];
+    const ownOrders = currentUser?.id
+      ? orders.filter((o) => o.vendedor_id === currentUser.id)
+      : [];
 
     const pendentes = ownOrders.filter((o) => o.status === 'pendente').length;
-    const emRota = ownOrders.filter((o) => o.status === 'em_rota').length;
+    const emRota = ownOrders.filter(
+      (o) => o.status === 'em_rota' || o.status === 'proxima'
+    ).length;
 
     const entreguesMes = ownOrders.filter((o) => {
       if (o.status !== 'entregue') return false;
-      const d = resolveCommissionOrderDateISO(o);
+      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
       return d >= monthRange.start && d <= monthRange.end;
     }).length;
 
     const entreguesTotal = ownOrders.filter((o) => o.status === 'entregue').length;
     const pedidosMes = ownOrders.filter((o) => {
       if (o.status === 'cancelado') return false;
-      const d = resolveCommissionOrderDateISO(o);
+      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
       return d >= monthRange.start && d <= monthRange.end;
     }).length;
 
@@ -272,7 +261,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       pedidosMes,
       deliveryRate,
     };
-  }, [orders, currentUser?.id, currentUser?.nome]);
+  }, [orders, currentUser?.id]);
 
   const sellerCommissionSummary = useMemo(() => {
     const fallbackCycle = getThursdayCycleRange();
@@ -285,7 +274,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ? activeCycle.pedidos_entregues
       : sellerMetrics.ownOrders.filter((o) => {
           if (o.status !== 'entregue') return false;
-          const d = resolveCommissionOrderDateISO(o);
+          const d = (o.data_entrega || o.created_at || '').slice(0, 10);
           return d >= fallbackCycle.inicio && d <= fallbackCycle.fim;
         }).length;
 
@@ -361,15 +350,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ).length;
 
     const pendentesCount = orders.filter((o) => o.status === 'pendente').length;
-    const emRotaCount = orders.filter((o) => o.status === 'em_rota').length;
+    const emRotaCount = orders.filter(
+      (o) => o.status === 'em_rota' || o.status === 'proxima'
+    ).length;
     const entreguesCount = orders.filter((o) => o.status === 'entregue').length;
     const activeCount = pendentesCount + emRotaCount + entreguesCount;
     const deliveryRate =
       activeCount > 0 ? Math.round((entreguesCount / activeCount) * 100) : 0;
-
-    const activeQueueOrders = orders
-      .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
-      .slice(0, 5);
 
     return {
       totalVendasHoje,
@@ -379,7 +366,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       emRotaCount,
       entreguesCount,
       deliveryRate,
-      activeQueueOrders,
     };
   }, [orders, saldosFiado]);
 
@@ -442,42 +428,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const resultadoTotalCaixa = saldos.saldo_mercadorias + saldos.saldo_entregas;
 
   return (
-    <div className="w-full max-w-full overflow-x-hidden space-y-3">
-      {/* Compact Header Row */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="min-w-0">
-          <h1 className="font-display text-sm sm:text-base font-bold text-ink truncate">
+    <div className="space-y-6">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="inline-flex items-center gap-2 mb-1">
+            <Badge tone="purple">
+              {isAdmin ? 'Visão Executiva' : 'Painel Comercial'}
+            </Badge>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-ink">
             {isAdmin
-              ? `Painel · ${currentUser?.nome || 'Admin'}`
-              : `Painel · ${currentUser?.nome || 'Vendedor'}`}
+              ? `Olá, ${currentUser?.nome || 'Admin'}`
+              : `Olá, ${currentUser?.nome || 'Vendedor'}`}
           </h1>
-          <p className="text-[11px] text-muted truncate">
+          <p className="text-sm text-muted mt-0.5">
             {isAdmin
-              ? 'Caixa, pedidos de hoje e recebíveis'
-              : 'Seus pedidos, entregas e comissões'}
+              ? 'Saldos separados por conta, volume de pedidos e recebíveis em tempo real.'
+              : 'Acompanhamento exclusivo dos seus pedidos e entregas realizadas.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           {canSeeFinance && onOpenFinance && (
             <Button
               variant="outline"
-              size="sm"
               onClick={onOpenFinance}
-              leftIcon={<BarChart3 className="w-3.5 h-3.5 text-primary" />}
-              className="h-8 px-2.5 text-xs rounded-lg"
+              leftIcon={<BarChart3 className="w-4 h-4 text-primary" />}
             >
-              <span className="hidden sm:inline">Financeiro</span>
-              <span className="sm:hidden">Caixa</span>
+              Abrir Financeiro
             </Button>
           )}
           {canCreateOrder && (
             <Button
               variant="gradient"
-              size="sm"
               onClick={onOpenNewOrder}
-              leftIcon={<Plus className="w-3.5 h-3.5" />}
-              className="h-8 px-2.5 text-xs rounded-lg"
+              leftIcon={<Plus className="w-4 h-4" />}
             >
               Novo Pedido
             </Button>
@@ -493,72 +479,91 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {loading ? (
         <DashboardSkeleton />
       ) : isAdmin ? (
-        <div className="space-y-3">
-          {/* Pending Classification Slim Alert */}
+        <div className="space-y-6">
+          {/* Pending Classification Alert */}
           {canSeeFinance && saldos.qtd_pendente_classificacao > 0 && (
-            <div className="py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <p className="text-xs font-semibold text-amber-950 dark:text-amber-200 truncate">
-                  {saldos.qtd_pendente_classificacao} lançamento(s) aguardam classificação
-                </p>
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                    {saldos.qtd_pendente_classificacao}{' '}
+                    {saldos.qtd_pendente_classificacao === 1
+                      ? 'lançamento antigo aguarda classificação'
+                      : 'lançamentos antigos aguardam classificação'}
+                  </p>
+                  <p className="text-xs text-amber-800 dark:text-amber-300/80">
+                    Estes lançamentos permanecem separados até definição manual de conta
+                    (Mercadorias ou Entregas).
+                  </p>
+                </div>
               </div>
               {onOpenFinance && (
                 <button
                   type="button"
                   onClick={onOpenFinance}
-                  className="h-7 px-2.5 rounded-md bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-h-[38px] px-4 rounded-xl bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
                 >
-                  Classificar
+                  Classificar Agora
                 </button>
               )}
             </div>
           )}
 
-          {/* Compact 2x2 KPI Grid */}
-          <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
+          {/* Top 4 KPI Cards: Resultado Total (Hero Gradient) + Mercadorias + Entregas + Fiado */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <StatCard
               gradient
-              label="Resultado Caixa"
+              label="Resultado Total de Caixa"
               value={formatBRL(resultadoTotalCaixa)}
-              helper={`Hoje: ${formatBRL(adminOperationalSummary.totalVendasHoje)} (${adminOperationalSummary.todayOrdersCount})`}
-              icon={<ArrowUpRight />}
-              actionHint={`${adminOperationalSummary.pendentesCount + adminOperationalSummary.emRotaCount} ativos`}
+              helper={`Mercadorias + Entregas · Hoje: ${formatBRL(
+                adminOperationalSummary.totalVendasHoje
+              )}`}
+              icon={<ArrowUpRight className="w-5 h-5" />}
+              actionHint={`${adminOperationalSummary.todayOrdersCount} ${
+                adminOperationalSummary.todayOrdersCount === 1 ? 'pedido hoje' : 'pedidos hoje'
+              }`}
               onClick={() => onOpenOrders?.()}
             />
 
             <StatCard
-              label="Mercadorias"
+              label="Saldo de Mercadorias"
               value={formatBRL(saldos.saldo_mercadorias)}
               helper={`+${formatBRL(saldos.receitas_mercadorias)} / -${formatBRL(
                 saldos.despesas_mercadorias
               )}`}
-              icon={<Package />}
+              icon={<Package className="w-5 h-5" />}
               tone={saldos.saldo_mercadorias >= 0 ? 'purple' : 'danger'}
               onClick={canSeeFinance ? onOpenFinance : undefined}
             />
 
             <StatCard
-              label="Entregas"
+              label="Saldo de Entregas"
               value={formatBRL(saldos.saldo_entregas)}
               helper={
                 entregasDeficit
-                  ? `Déficit ${formatBRL(Math.abs(saldos.saldo_entregas))}`
+                  ? `Déficit de ${formatBRL(Math.abs(saldos.saldo_entregas))} (conta isolada)`
                   : `+${formatBRL(saldos.receitas_entregas)} / -${formatBRL(
                       saldos.despesas_entregas
                     )}`
               }
-              icon={<Truck />}
+              icon={<Truck className="w-5 h-5" />}
               tone={entregasDeficit ? 'danger' : 'success'}
-              actionHint={entregasDeficit ? 'Déficit' : undefined}
+              actionHint={entregasDeficit ? 'DÉFICIT' : 'Conta isolada'}
               onClick={canSeeFinance ? onOpenFinance : undefined}
             />
 
             <StatCard
-              label="Fiado Revenda"
+              label="A Receber (Fiado Revenda)"
               value={formatBRL(saldos.total_a_receber)}
-              helper={`${adminOperationalSummary.resellersWithDebt} em aberto`}
-              icon={<Wallet />}
+              helper={`${adminOperationalSummary.resellersWithDebt} ${
+                adminOperationalSummary.resellersWithDebt === 1
+                  ? 'revendedor em aberto'
+                  : 'revendedores em aberto'
+              }`}
+              icon={<Wallet className="w-5 h-5" />}
               tone="warning"
               actionHint={canOpenClientsOrFiado ? 'Cobrar →' : undefined}
               onClick={() => {
@@ -567,90 +572,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             />
           </div>
 
-          {/* Slim Operational Strip + Active Orders Preview */}
-          <GemaCard padding="none" className="overflow-hidden">
-            <div className="px-2.5 py-2 border-b border-border flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-sm font-bold text-ink truncate">
-                  Resumo Operacional
-                </h2>
-                <span className="text-[11px] font-mono-num text-muted truncate">
-                  {adminOperationalSummary.pendentesCount} pend ·{' '}
-                  {adminOperationalSummary.emRotaCount} rota ·{' '}
-                  {adminOperationalSummary.entreguesCount} entr
-                </span>
-              </div>
-              {onOpenOrders && (
-                <button
-                  type="button"
-                  onClick={onOpenOrders}
-                  className="text-[11px] font-bold text-primary hover:underline shrink-0 cursor-pointer"
-                >
-                  Ver Fila →
-                </button>
-              )}
-            </div>
-
-            {adminOperationalSummary.activeQueueOrders.length === 0 ? (
-              <div className="py-2 px-2.5 text-xs text-muted">
-                Nenhum pedido pendente ou em rota no momento.
-              </div>
-            ) : (
-              <ul className="divide-y divide-border">
-                {adminOperationalSummary.activeQueueOrders.map((o) => (
-                  <li
-                    key={o.id}
-                    onClick={() => onOpenOrders?.()}
-                    className="py-1.5 px-2.5 flex items-center justify-between gap-2 text-xs hover:bg-surface-2/60 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          o.status === 'em_rota' ? 'bg-primary' : 'bg-amber-500'
-                        }`}
-                      />
-                      <span className="font-semibold text-ink truncate">
-                        {o.cliente_nome}
-                      </span>
-                      <span className="text-[11px] text-muted shrink-0">
-                        {o.status === 'em_rota' ? 'Em Rota' : 'Pendente'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] text-muted tabular-nums hidden sm:inline">
-                        {o.data_entrega ? formatShortDate(o.data_entrega).slice(0, 5) : 'Hoje'}
-                      </span>
-                      <span className="font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
-                        {formatBRL(o.valor_total)}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </GemaCard>
-
-          {/* Compact Analytics Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
-            <GemaCard padding="sm" className="lg:col-span-2 flex flex-col justify-between gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-ink truncate">
-                    Movimentação · 7 dias
+          {/* Analytics Row: 7-day Flow Bar Chart + Real Status Donut Ring */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <GemaCard className="lg:col-span-2 flex flex-col justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Movimentação — Últimos 7 dias
                   </h2>
-                  <p className="text-[11px] text-muted truncate">
+                  <p className="text-xs text-muted mt-0.5">
                     {chartSource === 'caixa'
-                      ? 'Entradas no extrato oficial'
-                      : 'Volume de pedidos por data'}
+                      ? 'Entradas confirmadas no extrato oficial (Mercadorias + Entregas)'
+                      : 'Volume financeiro de pedidos programados por data de entrega'}
                   </p>
                 </div>
 
                 {canSeeFinance && (
-                  <div className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-border shrink-0">
+                  <div className="inline-flex p-1 rounded-xl bg-surface-2 border border-border self-start sm:self-auto">
                     <button
                       type="button"
                       onClick={() => setChartSource('pedidos')}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                         chartSource === 'pedidos'
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-muted hover:text-ink'
@@ -661,13 +603,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setChartSource('caixa')}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                         chartSource === 'caixa'
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-muted hover:text-ink'
                       }`}
                     >
-                      Caixa
+                      Entradas Caixa
                     </button>
                   </div>
                 )}
@@ -676,22 +618,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <CapsuleBarChart
                 data={adminChartData}
                 formatValue={(v) => formatBRL(v)}
-                height={145}
+                height={196}
               />
             </GemaCard>
 
-            <GemaCard padding="sm" className="flex flex-col justify-between gap-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-ink">Status dos Pedidos</h2>
-                <span className="text-[11px] font-semibold text-primary">
-                  {adminOperationalSummary.deliveryRate}% entr.
-                </span>
+            <GemaCard className="flex flex-col justify-between gap-5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Status dos Pedidos
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
+                    Distribuição operacional real
+                  </p>
+                </div>
+                <Badge tone="purple">Geral</Badge>
               </div>
 
-              <div className="flex items-center justify-around gap-3">
+              <div className="flex justify-center py-1">
                 <DonutRingChart
-                  size={112}
-                  strokeWidth={11}
                   centerValue={`${adminOperationalSummary.deliveryRate}%`}
                   centerLabel="Entregues"
                   segments={[
@@ -712,120 +657,148 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     },
                   ]}
                 />
+              </div>
 
-                <div className="space-y-1.5 text-xs min-w-[100px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted">Entregues</span>
-                    <span className="font-mono-num font-bold text-primary">
-                      {adminOperationalSummary.entreguesCount}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted">Em Rota</span>
-                    <span className="font-mono-num font-bold text-success">
-                      {adminOperationalSummary.emRotaCount}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted">Pendentes</span>
-                    <span className="font-mono-num font-bold text-warning">
-                      {adminOperationalSummary.pendentesCount}
-                    </span>
-                  </div>
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border">
+                <div className="text-center">
+                  <p className="text-[11px] font-medium text-muted">Entregues</p>
+                  <p className="font-mono-num text-base font-bold text-primary mt-0.5">
+                    {adminOperationalSummary.entreguesCount}
+                  </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] font-medium text-muted">Em Rota</p>
+                  <p className="font-mono-num text-base font-bold text-success mt-0.5">
+                    {adminOperationalSummary.emRotaCount}
+                  </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] font-medium text-muted">Pendentes</p>
+                  <p className="font-mono-num text-base font-bold text-warning mt-0.5">
+                    {adminOperationalSummary.pendentesCount}
+                  </p>
                 </div>
               </div>
             </GemaCard>
           </div>
         </div>
       ) : (
-        /* Seller / Driver View: Strictly own order counts + Progressive Commission Summary */
-        <div className="space-y-3">
+        /* Seller / Driver View: Strictly own order counts + Progressive Commission Summary — ZERO company financials */
+        <div className="space-y-6">
           {isSeller ? (
             <>
-              <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <StatCard
                   gradient
-                  label="A Receber (Ciclo)"
+                  label="Saldo a Receber (Ciclo)"
                   value={formatBRL(sellerCommissionSummary.saldoAReceber)}
-                  helper={`${sellerCommissionSummary.entreguesNoCiclo} × ${formatBRL(
-                    sellerCommissionSummary.valorPorPedido
+                  helper={`${sellerCommissionSummary.entreguesNoCiclo} ${
+                    sellerCommissionSummary.entreguesNoCiclo === 1
+                      ? 'entrega'
+                      : 'entregas'
+                  } × ${formatBRL(sellerCommissionSummary.valorPorPedido)} · Gerado: ${formatBRL(
+                    sellerCommissionSummary.comissaoTotal
                   )}`}
-                  icon={<Wallet />}
+                  icon={<Wallet className="w-5 h-5" />}
                   actionHint={sellerCommissionSummary.cicloLabel}
                   onClick={() => (onOpenEarnings || onOpenOrders)?.()}
                 />
 
                 <StatCard
-                  label="Finalizados"
+                  label="Pedidos Finalizados (Ciclo)"
                   value={String(sellerCommissionSummary.entreguesNoCiclo)}
                   helper={
                     sellerCommissionSummary.tierInfo.nextTier
-                      ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} p/ próx.`
-                      : 'Faixa máxima'
+                      ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} ${
+                          sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa === 1
+                            ? 'pedido'
+                            : 'pedidos'
+                        } para a próxima faixa`
+                      : sellerCommissionSummary.tierInfo.currentTier
+                        ? 'Faixa máxima atingida!'
+                        : 'Pedidos entregues no ciclo Qui → Qua'
                   }
-                  icon={<CheckCircle2 />}
+                  icon={<CheckCircle2 className="w-5 h-5" />}
                   tone="success"
                   onClick={() => onOpenOrders?.()}
                 />
 
                 <StatCard
-                  label="Previsibilidade"
+                  label="Previsibilidade do Ciclo"
                   value={formatBRL(sellerCommissionSummary.ganhoProjetado)}
-                  helper={`${sellerCommissionSummary.tierInfo.rangeLabel} · ${formatBRL(
+                  helper={`Faixa: ${sellerCommissionSummary.tierInfo.rangeLabel} · ${formatBRL(
                     sellerCommissionSummary.valorPorPedido
                   )}/ped`}
-                  icon={<Award />}
+                  icon={<Award className="w-5 h-5" />}
                   tone="purple"
-                  actionHint={onOpenEarnings ? 'Ganhos →' : undefined}
+                  actionHint={onOpenEarnings ? 'Meus Ganhos →' : undefined}
                   onClick={onOpenEarnings}
                 />
 
                 <StatCard
-                  label="Em Andamento"
+                  label="Pedidos em Andamento"
                   value={String(sellerCommissionSummary.emAndamento)}
-                  helper={`${sellerCommissionSummary.pendentes} pend · ${sellerCommissionSummary.emRota} rota`}
-                  icon={<Truck />}
+                  helper={`${sellerCommissionSummary.pendentes} pendentes · ${sellerCommissionSummary.emRota} em rota`}
+                  icon={<Truck className="w-5 h-5" />}
                   tone="warning"
                   onClick={() => onOpenOrders?.()}
                 />
               </div>
 
-              {/* Compact Meta Semanal + 7-day Volume */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
-                <GemaCard padding="sm" className="flex flex-col justify-between gap-2.5">
-                  <div className="space-y-1">
+              {/* Next-Tier Motivational Card + 7-day Volume */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                <GemaCard className="flex flex-col justify-between gap-4">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <Badge tone="purple">Meta Semanal</Badge>
-                      <span className="text-[11px] font-semibold text-muted">
+                      <span className="text-xs font-semibold text-muted">
                         {sellerCommissionSummary.cicloLabel}
                       </span>
                     </div>
-                    <h2 className="text-sm font-bold text-ink">
+                    <h2 className="font-display text-lg font-bold text-ink">
                       {sellerCommissionSummary.tierInfo.nextTier
-                        ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} entrega(s) p/ subir de faixa`
+                        ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} ${
+                            sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa === 1
+                              ? 'entrega'
+                              : 'entregas'
+                          } para subir de faixa!`
                         : sellerCommissionSummary.tierInfo.currentTier
-                          ? 'Faixa máxima atingida!'
-                          : 'Ciclo semanal (Qui → Qua)'}
+                          ? 'Você está na faixa máxima!'
+                          : 'Acompanhe seu ciclo semanal (Qui → Qua)'}
                     </h2>
-                    <p className="text-[11px] text-muted">
-                      {sellerCommissionSummary.tierInfo.nextTier
-                        ? `${sellerCommissionSummary.tierInfo.nextTier.qtd_min} entregas = ${formatBRL(
-                            sellerCommissionSummary.tierInfo.nextTier.valor_por_pedido
-                          )}/ped`
-                        : 'Pagamento via Pix toda sexta-feira.'}
+                    <p className="text-xs text-muted leading-relaxed">
+                      {sellerCommissionSummary.tierInfo.nextTier ? (
+                        <>
+                          Ao atingir{' '}
+                          <strong className="text-ink">
+                            {sellerCommissionSummary.tierInfo.nextTier.qtd_min} pedidos entregues
+                          </strong>
+                          , sua comissão sobe para{' '}
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            {formatBRL(
+                              sellerCommissionSummary.tierInfo.nextTier.valor_por_pedido
+                            )}{' '}
+                            por pedido
+                          </strong>
+                          .
+                        </>
+                      ) : (
+                        'Cada entrega dentro do ciclo Qui → Qua soma no seu pagamento via Pix toda sexta-feira.'
+                      )}
                     </p>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-semibold">
-                      <span className="text-muted">Progresso</span>
+                  {/* Progress bar */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span className="text-muted">Progresso na meta</span>
                       <span className="font-mono-num text-primary">
                         {sellerCommissionSummary.tierInfo.nextTier
-                          ? `${sellerCommissionSummary.entreguesNoCiclo}/${sellerCommissionSummary.tierInfo.nextTier.qtd_min}`
+                          ? `${sellerCommissionSummary.entreguesNoCiclo} / ${sellerCommissionSummary.tierInfo.nextTier.qtd_min}`
                           : `${sellerCommissionSummary.entreguesNoCiclo} entregues`}
                       </span>
                     </div>
-                    <div className="w-full h-2 rounded-full bg-surface-2 overflow-hidden border border-border">
+                    <div className="w-full h-2.5 rounded-full bg-surface-2 overflow-hidden border border-border">
                       <div
                         className="h-full rounded-full gema-gradient transition-all duration-500"
                         style={{ width: `${sellerCommissionSummary.progressPercent}%` }}
@@ -838,26 +811,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       variant="gradient"
                       size="sm"
                       onClick={onOpenEarnings}
-                      leftIcon={<Wallet className="w-3.5 h-3.5" />}
-                      className="w-full h-8 text-xs rounded-lg"
+                      leftIcon={<Wallet className="w-4 h-4" />}
+                      className="w-full min-h-[42px]"
                     >
-                      Meus Ganhos &amp; Pix
+                      Ver Meus Ganhos, Pix e Comprovantes
                     </Button>
                   )}
 
                   {commissionFaixas.length > 0 && (
-                    <div className="pt-2 border-t border-border space-y-1">
+                    <div className="pt-2 border-t border-border space-y-1.5">
                       <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Faixas Semanais
+                        Faixas de Remuneração Semanal
                       </p>
-                      <ul className="space-y-1">
+                      <ul className="space-y-1.5">
                         {commissionFaixas.map((f) => {
                           const isCurrent =
                             sellerCommissionSummary.tierInfo.currentTier?.id === f.id;
                           return (
                             <li
                               key={f.id}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 border ${
+                              className={`px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 border ${
                                 isCurrent
                                   ? 'bg-primary-soft border-primary/40 text-primary font-bold'
                                   : 'bg-surface-2/60 border-border text-ink'
@@ -865,7 +838,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             >
                               <span>{formatTierRangeLabel(f)}</span>
                               <span className="font-mono-num font-bold">
-                                {formatBRL(f.valor_por_pedido)}/ped
+                                {formatBRL(f.valor_por_pedido)}/ped.
                               </span>
                             </li>
                           );
@@ -875,34 +848,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   )}
                 </GemaCard>
 
-                <GemaCard padding="sm" className="lg:col-span-2 flex flex-col justify-between gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-bold text-ink truncate">
-                        Seus Pedidos · 7 dias
+                <GemaCard className="lg:col-span-2 flex flex-col justify-between gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-ink">
+                        Seus Pedidos — Últimos 7 dias
                       </h2>
-                      <p className="text-[11px] text-muted truncate">
-                        Volume diário vinculado ao seu perfil
+                      <p className="text-xs text-muted mt-0.5">
+                        Quantidade diária de pedidos vinculados ao seu perfil
                       </p>
                     </div>
-                    <Badge tone="success">Taxa: {sellerMetrics.deliveryRate}%</Badge>
+                    <Badge tone="success">
+                      Taxa de entrega: {sellerMetrics.deliveryRate}%
+                    </Badge>
                   </div>
                   <CapsuleBarChart
                     data={sellerChartData}
                     formatValue={(v) => `${v} ${v === 1 ? 'pedido' : 'pedidos'}`}
-                    height={145}
+                    height={200}
                   />
                 </GemaCard>
               </div>
             </>
           ) : (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <StatCard
                 gradient
-                label="Entregues (Mês)"
+                label="Pedidos Entregues (Mês)"
                 value={String(sellerMetrics.entreguesMes)}
-                helper={`${sellerMetrics.pedidosMes} no mês`}
-                icon={<Award />}
+                helper={`${sellerMetrics.pedidosMes} ${
+                  sellerMetrics.pedidosMes === 1 ? 'pedido no mês' : 'pedidos no mês'
+                }`}
+                icon={<Award className="w-5 h-5" />}
                 onClick={() => onOpenOrders?.()}
               />
 
@@ -910,7 +887,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 label="Pendentes"
                 value={String(sellerMetrics.pendentes)}
                 helper="Aguardando saída"
-                icon={<Clock />}
+                icon={<Clock className="w-5 h-5" />}
                 tone="warning"
                 onClick={() => onOpenOrders?.()}
               />
@@ -918,17 +895,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <StatCard
                 label="Em Rota"
                 value={String(sellerMetrics.emRota)}
-                helper="Em entrega"
-                icon={<Truck />}
+                helper="Em entrega no momento"
+                icon={<Truck className="w-5 h-5" />}
                 tone="purple"
                 onClick={() => onOpenOrders?.()}
               />
 
               <StatCard
-                label="Total Entregue"
+                label="Total Histórico Entregue"
                 value={String(sellerMetrics.entreguesTotal)}
-                helper="Histórico"
-                icon={<CheckCircle2 />}
+                helper="Pedidos finalizados"
+                icon={<CheckCircle2 className="w-5 h-5" />}
                 tone="success"
                 onClick={() => onOpenOrders?.()}
               />

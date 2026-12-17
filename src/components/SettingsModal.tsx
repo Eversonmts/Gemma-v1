@@ -11,6 +11,7 @@ import {
   Info,
   KeyRound,
   LogOut,
+  MessageCircle,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -47,9 +48,11 @@ import {
   SupabaseErrorState,
 } from './SupabaseErrorAlert';
 import { TempRpcDiagnosticPanel } from './TempRpcDiagnosticPanel';
+import { AtendimentoIALinksTab } from './AtendimentoIALinksTab';
 
 interface SettingsModalProps {
   isOpen: boolean;
+  initialTab?: 'equipe' | 'whatsapp';
   currentUser?: UsuarioEquipe | null;
   onClose: () => void;
   onConfigChanged: () => void;
@@ -197,12 +200,14 @@ function formatAuditDateTime(isoStr: string): string {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
+  initialTab = 'equipe',
   currentUser = null,
   onClose,
   onConfigChanged,
   onLogout,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'equipe' | 'whatsapp'>(initialTab);
 
   // Team & Permissions state (admin only)
   const [teamUsers, setTeamUsers] = useState<UsuarioEquipe[]>([]);
@@ -298,6 +303,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
+    setActiveSettingsTab(initialTab);
     setAuditMember(null);
     setAuditLogs([]);
     setAuditError(null);
@@ -308,7 +314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setResetPasswordMember(null);
     setResetPasswordError(null);
     loadTeamUsers();
-  }, [isOpen, isAdmin, loadTeamUsers]);
+  }, [isOpen, isAdmin, initialTab, loadTeamUsers]);
 
   if (!isOpen || !isAdmin) return null;
 
@@ -705,8 +711,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
+        <div className="px-4 sm:px-6 py-2.5 border-b border-border bg-surface-2/60 flex items-center gap-2 shrink-0 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveSettingsTab('equipe')}
+            className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+              activeSettingsTab === 'equipe'
+                ? 'gema-gradient text-white shadow-xs'
+                : 'bg-surface border border-border text-muted hover:text-ink'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Equipe & Auditoria</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSettingsTab('whatsapp')}
+            className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+              activeSettingsTab === 'whatsapp'
+                ? 'gema-gradient text-white shadow-xs'
+                : 'bg-surface border border-border text-muted hover:text-ink'
+            }`}
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Mensagens WhatsApp</span>
+          </button>
+        </div>
+
         <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 p-4 sm:p-6">
-          {auditMember ? (
+          {activeSettingsTab === 'whatsapp' ? (
+            <AtendimentoIALinksTab onTemplatesSaved={onConfigChanged} />
+          ) : auditMember ? (
             /* Anti-Fraud Audit Timeline for Selected Team Member */
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">

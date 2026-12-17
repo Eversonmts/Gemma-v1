@@ -69,12 +69,12 @@ const PAYMENT_LABEL: Record<string, string> = {
   cartao: 'Cartão',
   fiado: 'Fiado / A Prazo',
   nao_informado: 'Pgto a definir',
-  '': 'Pgto a definir',
 };
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
+  proxima: 'Próxima',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
@@ -82,6 +82,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 const STATUS_BADGE_TONE: Record<OrderStatus, BadgeTone> = {
   pendente: 'warning',
   em_rota: 'info',
+  proxima: 'warning',
   entregue: 'success',
   cancelado: 'danger',
 };
@@ -220,7 +221,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       const payLabel =
         order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
           ? 'Fiado (Revenda)'
-          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] || 'Pgto a definir';
+          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
       setInRouteBanner({
         clienteNome: order.cliente_nome,
         telefone: order.clientes?.telefone || null,
@@ -341,6 +342,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       todos: baseScopedOrders.length,
       pendente: 0,
       em_rota: 0,
+      proxima: 0,
       entregue: 0,
       cancelado: 0,
       fiado: 0,
@@ -348,6 +350,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     for (const o of baseScopedOrders) {
       if (o.status === 'pendente') counts.pendente += 1;
       else if (o.status === 'em_rota') counts.em_rota += 1;
+      else if (o.status === 'proxima') counts.proxima += 1;
       else if (o.status === 'entregue') counts.entregue += 1;
       else if (o.status === 'cancelado') counts.cancelado += 1;
       if (o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado') {
@@ -363,6 +366,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
       if (statusFilter === 'pendente' && o.status !== 'pendente') return false;
       if (statusFilter === 'em_rota' && o.status !== 'em_rota') return false;
+      if (statusFilter === 'proxima' && o.status !== 'proxima') return false;
       if (statusFilter === 'entregue' && o.status !== 'entregue') return false;
       if (statusFilter === 'cancelado' && o.status !== 'cancelado') return false;
       if (statusFilter === 'fiado' && !isFiado) return false;
@@ -473,6 +477,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 { id: 'todos', label: 'Todos' },
                 { id: 'pendente', label: 'Pendentes' },
                 { id: 'em_rota', label: 'Em Rota' },
+                { id: 'proxima', label: 'Próxima' },
                 { id: 'entregue', label: 'Entregues' },
                 { id: 'cancelado', label: 'Cancelados' },
                 { id: 'fiado', label: 'Fiado' },
@@ -619,6 +624,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             const isRevenda = order.clientes?.tipo_cliente === 'revenda';
             const isFiado =
               order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
+            const isUnsetPayment =
+              !isFiado && (!order.forma_pagamento || order.forma_pagamento === 'nao_informado');
             const addressLine = [order.clientes?.endereco, order.clientes?.bairro]
               .filter(Boolean)
               .join(' — ');
@@ -649,7 +656,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         {isRevenda ? 'Cliente Revenda' : 'Cliente Final'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      {isFiado || (order.forma_pagamento && order.forma_pagamento !== 'nao_informado') ? (
+                      {isUnsetPayment ? (
+                        <span className="text-muted italic">Pgto a definir</span>
+                      ) : (
                         <span
                           className={
                             isFiado ? 'text-warning font-semibold' : 'text-ink'
@@ -658,8 +667,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           {PAYMENT_LABEL[order.forma_pagamento] || order.forma_pagamento} (
                           {isFiado ? 'Em Fiado' : 'Pago'})
                         </span>
-                      ) : (
-                        <span className="text-muted">Pgto a definir</span>
                       )}
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1 text-ink font-medium">
@@ -805,6 +812,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       >
                         <option value="pendente">Pendente</option>
                         <option value="em_rota">Em Rota</option>
+                        <option value="proxima">Próxima</option>
                         <option value="entregue">Entregue</option>
                         <option value="cancelado">Cancelado</option>
                       </select>
