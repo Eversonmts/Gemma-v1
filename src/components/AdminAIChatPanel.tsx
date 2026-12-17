@@ -224,6 +224,11 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
         setter: setMsgEmRota,
         ref: waEmRotaRef,
       },
+      proxima: {
+        value: DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+        setter: setMsgEmRota,
+        ref: waEmRotaRef,
+      },
       entregue: {
         value: msgEntregue,
         setter: setMsgEntregue,

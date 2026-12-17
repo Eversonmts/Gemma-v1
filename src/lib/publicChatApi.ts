@@ -4,26 +4,30 @@ import { formatBRL, formatScheduleLabel, formatShortDate } from './format';
 import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
 
-export type WhatsAppTemplateKey = 'confirmacao' | 'em_rota' | 'entregue';
+export type WhatsAppTemplateKey = 'confirmacao' | 'em_rota' | 'proxima' | 'entregue';
 
 export interface WhatsAppTemplatesConfig {
   msg_whatsapp_confirmacao: string;
   msg_whatsapp_em_rota: string;
+  msg_whatsapp_proxima: string;
   msg_whatsapp_entregue: string;
 }
 
 export interface ConfiguracaoAtendimentoIA {
   id: number;
   nome_atendente: string;
+  slogan?: string | null;
   foto_perfil_url?: string | null;
   telefone_contato?: string | null;
   usar_ia_google: boolean;
+  modelo_ia?: string | null;
   mensagem_boas_vindas: string;
   prompt_instrucoes_vendas: string;
   taxa_entrega_padrao_fallback: number;
   whatsapp_loja?: string | null;
   msg_whatsapp_confirmacao?: string;
   msg_whatsapp_em_rota?: string;
+  msg_whatsapp_proxima?: string;
   msg_whatsapp_entregue?: string;
 }
 
@@ -95,6 +99,9 @@ export const DEFAULT_WA_TEMPLATES: WhatsAppTemplatesConfig = {
 *Itens:* {itens}
 *Endereço:* {endereco}
 *Valor a pagar:* {total} ({pagamento})`,
+  msg_whatsapp_proxima: `Olá {nome}! Você é a *próxima entrega* da rota! 🛵⚡
+Nosso entregador já está a caminho do seu endereço: {endereco}
+*Total:* {total} ({pagamento})`,
   msg_whatsapp_entregue: `Olá {nome}! Seu pedido foi entregue com sucesso 🎉
 *Itens:* {itens}
 *Total:* {total} ({pagamento})
@@ -104,9 +111,11 @@ Obrigado pela preferência! Qualquer dúvida estamos à disposição.`,
 export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   id: 1,
   nome_atendente: 'Atendimento Oficial',
+  slogan: 'Pedidos rápidos, entrega ágil e atendimento direto',
   foto_perfil_url: null,
   telefone_contato: null,
   usar_ia_google: false,
+  modelo_ia: 'gemini-4-hydrogen',
   mensagem_boas_vindas:
     'Olá! Seja bem-vindo(a)! 😊 Estou aqui para te ajudar a fazer seu pedido rapidinho. Qual produto ou kit você gostaria de pedir hoje?',
   prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
@@ -114,8 +123,55 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   whatsapp_loja: null,
   msg_whatsapp_confirmacao: DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
   msg_whatsapp_em_rota: DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+  msg_whatsapp_proxima: DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
   msg_whatsapp_entregue: DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
 };
+
+const EXT_CHAT_CONFIG_STORAGE_KEY = 'gema_chat_config_ext_v1';
+
+interface ExtendedChatConfigCache {
+  slogan?: string | null;
+  modelo_ia?: string | null;
+  msg_whatsapp_proxima?: string;
+}
+
+function readExtendedConfigCache(): ExtendedChatConfigCache {
+  try {
+    if (typeof window === 'undefined') return {};
+    const raw = window.localStorage.getItem(EXT_CHAT_CONFIG_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeExtendedConfigCache(patch: ExtendedChatConfigCache): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const current = readExtendedConfigCache();
+    window.localStorage.setItem(
+      EXT_CHAT_CONFIG_STORAGE_KEY,
+      JSON.stringify({ ...current, ...patch })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '').toLowerCase();
+  const details = String(err?.details || '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('column') ||
+    msg.includes('schema cache') ||
+    details.includes('column')
+  );
+}
 
 export function slugifySellerName(value: string): string {
   return String(value || '')
@@ -128,19 +184,43 @@ export function slugifySellerName(value: string): string {
 }
 
 function normalizeConfigRow(raw: Record<string, any> | null | undefined): ConfiguracaoAtendimentoIA {
-  if (!raw) return { ...DEFAULT_CHAT_CONFIG };
+  const extCache = readExtendedConfigCache();
+  if (!raw) {
+    return {
+      ...DEFAULT_CHAT_CONFIG,
+      slogan: extCache.slogan ?? DEFAULT_CHAT_CONFIG.slogan,
+      modelo_ia: extCache.modelo_ia ?? DEFAULT_CHAT_CONFIG.modelo_ia,
+      msg_whatsapp_proxima:
+        extCache.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+    };
+  }
   const phone =
     String(
       raw.telefone_contato || raw.whatsapp_loja || raw.telefone_loja || raw.whatsapp || ''
     ).trim() || null;
+  const rawSlogan =
+    raw.slogan !== undefined
+      ? String(raw.slogan || '').trim() || null
+      : extCache.slogan !== undefined
+        ? extCache.slogan
+        : DEFAULT_CHAT_CONFIG.slogan;
+  const rawModel =
+    String(raw.modelo_ia || extCache.modelo_ia || '').trim() ||
+    DEFAULT_CHAT_CONFIG.modelo_ia;
+  const rawProxima =
+    String(raw.msg_whatsapp_proxima || extCache.msg_whatsapp_proxima || '').trim() ||
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima;
+
   return {
     id: Number(raw.id ?? 1) || 1,
     nome_atendente:
       String(raw.nome_atendente || '').trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
+    slogan: rawSlogan,
     foto_perfil_url:
       String(raw.foto_perfil_url || raw.avatar_url || raw.logo_url || '').trim() || null,
     telefone_contato: phone,
     usar_ia_google: Boolean(raw.usar_ia_google),
+    modelo_ia: rawModel,
     mensagem_boas_vindas:
       String(raw.mensagem_boas_vindas || '').trim() ||
       DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
@@ -158,6 +238,7 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
     msg_whatsapp_em_rota:
       String(raw.msg_whatsapp_em_rota || '').trim() ||
       DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+    msg_whatsapp_proxima: rawProxima,
     msg_whatsapp_entregue:
       String(raw.msg_whatsapp_entregue || '').trim() ||
       DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
@@ -195,7 +276,23 @@ export async function saveAdminChatConfig(
   input: Omit<ConfiguracaoAtendimentoIA, 'id'>
 ): Promise<PublicChatApiResult<ConfiguracaoAtendimentoIA>> {
   try {
-    const payload = {
+    const cleanSlogan = input.slogan ? input.slogan.trim() : null;
+    const cleanModel = input.modelo_ia?.trim() || DEFAULT_CHAT_CONFIG.modelo_ia || 'gemini-4-hydrogen';
+
+    // Always cache extended fields locally so UI preserves them even if optional DB columns don't exist yet
+    writeExtendedConfigCache({
+      slogan: cleanSlogan,
+      modelo_ia: cleanModel,
+      ...(input.msg_whatsapp_proxima !== undefined
+        ? {
+            msg_whatsapp_proxima:
+              input.msg_whatsapp_proxima.trim() ||
+              DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+          }
+        : {}),
+    });
+
+    const corePayload = {
       id: 1,
       nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
       foto_perfil_url: input.foto_perfil_url ? input.foto_perfil_url.trim() : null,
@@ -211,11 +308,27 @@ export async function saveAdminChatConfig(
       ),
     };
 
-    const { data, error } = await supabase
+    const extendedPayload = {
+      ...corePayload,
+      slogan: cleanSlogan,
+      modelo_ia: cleanModel,
+    };
+
+    let { data, error } = await supabase
       .from('configuracao_atendimento_ia')
-      .upsert([payload], { onConflict: 'id' })
+      .upsert([extendedPayload], { onConflict: 'id' })
       .select('*')
       .single();
+
+    if (error && isMissingColumnError(error)) {
+      const retry = await supabase
+        .from('configuracao_atendimento_ia')
+        .upsert([corePayload], { onConflict: 'id' })
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
@@ -237,9 +350,10 @@ export async function fetchWhatsappTemplates(): Promise<
   PublicChatApiResult<WhatsAppTemplatesConfig>
 > {
   try {
+    const extCache = readExtendedConfigCache();
     const { data, error } = await supabase
       .from('configuracao_atendimento_ia')
-      .select('msg_whatsapp_confirmacao, msg_whatsapp_em_rota, msg_whatsapp_entregue')
+      .select('*')
       .eq('id', 1)
       .limit(1)
       .maybeSingle();
@@ -247,7 +361,11 @@ export async function fetchWhatsappTemplates(): Promise<
     if (error) {
       return {
         ok: false,
-        data: { ...DEFAULT_WA_TEMPLATES },
+        data: {
+          ...DEFAULT_WA_TEMPLATES,
+          msg_whatsapp_proxima:
+            extCache.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+        },
         error: extractSupabaseError(error),
       };
     }
@@ -262,6 +380,9 @@ export async function fetchWhatsappTemplates(): Promise<
         msg_whatsapp_em_rota:
           String(row.msg_whatsapp_em_rota || '').trim() ||
           DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+        msg_whatsapp_proxima:
+          String(row.msg_whatsapp_proxima || extCache.msg_whatsapp_proxima || '').trim() ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
         msg_whatsapp_entregue:
           String(row.msg_whatsapp_entregue || '').trim() ||
           DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
@@ -291,6 +412,13 @@ export async function saveWhatsappTemplates(
         patch.msg_whatsapp_em_rota.trim() ||
         DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota;
     }
+    if (patch.msg_whatsapp_proxima !== undefined) {
+      const proximaVal =
+        patch.msg_whatsapp_proxima.trim() ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima;
+      cleanPatch.msg_whatsapp_proxima = proximaVal;
+      writeExtendedConfigCache({ msg_whatsapp_proxima: proximaVal });
+    }
     if (patch.msg_whatsapp_entregue !== undefined) {
       cleanPatch.msg_whatsapp_entregue =
         patch.msg_whatsapp_entregue.trim() ||
@@ -308,13 +436,44 @@ export async function saveWhatsappTemplates(
       return { ok: false, error: extractSupabaseError(fetchErr) };
     }
 
+    const coreOnlyPatch = { ...cleanPatch };
+    delete coreOnlyPatch.msg_whatsapp_proxima;
+
     if (existing) {
-      const { data, error } = await supabase
-        .from('configuracao_atendimento_ia')
-        .update(cleanPatch)
-        .eq('id', 1)
-        .select('*')
-        .single();
+      let data: any = null;
+      let error: any = null;
+
+      if (Object.keys(cleanPatch).length > 0) {
+        const res = await supabase
+          .from('configuracao_atendimento_ia')
+          .update(cleanPatch)
+          .eq('id', 1)
+          .select('*')
+          .single();
+        data = res.data;
+        error = res.error;
+
+        if (error && isMissingColumnError(error)) {
+          if (Object.keys(coreOnlyPatch).length > 0) {
+            const retry = await supabase
+              .from('configuracao_atendimento_ia')
+              .update(coreOnlyPatch)
+              .eq('id', 1)
+              .select('*')
+              .single();
+            data = retry.data;
+            error = retry.error;
+          } else {
+            const readRes = await supabase
+              .from('configuracao_atendimento_ia')
+              .select('*')
+              .eq('id', 1)
+              .single();
+            data = readRes.data;
+            error = readRes.error;
+          }
+        }
+      }
 
       if (error) return { ok: false, error: extractSupabaseError(error) };
       const normalized = normalizeConfigRow(data as Record<string, any>);
@@ -327,6 +486,9 @@ export async function saveWhatsappTemplates(
           msg_whatsapp_em_rota:
             normalized.msg_whatsapp_em_rota ||
             DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+          msg_whatsapp_proxima:
+            normalized.msg_whatsapp_proxima ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
           msg_whatsapp_entregue:
             normalized.msg_whatsapp_entregue ||
             DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
@@ -334,26 +496,50 @@ export async function saveWhatsappTemplates(
       };
     }
 
-    const { data, error } = await supabase
+    const baseUpsert = {
+      id: 1,
+      nome_atendente: DEFAULT_CHAT_CONFIG.nome_atendente,
+      usar_ia_google: DEFAULT_CHAT_CONFIG.usar_ia_google,
+      mensagem_boas_vindas: DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
+      prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
+      taxa_entrega_padrao_fallback:
+        DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback,
+      msg_whatsapp_confirmacao:
+        cleanPatch.msg_whatsapp_confirmacao ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+      msg_whatsapp_em_rota:
+        cleanPatch.msg_whatsapp_em_rota ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+      msg_whatsapp_entregue:
+        cleanPatch.msg_whatsapp_entregue ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
+    };
+
+    let { data, error } = await supabase
       .from('configuracao_atendimento_ia')
       .upsert(
         [
           {
-            id: 1,
-            nome_atendente: DEFAULT_CHAT_CONFIG.nome_atendente,
-            usar_ia_google: DEFAULT_CHAT_CONFIG.usar_ia_google,
-            mensagem_boas_vindas: DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
-            prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
-            taxa_entrega_padrao_fallback:
-              DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback,
-            ...DEFAULT_WA_TEMPLATES,
-            ...cleanPatch,
+            ...baseUpsert,
+            msg_whatsapp_proxima:
+              cleanPatch.msg_whatsapp_proxima ||
+              DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
           },
         ],
         { onConflict: 'id' }
       )
       .select('*')
       .single();
+
+    if (error && isMissingColumnError(error)) {
+      const retry = await supabase
+        .from('configuracao_atendimento_ia')
+        .upsert([baseUpsert], { onConflict: 'id' })
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) return { ok: false, error: extractSupabaseError(error) };
     const normalized = normalizeConfigRow(data as Record<string, any>);
@@ -366,6 +552,9 @@ export async function saveWhatsappTemplates(
         msg_whatsapp_em_rota:
           normalized.msg_whatsapp_em_rota ||
           DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+        msg_whatsapp_proxima:
+          normalized.msg_whatsapp_proxima ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
         msg_whatsapp_entregue:
           normalized.msg_whatsapp_entregue ||
           DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,

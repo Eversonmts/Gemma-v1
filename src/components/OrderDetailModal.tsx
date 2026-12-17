@@ -45,6 +45,7 @@ interface OrderDetailModalProps {
 const STATUS_LABELS: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
+  proxima: 'Próxima',
   entregue: 'Finalizado',
   cancelado: 'Cancelado',
 };
@@ -284,9 +285,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         {/* Primary Status & Edit Actions */}
         <div className="pt-2 border-t border-border space-y-2">
           {canChangeStatus &&
-            (order.status === 'pendente' || order.status === 'em_rota') && (
+            (order.status === 'pendente' ||
+              order.status === 'em_rota' ||
+              order.status === 'proxima') && (
               <div className="flex gap-2">
-                {order.status === 'pendente' && (
+                {(order.status === 'pendente' || order.status === 'proxima') && (
                   <Button
                     type="button"
                     variant="outline"

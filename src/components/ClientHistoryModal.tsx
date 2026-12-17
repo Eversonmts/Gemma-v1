@@ -26,6 +26,7 @@ interface ClientHistoryModalProps {
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
+  proxima: 'Próxima',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
@@ -33,6 +34,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 const STATUS_TONE: Record<OrderStatus, BadgeTone> = {
   pendente: 'warning',
   em_rota: 'info',
+  proxima: 'purple',
   entregue: 'success',
   cancelado: 'danger',
 };

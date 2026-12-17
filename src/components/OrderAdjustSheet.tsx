@@ -285,6 +285,7 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
                 [
                   { id: 'pendente', label: 'Pendente' },
                   { id: 'em_rota', label: 'Em Rota' },
+                  { id: 'proxima', label: 'Próxima' },
                   { id: 'entregue', label: 'Entregue' },
                   { id: 'cancelado', label: 'Cancelado' },
                 ] as const

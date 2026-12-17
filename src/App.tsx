@@ -14,6 +14,7 @@ import {
   PanelLeftOpen,
   Plus,
   Settings,
+  ShieldCheck,
   Truck,
   Users,
   Volume2,
@@ -43,10 +44,10 @@ import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
+import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
-import { SettingsModal } from './components/SettingsModal';
 import { LiveChatDrawer } from './components/LiveChatDrawer';
 import { TeamLoginGate } from './components/TeamLoginGate';
 import {
@@ -62,17 +63,19 @@ import {
   Cliente,
   ClientType,
   CreatedOrderSummary,
+  OrderStatus,
   Pedido,
   UsuarioEquipe,
 } from './types/gema';
 
 type AppTab =
   | 'painel'
-  | 'financeiro'
   | 'pedidos'
-  | 'historico'
-  | 'produtos'
   | 'clientes'
+  | 'produtos'
+  | 'financeiro'
+  | 'configuracoes'
+  | 'historico'
   | 'ganhos';
 
 const LEGACY_AUTH_USER_KEY = 'gema_auth_user_v2';
@@ -178,14 +181,11 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   }
 
   if (user.perfil === 'vendedor') {
-    return ['painel', 'pedidos', 'historico', 'produtos', 'clientes', 'ganhos'];
+    return ['painel', 'pedidos', 'clientes', 'produtos', 'historico', 'ganhos'];
   }
 
   const tabs: AppTab[] = [];
   if (user.ver_dashboard) tabs.push('painel');
-  if (user.ver_financeiro) {
-    tabs.push('financeiro');
-  }
   if (
     user.criar_pedidos ||
     user.editar_pedidos ||
@@ -194,8 +194,6 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   ) {
     tabs.push('pedidos');
   }
-  if (user.ver_historico_geral) tabs.push('historico');
-  if (user.ver_produtos) tabs.push('produtos');
   if (
     user.ver_todos_clientes ||
     user.cadastrar_clientes ||
@@ -205,6 +203,10 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   ) {
     tabs.push('clientes');
   }
+  if (user.ver_produtos) tabs.push('produtos');
+  if (user.ver_financeiro) tabs.push('financeiro');
+  if (user.perfil === 'admin') tabs.push('configuracoes');
+  if (user.ver_historico_geral) tabs.push('historico');
   if (tabs.length === 0) tabs.push('pedidos');
   return tabs;
 }
@@ -254,7 +256,11 @@ export default function App() {
   const [createdOrderSummary, setCreatedOrderSummary] =
     useState<CreatedOrderSummary | null>(null);
   const [orderFocus, setOrderFocus] = useState<{ date: string | null; key: number } | null>(null);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [orderStatusFocus, setOrderStatusFocus] = useState<{ status: OrderStatus; key: number } | null>(null);
+  const [settingsTabState, setSettingsTabState] = useState<{ tab: SettingsTab; key: number }>({
+    tab: 'loja',
+    key: 0,
+  });
   const [isLiveChatOpen, setIsLiveChatOpen] = useState(false);
   const [chatBadgeCount, setChatBadgeCount] = useState(0);
   const [hasUrgentChatCall, setHasUrgentChatCall] = useState(false);
@@ -317,7 +323,6 @@ export default function App() {
 
   const clearModalsAndSessionUser = useCallback(() => {
     setCurrentUser(null);
-    setIsSettingsOpen(false);
     setIsLiveChatOpen(false);
     setChatBadgeCount(0);
     setHasUrgentChatCall(false);
@@ -1013,7 +1018,7 @@ export default function App() {
   const publicChatRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
-    const slug = params.get('atendimento')?.trim();
+    const slug = params.get('atendimento')?.trim() || params.get('loja')?.trim();
     if (!slug) return null;
     return {
       slug,
@@ -1111,6 +1116,14 @@ export default function App() {
   const canSeeClients = allowedTabs.includes('clientes');
   const canSeeEarnings = isSeller && allowedTabs.includes('ganhos');
 
+  const canSeeSettings = isAdmin && allowedTabs.includes('configuracoes');
+
+  const openSettingsTab = (tab: SettingsTab) => {
+    if (!canSeeSettings) return;
+    setSettingsTabState({ tab, key: Date.now() });
+    setActiveTab('configuracoes');
+  };
+
   const openNewOrder = (client: Cliente | null = null) => {
     if (!canCreateOrders) return;
     setEditingOrder(null);
@@ -1149,17 +1162,26 @@ export default function App() {
   }> = [
     { id: 'painel', label: 'Painel', group: 'Principal', icon: BarChart3 },
     { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: Truck },
-    { id: 'historico', label: 'Histórico', group: 'Principal', icon: History },
-    {
-      id: 'ganhos',
-      label: 'Meus Ganhos',
-      mobileLabel: 'Ganhos',
-      group: 'Principal',
-      icon: Wallet,
-    },
+    { id: 'clientes', label: 'Clientes', group: 'Principal', icon: Users },
+    { id: 'produtos', label: 'Produtos', group: 'Principal', icon: Package },
     { id: 'financeiro', label: 'Financeiro', group: 'Gestão', icon: DollarSign },
-    { id: 'produtos', label: 'Produtos', group: 'Gestão', icon: Package },
-    { id: 'clientes', label: 'Clientes', group: 'Gestão', icon: Users },
+    ...(isSeller
+      ? [
+          {
+            id: 'ganhos' as AppTab,
+            label: 'Meus Ganhos',
+            mobileLabel: 'Ganhos',
+            group: 'Gestão' as const,
+            icon: Wallet,
+          },
+          {
+            id: 'historico' as AppTab,
+            label: 'Histórico',
+            group: 'Gestão' as const,
+            icon: History,
+          },
+        ]
+      : []),
   ];
 
   const desktopNavItems = allNavDefs.filter((item) => allowedTabs.includes(item.id));
@@ -1170,8 +1192,8 @@ export default function App() {
     [
       { id: 'painel', label: 'Painel', icon: BarChart3 },
       { id: 'pedidos', label: 'Pedidos', icon: Truck },
-      { id: 'produtos', label: 'Produtos', icon: Package },
       { id: 'clientes', label: 'Clientes', icon: Users },
+      { id: 'produtos', label: 'Produtos', icon: Package },
     ] as Array<{
       id: AppTab;
       label: string;
@@ -1187,7 +1209,13 @@ export default function App() {
         : 'Entregador';
 
   const currentTabMeta =
-    desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+    activeTab === 'configuracoes'
+      ? settingsTabState.tab === 'equipe'
+        ? 'Equipe & Auditoria'
+        : 'Configurações'
+      : activeTab === 'historico'
+        ? 'Histórico Geral'
+        : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
 
   const formattedHeaderDate = new Intl.DateTimeFormat('pt-BR', {
     weekday: 'long',
@@ -1338,14 +1366,34 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => setIsSettingsOpen(true)}
+                onClick={() => openSettingsTab(settingsTabState.tab === 'equipe' ? 'loja' : settingsTabState.tab)}
+                title={sidebarCollapsed ? 'Configurações' : undefined}
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+                } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  activeTab === 'configuracoes' && settingsTabState.tab !== 'equipe'
+                    ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                    : 'text-white/80 hover:text-white hover:bg-white/12'
+                }`}
+              >
+                <Settings className="w-[18px] h-[18px] shrink-0" />
+                {!sidebarCollapsed && <span>Configurações</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openSettingsTab('equipe')}
                 title={sidebarCollapsed ? 'Equipe & Auditoria' : undefined}
                 className={`w-full flex items-center ${
                   sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
-                } py-2.5 rounded-2xl text-sm font-semibold text-white/80 hover:text-white hover:bg-white/12 transition-all cursor-pointer whitespace-nowrap`}
+                } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  activeTab === 'configuracoes' && settingsTabState.tab === 'equipe'
+                    ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                    : 'text-white/80 hover:text-white hover:bg-white/12'
+                }`}
               >
-                <Settings className="w-[18px] h-[18px] shrink-0" />
-                {!sidebarCollapsed && <span>Equipe & Auditoria</span>}
+                <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
+                {!sidebarCollapsed && <span>Equipe &amp; Auditoria</span>}
               </button>
             </div>
           )}
@@ -1524,14 +1572,35 @@ export default function App() {
                 </div>
               </div>
 
+              {canSeeFinance && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('financeiro')}
+                  className={`md:hidden min-h-[38px] min-w-[38px] px-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'financeiro'
+                      ? 'gema-gradient text-white border-transparent'
+                      : 'bg-surface border-border text-ink hover:bg-surface-2'
+                  }`}
+                  aria-label="Financeiro"
+                  title="Financeiro"
+                >
+                  <DollarSign className="w-4 h-4" />
+                </button>
+              )}
+
               {isAdmin && (
                 <button
                   type="button"
-                  onClick={() => setIsSettingsOpen(true)}
-                  className="md:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-border bg-surface text-xs font-semibold text-ink hover:bg-surface-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => openSettingsTab('loja')}
+                  className={`md:hidden min-h-[38px] min-w-[38px] px-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'configuracoes'
+                      ? 'gema-gradient text-white border-transparent'
+                      : 'bg-surface border-border text-ink hover:bg-surface-2'
+                  }`}
                   aria-label="Configurações"
+                  title="Configurações"
                 >
-                  <Settings className="w-4 h-4 text-muted" />
+                  <Settings className="w-4 h-4" />
                 </button>
               )}
 
@@ -1582,9 +1651,16 @@ export default function App() {
               <DashboardView
                 refreshTrigger={refreshTrigger}
                 currentUser={currentUser}
+                chatBadgeCount={chatBadgeCount}
+                hasUrgentChatCall={hasUrgentChatCall}
                 onOpenNewOrder={() => openNewOrder(null)}
-                onOpenOrders={() => {
-                  if (canSeeOrders) setActiveTab('pedidos');
+                onOpenOrders={(status) => {
+                  if (canSeeOrders) {
+                    if (status) {
+                      setOrderStatusFocus({ status, key: Date.now() });
+                    }
+                    setActiveTab('pedidos');
+                  }
                 }}
                 onOpenFinance={
                   canSeeFinance ? () => setActiveTab('financeiro') : undefined
@@ -1592,6 +1668,10 @@ export default function App() {
                 onOpenEarnings={
                   canSeeEarnings ? () => setActiveTab('ganhos') : undefined
                 }
+                onOpenLiveChat={() => {
+                  if (!isDriver) setIsLiveChatOpen(true);
+                }}
+                onOrdersReordered={triggerRefresh}
                 onOpenResellers={() => {
                   if (canSeeClients) {
                     setClientsSubTab('revenda');
@@ -1622,6 +1702,7 @@ export default function App() {
               refreshTrigger={refreshTrigger}
               currentUser={currentUser}
               orderFocus={orderFocus}
+              statusFocus={orderStatusFocus}
               onOpenNewOrder={() => openNewOrder(null)}
               onEditOrder={openEditOrder}
               onOrderUpdated={triggerRefresh}
@@ -1659,6 +1740,15 @@ export default function App() {
               onSubTabChange={setClientsSubTab}
               onStartOrderForClient={(client) => openNewOrder(client)}
               onClientsChanged={triggerRefresh}
+            />
+          )}
+
+          {canSeeSettings && activeTab === 'configuracoes' && (
+            <SettingsView
+              currentUser={currentUser}
+              requestedTab={settingsTabState}
+              refreshTrigger={refreshTrigger}
+              onConfigChanged={triggerRefresh}
             />
           )}
 
@@ -1785,14 +1875,6 @@ export default function App() {
       <OrderSuccessModal
         summary={createdOrderSummary}
         onClose={() => setCreatedOrderSummary(null)}
-      />
-
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        currentUser={currentUser}
-        onClose={() => setIsSettingsOpen(false)}
-        onConfigChanged={triggerRefresh}
-        onLogout={() => void handleLogout()}
       />
 
       {!isDriver && (

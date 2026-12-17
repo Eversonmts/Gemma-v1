@@ -1,18 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUpRight,
   Award,
-  BarChart3,
   CheckCircle2,
   Clock,
+  Compass,
+  DollarSign,
+  MessageSquare,
   Package,
   Plus,
+  TrendingUp,
   Truck,
   Wallet,
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { formatBRL, formatShortDate, getPeriodRange, todayISO } from '../lib/format';
+import {
+  formatBRL,
+  formatScheduleLabel,
+  getPeriodRange,
+  todayISO,
+} from '../lib/format';
 import {
   EMPTY_FINANCEIRO_SALDOS,
   fetchFinanceiroExtrato,
@@ -38,7 +46,9 @@ import {
   FinanceiroExtratoItem,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
+  OrderStatus,
   Pedido,
+  PeriodFilter,
   UsuarioEquipe,
 } from '../types/gema';
 import {
@@ -50,20 +60,26 @@ import { GemaCard, StatCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { DashboardSkeleton } from '../components/ui/Skeleton';
+import { BarDatum, CapsuleBarChart } from '../components/ui/Charts';
 import {
-  BarDatum,
-  CapsuleBarChart,
-  DonutRingChart,
-} from '../components/ui/Charts';
+  matchesDispatchDate,
+  OrderDispatchModal,
+  ProductDispatchSpec,
+} from '../components/OrderDispatchModal';
+import { RouteOptimizerModal } from '../components/RouteOptimizerModal';
 
 interface DashboardViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
+  chatBadgeCount?: number;
+  hasUrgentChatCall?: boolean;
   onOpenNewOrder: () => void;
   onOpenResellers: () => void;
   onOpenFinance?: () => void;
-  onOpenOrders?: () => void;
+  onOpenOrders?: (status?: OrderStatus) => void;
   onOpenEarnings?: () => void;
+  onOpenLiveChat?: () => void;
+  onOrdersReordered?: () => void;
 }
 
 function getLastNDays(
@@ -90,23 +106,36 @@ function getLastNDays(
   return days;
 }
 
+const PERIOD_LABELS: Record<PeriodFilter, string> = {
+  hoje: 'Hoje',
+  semana: 'Semana',
+  mes: 'Mês',
+};
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   refreshTrigger,
   currentUser,
+  chatBadgeCount = 0,
+  hasUrgentChatCall = false,
   onOpenNewOrder,
   onOpenResellers,
   onOpenFinance,
   onOpenOrders,
   onOpenEarnings,
+  onOpenLiveChat,
+  onOrdersReordered,
 }) => {
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [products, setProducts] = useState<ProductDispatchSpec[]>([]);
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
   const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
   const [sellerCycles, setSellerCycles] = useState<FinanceiroComissaoSemanal[]>([]);
   const [sellerPayments, setSellerPayments] = useState<ComissaoPagamento[]>([]);
   const [commissionFaixas, setCommissionFaixas] = useState<ComissaoFaixa[]>([]);
-  const [chartSource, setChartSource] = useState<'pedidos' | 'caixa'>('pedidos');
+  const [period, setPeriod] = useState<PeriodFilter>('mes');
+  const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
 
@@ -129,6 +158,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       if (!isAdmin) {
         if (!currentUser?.id) {
           setOrders([]);
+          setProducts([]);
           setSaldos(EMPTY_FINANCEIRO_SALDOS);
           setSaldosFiado([]);
           setExtrato([]);
@@ -161,6 +191,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         setSupabaseError(null);
         setOrders((ordersRes.data || []) as Pedido[]);
+        setProducts([]);
         setSaldos(EMPTY_FINANCEIRO_SALDOS);
         setSaldosFiado([]);
         setExtrato([]);
@@ -170,11 +201,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         return;
       }
 
-      const [ordersRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
+      const [ordersRes, productsRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
         supabase
           .from('pedidos')
-          .select('id, cliente_nome, status, valor_total, data_entrega, created_at')
-          .order('data_entrega', { ascending: false }),
+          .select(
+            '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
+          )
+          .order('ordem_entrega', { ascending: true, nullsFirst: false })
+          .order('created_at', { ascending: false })
+          .limit(600),
+        supabase
+          .from('produtos')
+          .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit')
+          .eq('ativo', true),
         canSeeFinance
           ? fetchFinanceiroSaldos()
           : Promise.resolve<FinanceApiResult<FinanceiroSaldos>>({
@@ -188,7 +227,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               data: [],
             }),
         canSeeFinance
-          ? fetchFinanceiroExtrato({ limit: 150 })
+          ? fetchFinanceiroExtrato({ limit: 500 })
           : Promise.resolve<FinanceApiResult<FinanceiroExtratoItem[]>>({
               ok: true,
               data: [],
@@ -210,6 +249,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       setSupabaseError(null);
       setOrders((ordersRes.data || []) as Pedido[]);
+      setProducts((productsRes.data || []) as ProductDispatchSpec[]);
       setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
       setSaldosFiado(fiadoRes.data || []);
       setExtrato(extratoRes.ok ? extratoRes.data || [] : []);
@@ -217,16 +257,80 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setSellerPayments([]);
       setCommissionFaixas([]);
     } catch (err: any) {
-      setSupabaseError(extractSupabaseError(err, 'Erro ao carregar visão geral.'));
+      setSupabaseError(extractSupabaseError(err, 'Erro ao carregar painel.'));
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, isSeller, canSeeFinance, canOpenClientsOrFiado, currentUser?.id, currentUser?.nome]);
+  }, [
+    isAdmin,
+    isSeller,
+    canSeeFinance,
+    canOpenClientsOrFiado,
+    currentUser?.id,
+    currentUser?.nome,
+  ]);
 
   useEffect(() => {
     loadData();
   }, [loadData, refreshTrigger]);
 
+  const handleApplyRouteOrder = useCallback(
+    async (orderedIds: string[]): Promise<boolean> => {
+      const snapshot = orders;
+      const orderById = new Map<string, Pedido>(snapshot.map((o) => [o.id, o]));
+      const routedSet = new Set(orderedIds);
+
+      const routedActive: Pedido[] = [];
+      for (const id of orderedIds) {
+        const found = orderById.get(id);
+        if (
+          found &&
+          (found.status === 'pendente' ||
+            found.status === 'em_rota' ||
+            found.status === 'proxima')
+        ) {
+          routedActive.push(found);
+        }
+      }
+
+      const remainingActive = snapshot.filter(
+        (o) =>
+          (o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima') &&
+          !routedSet.has(o.id)
+      );
+      const inactiveOrders = snapshot.filter(
+        (o) =>
+          o.status !== 'pendente' && o.status !== 'em_rota' && o.status !== 'proxima'
+      );
+
+      let seq = 1;
+      const sequencedActive = [...routedActive, ...remainingActive].map((o) => ({
+        ...o,
+        ordem_entrega: seq++,
+      }));
+
+      setOrders([...sequencedActive, ...inactiveOrders]);
+
+      const activeIds = sequencedActive.map((o) => o.id);
+      if (activeIds.length > 1) {
+        const { error } = await supabase.rpc('reordenar_pedidos_entrega', {
+          p_ids: activeIds,
+        });
+        if (error) {
+          setOrders(snapshot);
+          setSupabaseError(extractSupabaseError(error));
+          return false;
+        }
+      }
+
+      toast.success('Sequência da rota aplicada à fila de entregas!');
+      onOrdersReordered?.();
+      return true;
+    },
+    [orders, onOrdersReordered]
+  );
+
+  // Seller & Driver metrics (preserved)
   const sellerMetrics = useMemo(() => {
     const monthRange = getPeriodRange('mes');
 
@@ -244,7 +348,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           : [];
 
     const pendentes = ownOrders.filter((o) => o.status === 'pendente').length;
-    const emRota = ownOrders.filter((o) => o.status === 'em_rota').length;
+    const emRota = ownOrders.filter(
+      (o) => o.status === 'em_rota' || o.status === 'proxima'
+    ).length;
 
     const entreguesMes = ownOrders.filter((o) => {
       if (o.status !== 'entregue') return false;
@@ -344,84 +450,105 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, [sellerCycles, sellerPayments, commissionFaixas, sellerMetrics]);
 
-  const adminOperationalSummary = useMemo(() => {
+  // Admin lean dashboard KPIs & Today summary
+  const adminSummary = useMemo(() => {
     const today = todayISO();
-    const todaySalesOrders = orders.filter(
-      (o) =>
-        o.status !== 'cancelado' &&
-        (o.data_entrega || o.created_at || '').slice(0, 10) === today
-    );
-    const totalVendasHoje = todaySalesOrders.reduce(
+    const range = getPeriodRange(period);
+
+    const periodOrders = orders.filter((o) => {
+      if (o.status === 'cancelado') return false;
+      const refDate = (o.entregue_em || o.data_entrega || o.created_at || '').slice(
+        0,
+        10
+      );
+      return refDate >= range.start && refDate <= range.end;
+    });
+
+    const faturamentoPeriodo = periodOrders.reduce(
       (sum, o) => sum + (Number(o.valor_total) || 0),
       0
     );
+
+    const periodExtrato = extrato.filter((item) => {
+      if (item.ja_estornado || item.eh_estorno) return false;
+      const d = (item.data_movimentacao || item.created_at || '').slice(0, 10);
+      return d >= range.start && d <= range.end;
+    });
+
+    let entradasPeriodo = 0;
+    let saidasPeriodo = 0;
+    for (const item of periodExtrato) {
+      if (item.tipo === 'entrada') entradasPeriodo += Number(item.valor) || 0;
+      else if (item.tipo === 'saida') saidasPeriodo += Number(item.valor) || 0;
+    }
+
+    const hasCashEntries = periodExtrato.length > 0;
+    const estimatedProfitPeriodo = periodOrders.reduce(
+      (sum, o) => sum + (Number(o.lucro_estimado) || 0),
+      0
+    );
+    const lucroLiquidoPeriodo = hasCashEntries
+      ? entradasPeriodo - saidasPeriodo
+      : estimatedProfitPeriodo;
+
+    // Active orders across queue (Pendente + Em Rota + Próxima)
+    const pendentesAll = orders.filter((o) => o.status === 'pendente');
+    const emRotaAll = orders.filter((o) => o.status === 'em_rota');
+    const proximaAll = orders.filter((o) => o.status === 'proxima');
+    const pedidosAtivosTotal =
+      pendentesAll.length + emRotaAll.length + proximaAll.length;
+
+    // Today's operational counts
+    const pendentesHoje = pendentesAll.filter((o) =>
+      matchesDispatchDate(o, 'hoje', today, today)
+    ).length;
+    const emRotaHoje = emRotaAll.filter((o) =>
+      matchesDispatchDate(o, 'hoje', today, today)
+    ).length;
+    const proximaHoje = proximaAll.filter((o) =>
+      matchesDispatchDate(o, 'hoje', today, today)
+    ).length;
+    const entreguesHoje = orders.filter(
+      (o) =>
+        o.status === 'entregue' &&
+        (o.entregue_em || o.data_entrega || o.created_at || '').slice(0, 10) === today
+    ).length;
+
+    const todayActiveDispatchCount = pendentesHoje + emRotaHoje + proximaHoje;
+
+    // Next priority orders: 'proxima' first, then 'pendente' (today/ordered), then 'em_rota'
+    const upcomingQueue = [
+      ...proximaAll,
+      ...pendentesAll,
+      ...emRotaAll,
+    ].slice(0, 6);
 
     const resellersWithDebt = saldosFiado.filter(
       (c) => (Number(c.saldo_aberto) || 0) > 0
     ).length;
 
-    const pendentesCount = orders.filter((o) => o.status === 'pendente').length;
-    const emRotaCount = orders.filter((o) => o.status === 'em_rota').length;
-    const entreguesCount = orders.filter((o) => o.status === 'entregue').length;
-    const activeCount = pendentesCount + emRotaCount + entreguesCount;
-    const deliveryRate =
-      activeCount > 0 ? Math.round((entreguesCount / activeCount) * 100) : 0;
-
-    const activeQueueOrders = orders
-      .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
-      .slice(0, 5);
-
     return {
-      totalVendasHoje,
-      todayOrdersCount: todaySalesOrders.length,
+      faturamentoPeriodo,
+      periodOrdersCount: periodOrders.length,
+      lucroLiquidoPeriodo,
+      entradasPeriodo,
+      saidasPeriodo,
+      hasCashEntries,
+      pedidosAtivosTotal,
+      pendentesCount: pendentesAll.length,
+      emRotaCount: emRotaAll.length,
+      proximaCount: proximaAll.length,
+      pendentesHoje,
+      emRotaHoje,
+      proximaHoje,
+      entreguesHoje,
+      todayActiveDispatchCount,
+      upcomingQueue,
       resellersWithDebt,
-      pendentesCount,
-      emRotaCount,
-      entreguesCount,
-      deliveryRate,
-      activeQueueOrders,
     };
-  }, [orders, saldosFiado]);
+  }, [orders, extrato, saldosFiado, period]);
 
   const sevenDays = useMemo(() => getLastNDays(7), []);
-
-  const adminChartData: BarDatum[] = useMemo(() => {
-    return sevenDays.map((day) => {
-      if (chartSource === 'caixa' && canSeeFinance) {
-        const dayEntries = extrato.filter(
-          (item) =>
-            !item.ja_estornado &&
-            !item.eh_estorno &&
-            item.tipo === 'entrada' &&
-            Boolean(item.conta_financeira) &&
-            (item.data_movimentacao || item.created_at || '').slice(0, 10) === day.iso
-        );
-        const total = dayEntries.reduce((s, item) => s + (Number(item.valor) || 0), 0);
-        return {
-          label: day.shortLabel,
-          value: total,
-          tooltipTitle: `${day.fullLabel} · ${dayEntries.length} entrada(s)`,
-          tooltipValue: formatBRL(total),
-        };
-      }
-
-      const dayOrders = orders.filter(
-        (o) =>
-          o.status !== 'cancelado' &&
-          (o.data_entrega || o.created_at || '').slice(0, 10) === day.iso
-      );
-      const total = dayOrders.reduce((s, o) => s + (Number(o.valor_total) || 0), 0);
-      return {
-        label: day.shortLabel,
-        value: total,
-        tooltipTitle: `${day.fullLabel} · ${dayOrders.length} ${
-          dayOrders.length === 1 ? 'pedido' : 'pedidos'
-        }`,
-        tooltipValue: formatBRL(total),
-      };
-    });
-  }, [sevenDays, chartSource, canSeeFinance, extrato, orders]);
-
   const sellerChartData: BarDatum[] = useMemo(() => {
     return sevenDays.map((day) => {
       const count = sellerMetrics.ownOrders.filter(
@@ -438,51 +565,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   }, [sevenDays, sellerMetrics.ownOrders]);
 
-  const entregasDeficit = saldos.saldo_entregas < 0;
-  const resultadoTotalCaixa = saldos.saldo_mercadorias + saldos.saldo_entregas;
-
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-3">
-      {/* Compact Header Row */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
         <div className="min-w-0">
-          <h1 className="font-display text-sm sm:text-base font-bold text-ink truncate">
-            {isAdmin
-              ? `Painel · ${currentUser?.nome || 'Admin'}`
-              : `Painel · ${currentUser?.nome || 'Vendedor'}`}
+          <h1 className="font-display text-base sm:text-lg font-bold text-ink truncate">
+            Painel · {currentUser?.nome || (isAdmin ? 'Admin' : 'Equipe')}
           </h1>
           <p className="text-[11px] text-muted truncate">
             {isAdmin
-              ? 'Caixa, pedidos de hoje e recebíveis'
+              ? 'Atalhos rápidos, indicadores do período e resumo de hoje'
               : 'Seus pedidos, entregas e comissões'}
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {canSeeFinance && onOpenFinance && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onOpenFinance}
-              leftIcon={<BarChart3 className="w-3.5 h-3.5 text-primary" />}
-              className="h-8 px-2.5 text-xs rounded-lg"
-            >
-              <span className="hidden sm:inline">Financeiro</span>
-              <span className="sm:hidden">Caixa</span>
-            </Button>
-          )}
-          {canCreateOrder && (
-            <Button
-              variant="gradient"
-              size="sm"
-              onClick={onOpenNewOrder}
-              leftIcon={<Plus className="w-3.5 h-3.5" />}
-              className="h-8 px-2.5 text-xs rounded-lg"
-            >
-              Novo Pedido
-            </Button>
-          )}
-        </div>
+        {isAdmin && (
+          <div className="inline-flex p-0.5 rounded-xl bg-surface border border-border shrink-0">
+            {(['hoje', 'semana', 'mes'] as PeriodFilter[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPeriod(p)}
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  period === p
+                    ? 'gema-gradient text-white shadow-xs'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                {PERIOD_LABELS[p]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <SupabaseErrorAlert
@@ -494,6 +609,65 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <DashboardSkeleton />
       ) : isAdmin ? (
         <div className="space-y-3">
+          {/* Top Operational Quick Shortcuts (2x2 on mobile, 4-col on desktop) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={onOpenNewOrder}
+              disabled={!canCreateOrder}
+              className="min-h-[46px] px-3 py-2 rounded-xl gema-gradient text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span className="truncate">Novo Pedido</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDispatchModalOpen(true)}
+              className="min-h-[46px] px-3 py-2 rounded-xl bg-surface border border-border hover:border-primary/40 text-ink font-bold text-xs flex items-center justify-center gap-1.5 gema-card-shadow active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <Package className="w-4 h-4 text-primary shrink-0" />
+              <span className="truncate">Ordem de Saída</span>
+              {adminSummary.todayActiveDispatchCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-primary-soft text-primary font-mono-num text-[10px] font-extrabold shrink-0">
+                  {adminSummary.todayActiveDispatchCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRouteModalOpen(true)}
+              className="min-h-[46px] px-3 py-2 rounded-xl bg-surface border border-border hover:border-primary/40 text-ink font-bold text-xs flex items-center justify-center gap-1.5 gema-card-shadow active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <Compass className="w-4 h-4 text-primary shrink-0" />
+              <span className="truncate">Rota Inteligente</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenLiveChat?.()}
+              className={`min-h-[46px] px-3 py-2 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 gema-card-shadow active:scale-[0.99] transition-all cursor-pointer ${
+                chatBadgeCount > 0
+                  ? 'bg-rose-500/12 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                  : 'bg-surface border-border hover:border-primary/40 text-ink'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4 text-primary shrink-0" />
+              <span className="truncate">Chat ao Vivo</span>
+              {chatBadgeCount > 0 && (
+                <span className="relative flex items-center justify-center shrink-0">
+                  {hasUrgentChatCall && (
+                    <span className="animate-ping absolute inline-flex h-4 w-4 rounded-full bg-rose-500 opacity-75" />
+                  )}
+                  <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center">
+                    {chatBadgeCount}
+                  </span>
+                </span>
+              )}
+            </button>
+          </div>
+
           {/* Pending Classification Slim Alert */}
           {canSeeFinance && saldos.qtd_pendente_classificacao > 0 && (
             <div className="py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
@@ -515,227 +689,249 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
 
-          {/* Compact 2x2 KPI Grid */}
-          <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
-            <StatCard
-              gradient
-              label="Resultado Caixa"
-              value={formatBRL(resultadoTotalCaixa)}
-              helper={`Hoje: ${formatBRL(adminOperationalSummary.totalVendasHoje)} (${adminOperationalSummary.todayOrdersCount})`}
-              icon={<ArrowUpRight />}
-              actionHint={`${adminOperationalSummary.pendentesCount + adminOperationalSummary.emRotaCount} ativos`}
-              onClick={() => onOpenOrders?.()}
-            />
+          {/* Main KPIs in 2x2 Grid (text-base font-bold) */}
+          <div className="grid grid-cols-2 gap-2">
+            {/* 1. Faturamento (Período) */}
+            <button
+              type="button"
+              onClick={() => onOpenOrders?.('entregue')}
+              className="p-3 rounded-xl gema-gradient text-white text-left space-y-1 gema-card-shadow cursor-pointer transition-transform active:scale-[0.99] min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-white/85 truncate">
+                  Faturamento ({PERIOD_LABELS[period]})
+                </span>
+                <DollarSign className="w-4 h-4 text-white/80 shrink-0" />
+              </div>
+              <p className="font-mono-num text-base font-bold text-white truncate">
+                {formatBRL(adminSummary.faturamentoPeriodo)}
+              </p>
+              <p className="text-[10px] text-white/75 truncate">
+                {adminSummary.periodOrdersCount} pedido(s) no período
+              </p>
+            </button>
 
-            <StatCard
-              label="Mercadorias"
-              value={formatBRL(saldos.saldo_mercadorias)}
-              helper={`+${formatBRL(saldos.receitas_mercadorias)} / -${formatBRL(
-                saldos.despesas_mercadorias
-              )}`}
-              icon={<Package />}
-              tone={saldos.saldo_mercadorias >= 0 ? 'purple' : 'danger'}
-              onClick={canSeeFinance ? onOpenFinance : undefined}
-            />
-
-            <StatCard
-              label="Entregas"
-              value={formatBRL(saldos.saldo_entregas)}
-              helper={
-                entregasDeficit
-                  ? `Déficit ${formatBRL(Math.abs(saldos.saldo_entregas))}`
-                  : `+${formatBRL(saldos.receitas_entregas)} / -${formatBRL(
-                      saldos.despesas_entregas
+            {/* 2. Lucro Líquido (Período) */}
+            <button
+              type="button"
+              onClick={() => canSeeFinance && onOpenFinance?.()}
+              className="p-3 rounded-xl bg-surface border border-border hover:border-primary/40 text-left space-y-1 gema-card-shadow cursor-pointer transition-colors min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-muted truncate">
+                  Lucro Líquido ({PERIOD_LABELS[period]})
+                </span>
+                <TrendingUp
+                  className={`w-4 h-4 shrink-0 ${
+                    adminSummary.lucroLiquidoPeriodo >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                />
+              </div>
+              <p
+                className={`font-mono-num text-base font-bold truncate ${
+                  adminSummary.lucroLiquidoPeriodo >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {formatBRL(adminSummary.lucroLiquidoPeriodo)}
+              </p>
+              <p className="text-[10px] text-muted truncate font-mono-num">
+                {adminSummary.hasCashEntries
+                  ? `+${formatBRL(adminSummary.entradasPeriodo)} / -${formatBRL(
+                      adminSummary.saidasPeriodo
                     )}`
-              }
-              icon={<Truck />}
-              tone={entregasDeficit ? 'danger' : 'success'}
-              actionHint={entregasDeficit ? 'Déficit' : undefined}
-              onClick={canSeeFinance ? onOpenFinance : undefined}
-            />
+                  : 'Margem estimada dos pedidos'}
+              </p>
+            </button>
 
-            <StatCard
-              label="Fiado Revenda"
-              value={formatBRL(saldos.total_a_receber)}
-              helper={`${adminOperationalSummary.resellersWithDebt} em aberto`}
-              icon={<Wallet />}
-              tone="warning"
-              actionHint={canOpenClientsOrFiado ? 'Cobrar →' : undefined}
+            {/* 3. Pedidos Ativos */}
+            <button
+              type="button"
+              onClick={() => onOpenOrders?.('pendente')}
+              className="p-3 rounded-xl bg-surface border border-border hover:border-primary/40 text-left space-y-1 gema-card-shadow cursor-pointer transition-colors min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-muted truncate">
+                  Pedidos Ativos
+                </span>
+                <Truck className="w-4 h-4 text-primary shrink-0" />
+              </div>
+              <p className="font-mono-num text-base font-bold text-ink truncate">
+                {adminSummary.pedidosAtivosTotal}
+              </p>
+              <p className="text-[10px] text-muted truncate">
+                {adminSummary.pendentesCount} pend · {adminSummary.emRotaCount} rota ·{' '}
+                {adminSummary.proximaCount} próx
+              </p>
+            </button>
+
+            {/* 4. Total a Receber (Fiado) */}
+            <button
+              type="button"
               onClick={() => {
                 if (canOpenClientsOrFiado) onOpenResellers();
+                else if (canSeeFinance) onOpenFinance?.();
               }}
-            />
+              className="p-3 rounded-xl bg-surface border border-border hover:border-amber-400/60 text-left space-y-1 gema-card-shadow cursor-pointer transition-colors min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold text-muted truncate">
+                  Total a Receber (Fiado)
+                </span>
+                <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              </div>
+              <p className="font-mono-num text-base font-bold text-amber-600 dark:text-amber-400 truncate">
+                {formatBRL(saldos.total_a_receber)}
+              </p>
+              <p className="text-[10px] text-muted truncate">
+                {adminSummary.resellersWithDebt} cliente(s) em aberto
+              </p>
+            </button>
           </div>
 
-          {/* Slim Operational Strip + Active Orders Preview */}
+          {/* Compact "Resumo de Hoje" Block */}
           <GemaCard padding="none" className="overflow-hidden">
-            <div className="px-2.5 py-2 border-b border-border flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-sm font-bold text-ink truncate">
-                  Resumo Operacional
-                </h2>
-                <span className="text-[11px] font-mono-num text-muted truncate">
-                  {adminOperationalSummary.pendentesCount} pend ·{' '}
-                  {adminOperationalSummary.emRotaCount} rota ·{' '}
-                  {adminOperationalSummary.entreguesCount} entr
-                </span>
+            <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-ink truncate">Resumo de Hoje</h2>
+                <p className="text-[10px] text-muted truncate">
+                  Toque em um status para ir direto à fila em Pedidos
+                </p>
               </div>
               {onOpenOrders && (
                 <button
                   type="button"
-                  onClick={onOpenOrders}
+                  onClick={() => onOpenOrders('pendente')}
                   className="text-[11px] font-bold text-primary hover:underline shrink-0 cursor-pointer"
                 >
-                  Ver Fila →
+                  Abrir Pedidos →
                 </button>
               )}
             </div>
 
-            {adminOperationalSummary.activeQueueOrders.length === 0 ? (
-              <div className="py-2 px-2.5 text-xs text-muted">
-                Nenhum pedido pendente ou em rota no momento.
+            {/* Clickable Status Counters */}
+            <div className="p-2 grid grid-cols-4 gap-1.5 border-b border-border bg-surface-2/40">
+              <button
+                type="button"
+                onClick={() => onOpenOrders?.('pendente')}
+                className="p-2 rounded-lg bg-surface border border-border hover:border-amber-400/60 text-center cursor-pointer transition-colors min-w-0"
+              >
+                <span className="block font-mono-num text-sm font-bold text-amber-600 dark:text-amber-400">
+                  {adminSummary.pendentesHoje}
+                </span>
+                <span className="block text-[10px] font-semibold text-muted truncate">
+                  Pendentes
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenOrders?.('em_rota')}
+                className="p-2 rounded-lg bg-surface border border-border hover:border-primary/50 text-center cursor-pointer transition-colors min-w-0"
+              >
+                <span className="block font-mono-num text-sm font-bold text-primary">
+                  {adminSummary.emRotaHoje}
+                </span>
+                <span className="block text-[10px] font-semibold text-muted truncate">
+                  Em Rota
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenOrders?.('proxima')}
+                className="p-2 rounded-lg bg-surface border border-border hover:border-fuchsia-500/60 text-center cursor-pointer transition-colors min-w-0"
+              >
+                <span className="block font-mono-num text-sm font-bold text-fuchsia-600 dark:text-fuchsia-400">
+                  {adminSummary.proximaHoje}
+                </span>
+                <span className="block text-[10px] font-semibold text-muted truncate">
+                  Próxima
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenOrders?.('entregue')}
+                className="p-2 rounded-lg bg-surface border border-border hover:border-emerald-500/60 text-center cursor-pointer transition-colors min-w-0"
+              >
+                <span className="block font-mono-num text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                  {adminSummary.entreguesHoje}
+                </span>
+                <span className="block text-[10px] font-semibold text-muted truncate">
+                  Entregues
+                </span>
+              </button>
+            </div>
+
+            {/* Short List of Next Pending / Next Delivery Orders */}
+            {adminSummary.upcomingQueue.length === 0 ? (
+              <div className="py-3 px-3 text-xs text-muted text-center">
+                Nenhum pedido pendente, em rota ou na próxima entrega no momento.
               </div>
             ) : (
               <ul className="divide-y divide-border">
-                {adminOperationalSummary.activeQueueOrders.map((o) => (
-                  <li
-                    key={o.id}
-                    onClick={() => onOpenOrders?.()}
-                    className="py-1.5 px-2.5 flex items-center justify-between gap-2 text-xs hover:bg-surface-2/60 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          o.status === 'em_rota' ? 'bg-primary' : 'bg-amber-500'
-                        }`}
-                      />
-                      <span className="font-semibold text-ink truncate">
-                        {o.cliente_nome}
-                      </span>
-                      <span className="text-[11px] text-muted shrink-0">
-                        {o.status === 'em_rota' ? 'Em Rota' : 'Pendente'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] text-muted tabular-nums hidden sm:inline">
-                        {o.data_entrega ? formatShortDate(o.data_entrega).slice(0, 5) : 'Hoje'}
-                      </span>
-                      <span className="font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
+                {adminSummary.upcomingQueue.map((o) => {
+                  const statusDot =
+                    o.status === 'proxima'
+                      ? 'bg-fuchsia-500'
+                      : o.status === 'em_rota'
+                        ? 'bg-primary'
+                        : 'bg-amber-500';
+                  const statusLabel =
+                    o.status === 'proxima'
+                      ? 'Próxima'
+                      : o.status === 'em_rota'
+                        ? 'Em Rota'
+                        : 'Pendente';
+
+                  return (
+                    <li
+                      key={o.id}
+                      onClick={() => onOpenOrders?.(o.status)}
+                      className="py-2 px-3 flex items-center justify-between gap-2 text-xs hover:bg-surface-2/60 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
+                          <span className="font-semibold text-ink truncate">
+                            {o.cliente_nome}
+                          </span>
+                          <span className="px-1.5 py-0 rounded bg-surface-2 border border-border text-[10px] font-semibold text-muted shrink-0">
+                            {statusLabel}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-muted truncate pl-3.5">
+                          {o.clientes?.bairro ? `${o.clientes.bairro} · ` : ''}
+                          {formatScheduleLabel(o.data_entrega)}
+                        </p>
+                      </div>
+                      <span className="font-mono-num font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
                         {formatBRL(o.valor_total)}
                       </span>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </GemaCard>
 
-          {/* Compact Analytics Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
-            <GemaCard padding="sm" className="lg:col-span-2 flex flex-col justify-between gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-ink truncate">
-                    Movimentação · 7 dias
-                  </h2>
-                  <p className="text-[11px] text-muted truncate">
-                    {chartSource === 'caixa'
-                      ? 'Entradas no extrato oficial'
-                      : 'Volume de pedidos por data'}
-                  </p>
-                </div>
+          <OrderDispatchModal
+            open={dispatchModalOpen}
+            onClose={() => setDispatchModalOpen(false)}
+            orders={orders}
+            products={products}
+          />
 
-                {canSeeFinance && (
-                  <div className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-border shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setChartSource('pedidos')}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
-                        chartSource === 'pedidos'
-                          ? 'bg-surface text-primary shadow-xs'
-                          : 'text-muted hover:text-ink'
-                      }`}
-                    >
-                      Pedidos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setChartSource('caixa')}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
-                        chartSource === 'caixa'
-                          ? 'bg-surface text-primary shadow-xs'
-                          : 'text-muted hover:text-ink'
-                      }`}
-                    >
-                      Caixa
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <CapsuleBarChart
-                data={adminChartData}
-                formatValue={(v) => formatBRL(v)}
-                height={145}
-              />
-            </GemaCard>
-
-            <GemaCard padding="sm" className="flex flex-col justify-between gap-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-ink">Status dos Pedidos</h2>
-                <span className="text-[11px] font-semibold text-primary">
-                  {adminOperationalSummary.deliveryRate}% entr.
-                </span>
-              </div>
-
-              <div className="flex items-center justify-around gap-3">
-                <DonutRingChart
-                  size={112}
-                  strokeWidth={11}
-                  centerValue={`${adminOperationalSummary.deliveryRate}%`}
-                  centerLabel="Entregues"
-                  segments={[
-                    {
-                      label: 'Entregues',
-                      value: adminOperationalSummary.entreguesCount,
-                      color: 'var(--gema-primary)',
-                    },
-                    {
-                      label: 'Em Rota',
-                      value: adminOperationalSummary.emRotaCount,
-                      color: 'var(--gema-success)',
-                    },
-                    {
-                      label: 'Pendentes',
-                      value: adminOperationalSummary.pendentesCount,
-                      color: 'var(--gema-warning)',
-                    },
-                  ]}
-                />
-
-                <div className="space-y-1.5 text-xs min-w-[100px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted">Entregues</span>
-                    <span className="font-mono-num font-bold text-primary">
-                      {adminOperationalSummary.entreguesCount}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted">Em Rota</span>
-                    <span className="font-mono-num font-bold text-success">
-                      {adminOperationalSummary.emRotaCount}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted">Pendentes</span>
-                    <span className="font-mono-num font-bold text-warning">
-                      {adminOperationalSummary.pendentesCount}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </GemaCard>
-          </div>
+          <RouteOptimizerModal
+            open={routeModalOpen}
+            onClose={() => setRouteModalOpen(false)}
+            orders={orders}
+            onApplyRouteOrder={handleApplyRouteOrder}
+          />
         </div>
       ) : (
         /* Seller / Driver View: Strictly own order counts + Progressive Commission Summary */
@@ -765,7 +961,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   }
                   icon={<CheckCircle2 />}
                   tone="success"
-                  onClick={() => onOpenOrders?.()}
+                  onClick={() => onOpenOrders?.('entregue')}
                 />
 
                 <StatCard
@@ -786,7 +982,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   helper={`${sellerCommissionSummary.pendentes} pend · ${sellerCommissionSummary.emRota} rota`}
                   icon={<Truck />}
                   tone="warning"
-                  onClick={() => onOpenOrders?.()}
+                  onClick={() => onOpenOrders?.('pendente')}
                 />
               </div>
 
@@ -903,7 +1099,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 value={String(sellerMetrics.entreguesMes)}
                 helper={`${sellerMetrics.pedidosMes} no mês`}
                 icon={<Award />}
-                onClick={() => onOpenOrders?.()}
+                onClick={() => onOpenOrders?.('entregue')}
               />
 
               <StatCard
@@ -912,7 +1108,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 helper="Aguardando saída"
                 icon={<Clock />}
                 tone="warning"
-                onClick={() => onOpenOrders?.()}
+                onClick={() => onOpenOrders?.('pendente')}
               />
 
               <StatCard
@@ -921,7 +1117,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 helper="Em entrega"
                 icon={<Truck />}
                 tone="purple"
-                onClick={() => onOpenOrders?.()}
+                onClick={() => onOpenOrders?.('em_rota')}
               />
 
               <StatCard
@@ -930,7 +1126,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 helper="Histórico"
                 icon={<CheckCircle2 />}
                 tone="success"
-                onClick={() => onOpenOrders?.()}
+                onClick={() => onOpenOrders?.('entregue')}
               />
             </div>
           )}

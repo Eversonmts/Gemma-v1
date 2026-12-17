@@ -54,6 +54,7 @@ interface NeighborhoodSummary {
 const STATUS_FILTER_OPTIONS: { key: OrderStatus; label: string }[] = [
   { key: 'pendente', label: 'Pendentes' },
   { key: 'em_rota', label: 'Em Rota' },
+  { key: 'proxima', label: 'Próxima' },
   { key: 'entregue', label: 'Finalizados' },
   { key: 'cancelado', label: 'Cancelados' },
 ];
@@ -134,6 +135,7 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
   const [selectedStatuses, setSelectedStatuses] = useState<OrderStatus[]>([
     'pendente',
     'em_rota',
+    'proxima',
   ]);
   const [showNeighborhoods, setShowNeighborhoods] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);

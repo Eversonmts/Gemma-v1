@@ -1070,7 +1070,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   'atendimento encerrado'
                 ) : (
                   <>
-                    online
+                    {config.slogan?.trim() || 'online'}
                     {atendimentoSlug && atendimentoSlug !== 'loja'
                       ? ` · ${atendimentoSlug}`
                       : ''}

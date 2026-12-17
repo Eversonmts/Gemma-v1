@@ -24,6 +24,7 @@ const PAYMENT_LABEL: Record<string, string> = {
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
+  proxima: 'Próxima Entrega',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };

@@ -70,6 +70,7 @@ interface OrdersViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
   orderFocus?: { date: string | null; key: number } | null;
+  statusFocus?: { status: OrderStatus; key: number } | null;
   onOpenNewOrder: () => void;
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
@@ -81,16 +82,18 @@ interface SellerOption {
   nome: string;
 }
 
-const STATUS_TABS: { key: OrderStatus; label: string }[] = [
-  { key: 'pendente', label: 'Pendentes' },
-  { key: 'em_rota', label: 'Em Rota' },
-  { key: 'entregue', label: 'Finalizados' },
-  { key: 'cancelado', label: 'Cancelados' },
+const STATUS_TABS: { key: OrderStatus; label: string; shortLabel: string }[] = [
+  { key: 'pendente', label: 'Pendentes', shortLabel: 'Pend' },
+  { key: 'em_rota', label: 'Em Rota', shortLabel: 'Rota' },
+  { key: 'proxima', label: 'Próxima', shortLabel: 'Próx' },
+  { key: 'entregue', label: 'Finalizados', shortLabel: 'Entr' },
+  { key: 'cancelado', label: 'Cancelados', shortLabel: 'Canc' },
 ];
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
+  proxima: 'Próxima',
   entregue: 'Finalizado',
   cancelado: 'Cancelado',
 };
@@ -141,6 +144,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   refreshTrigger,
   currentUser = null,
   orderFocus = null,
+  statusFocus = null,
   onOpenNewOrder,
   onEditOrder,
   onOrderUpdated,
@@ -355,7 +359,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     (order: Pedido, explicitKey?: WhatsAppTemplateKey) => {
       const key: WhatsAppTemplateKey =
         explicitKey ||
-        (order.status === 'em_rota'
+        (order.status === 'proxima'
+          ? 'proxima'
+          : order.status === 'em_rota'
           ? 'em_rota'
           : order.status === 'entregue'
           ? 'entregue'
@@ -373,6 +379,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     setCalendarDateFilter(null);
     setQueueFilter('pendente');
   }, [orderFocus?.key, orderFocus?.date]);
+
+  useEffect(() => {
+    if (!statusFocus) return;
+    setCalendarDateFilter(null);
+    setQueueFilter(statusFocus.status);
+  }, [statusFocus?.key, statusFocus?.status]);
 
   const driverNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -429,7 +441,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     () =>
       roleScopedOrders.filter(
         (o) =>
-          (o.status === 'pendente' || o.status === 'em_rota') &&
+          (o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima') &&
           matchesDispatchDate(o, 'hoje', today, today)
       ).length,
     [roleScopedOrders, today]
@@ -451,7 +463,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         return dateStr === calendarDateFilter;
       }
 
-      if (order.status === 'pendente' || order.status === 'em_rota') {
+      if (order.status === 'pendente' || order.status === 'em_rota' || order.status === 'proxima') {
         return true;
       }
 
@@ -544,6 +556,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     const map: Record<OrderStatus, number> = {
       pendente: 0,
       em_rota: 0,
+      proxima: 0,
       entregue: 0,
       cancelado: 0,
     };
@@ -593,7 +606,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   // Drag-and-drop pointer handling
   const persistQueueOrder = useCallback(async (orderedAllOrders: Pedido[]) => {
     const activeIds = orderedAllOrders
-      .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
+      .filter(
+        (o) => o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
+      )
       .map((o) => o.id);
 
     if (activeIds.length <= 1) return;
@@ -625,16 +640,24 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       const routedActive: Pedido[] = [];
       for (const id of orderedIds) {
         const found = orderById.get(id);
-        if (found && (found.status === 'pendente' || found.status === 'em_rota')) {
+        if (
+          found &&
+          (found.status === 'pendente' ||
+            found.status === 'em_rota' ||
+            found.status === 'proxima')
+        ) {
           routedActive.push(found);
         }
       }
 
       const remainingActive = snapshot.filter(
-        (o) => (o.status === 'pendente' || o.status === 'em_rota') && !routedSet.has(o.id)
+        (o) =>
+          (o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima') &&
+          !routedSet.has(o.id)
       );
       const inactiveOrders = snapshot.filter(
-        (o) => o.status !== 'pendente' && o.status !== 'em_rota'
+        (o) =>
+          o.status !== 'pendente' && o.status !== 'em_rota' && o.status !== 'proxima'
       );
 
       let seq = 1;
@@ -685,7 +708,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     const handlePointerMove = (e: PointerEvent) => {
       e.preventDefault();
       const visibleActiveIds = visibleOrders
-        .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
+        .filter(
+          (o) => o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
+        )
         .map((o) => o.id);
 
       if (visibleActiveIds.length <= 1) return;
@@ -726,7 +751,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
         let seq = 1;
         return nextList.map((item) =>
-          item.status === 'pendente' || item.status === 'em_rota'
+          item.status === 'pendente' || item.status === 'em_rota' || item.status === 'proxima'
             ? { ...item, ordem_entrega: seq++ }
             : item
         );
@@ -772,7 +797,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
     toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
 
-    if (nextStatus === 'em_rota') {
+    if (nextStatus === 'proxima') {
+      openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');
+    } else if (nextStatus === 'em_rota') {
       openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
     } else if (nextStatus === 'pendente') {
       openWhatsAppPreview({ ...order, status: 'pendente' }, 'confirmacao');
@@ -936,7 +963,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const canReorderNow =
     (canChangeStatus || isDriver) &&
-    (queueFilter === 'pendente' || queueFilter === 'em_rota');
+    (queueFilter === 'pendente' || queueFilter === 'em_rota' || queueFilter === 'proxima');
 
   const selectedSellerName = sellerOptions.find((s) => s.id === sellerFilter)?.nome;
 
@@ -1004,7 +1031,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         <div
           role="tablist"
           aria-label="Status dos pedidos"
-          className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow"
+          className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow"
         >
           {STATUS_TABS.map((tab) => {
             const active = queueFilter === tab.key;
@@ -1019,15 +1046,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   setOpenMenuOrderId(null);
                   setQueueFilter(tab.key);
                 }}
-                className={`min-h-[36px] px-1 sm:px-2 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 transition-all cursor-pointer min-w-0 ${
+                className={`min-h-[36px] px-0.5 sm:px-2 rounded-lg text-[10px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 transition-all cursor-pointer min-w-0 ${
                   active
                     ? 'gema-gradient text-white shadow-xs'
                     : 'text-muted hover:text-ink hover:bg-surface-2'
                 }`}
               >
-                <span className="truncate">{tab.label}</span>
+                <span className="sm:hidden truncate">{tab.shortLabel}</span>
+                <span className="hidden sm:inline truncate">{tab.label}</span>
                 <span
-                  className={`font-mono-num tabular-nums text-[10px] sm:text-[11px] px-1 rounded-md shrink-0 ${
+                  className={`font-mono-num tabular-nums text-[9px] sm:text-[11px] px-1 rounded-md shrink-0 ${
                     active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink/80'
                   }`}
                 >
@@ -1406,7 +1434,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 canDelete={allowOrderDelete}
                 canReorder={
                   canReorderNow &&
-                  (order.status === 'pendente' || order.status === 'em_rota')
+                  (order.status === 'pendente' ||
+                    order.status === 'em_rota' ||
+                    order.status === 'proxima')
                 }
                 isDragging={draggingId === order.id}
                 updating={updatingId === order.id}

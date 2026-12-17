@@ -37,6 +37,11 @@ const TEMPLATE_OPTIONS: Array<{
     dbField: 'msg_whatsapp_em_rota',
   },
   {
+    key: 'proxima',
+    label: 'Próxima',
+    dbField: 'msg_whatsapp_proxima',
+  },
+  {
     key: 'entregue',
     label: 'Entregue',
     dbField: 'msg_whatsapp_entregue',
@@ -49,6 +54,9 @@ function getTemplateString(
 ): string {
   if (key === 'em_rota') {
     return templates.msg_whatsapp_em_rota || DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota;
+  }
+  if (key === 'proxima') {
+    return templates.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima;
   }
   if (key === 'entregue') {
     return templates.msg_whatsapp_entregue || DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue;
@@ -134,7 +142,7 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     >
       <div className="p-3.5 sm:p-4 space-y-3 overflow-x-hidden">
         {/* Quick Template Switcher */}
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-surface-2 border border-border">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-surface-2 border border-border">
           {TEMPLATE_OPTIONS.map((opt) => {
             const active = selectedKey === opt.key;
             return (

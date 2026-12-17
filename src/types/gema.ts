@@ -1,4 +1,4 @@
-export type OrderStatus = 'pendente' | 'em_rota' | 'entregue' | 'cancelado';
+export type OrderStatus = 'pendente' | 'em_rota' | 'proxima' | 'entregue' | 'cancelado';
 export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
 export type PaymentStatus = 'pago' | 'fiado';
 export type OrderCompletionMode = 'total' | 'fiado';
@@ -13,6 +13,7 @@ export type HistoryStatusFilter =
   | 'todos'
   | 'pendente'
   | 'em_rota'
+  | 'proxima'
   | 'entregue'
   | 'cancelado'
   | 'fiado';

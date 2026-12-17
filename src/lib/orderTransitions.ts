@@ -149,7 +149,7 @@ export async function transitionOrderStatus(
     }
 
     // ------------------------------------------------------------------------
-    // CAMINHO B: DEMAIS TRANSIÇÕES (PENDENTE / EM_ROTA / CANCELADO)
+    // CAMINHO B: DEMAIS TRANSIÇÕES (PENDENTE / EM_ROTA / PROXIMA / CANCELADO)
     // Nunca geram receita em caixa e estornam lançamentos ao sair de entregue/cancelar
     // ------------------------------------------------------------------------
     if (wasDelivered || willCancel) {

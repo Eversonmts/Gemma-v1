@@ -175,7 +175,9 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const mapsUrl = buildMapsUrl(clientAddr, clientBairro);
 
   const waMessage =
-    order.status === 'em_rota'
+    order.status === 'proxima'
+      ? `Olá ${order.cliente_nome}! Você é a próxima entrega da rota (${formatBRL(order.valor_total)})!`
+      : order.status === 'em_rota'
       ? `Olá ${order.cliente_nome}! Seu pedido de ${formatBRL(order.valor_total)} saiu para entrega!`
       : `Olá ${order.cliente_nome}, sobre seu pedido no valor de ${formatBRL(order.valor_total)}.`;
   const waUrl = buildWhatsAppUrl(clientPhone, waMessage);
@@ -205,6 +207,8 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
     ? 'bg-surface-2/70 border-border/80'
     : order.status === 'cancelado'
     ? 'bg-surface-2/50 border-border/75 opacity-80'
+    : order.status === 'proxima'
+    ? 'bg-surface border-violet-500/60 ring-1 ring-violet-500/20 gema-card-shadow'
     : order.status === 'em_rota'
     ? 'bg-surface border-primary/40 gema-card-shadow'
     : 'bg-surface border-border gema-card-shadow';
@@ -372,23 +376,26 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                 </button>
               )}
 
-              {/* 3. Iniciar Rota (only when Pendente) */}
-              {canChangeStatus && order.status === 'pendente' && (
-                <button
-                  type="button"
-                  disabled={updating}
-                  onClick={() => onAdvanceStatus(order, 'em_rota')}
-                  title="Iniciar Rota"
-                  aria-label={`Iniciar rota para ${order.cliente_nome}`}
-                  className={`${iconBtnSize} rounded-lg bg-primary-soft text-primary hover:bg-primary hover:text-white border border-primary/25 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
-                >
-                  <Truck className="w-4 h-4" />
-                </button>
-              )}
-
-              {/* 4. Marcar Entregue (Pendente or Em Rota) */}
+              {/* 3. Iniciar Rota (when Pendente or Próxima) */}
               {canChangeStatus &&
-                (order.status === 'pendente' || order.status === 'em_rota') && (
+                (order.status === 'pendente' || order.status === 'proxima') && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => onAdvanceStatus(order, 'em_rota')}
+                    title="Iniciar Rota"
+                    aria-label={`Iniciar rota para ${order.cliente_nome}`}
+                    className={`${iconBtnSize} rounded-lg bg-primary-soft text-primary hover:bg-primary hover:text-white border border-primary/25 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
+                  >
+                    <Truck className="w-4 h-4" />
+                  </button>
+                )}
+
+              {/* 4. Marcar Entregue (Pendente, Em Rota or Próxima) */}
+              {canChangeStatus &&
+                (order.status === 'pendente' ||
+                  order.status === 'em_rota' ||
+                  order.status === 'proxima') && (
                   <button
                     type="button"
                     disabled={updating}
@@ -468,6 +475,23 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                         <span>Editar Pedido</span>
                       </button>
                     )}
+
+                    {canChangeStatus &&
+                      (order.status === 'pendente' || order.status === 'em_rota') && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={updating}
+                          onClick={() => {
+                            onCloseMenu();
+                            onAdvanceStatus(order, 'proxima');
+                          }}
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Navigation className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                          <span>Definir como Próxima</span>
+                        </button>
+                      )}
 
                     {!isDriver &&
                       canChangeStatus &&

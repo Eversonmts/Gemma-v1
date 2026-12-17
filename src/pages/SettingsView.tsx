@@ -1,0 +1,1617 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BadgeCheck,
+  Bot,
+  Check,
+  Compass,
+  Copy,
+  ExternalLink,
+  FlaskConical,
+  ImagePlus,
+  KeyRound,
+  Link2,
+  MapPin,
+  MessageCircle,
+  MoreVertical,
+  Pencil,
+  Phone,
+  Plus,
+  RotateCcw,
+  Save,
+  Settings,
+  ShieldCheck,
+  Store,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import toast from 'react-hot-toast';
+import {
+  ConfiguracaoAtendimentoIA,
+  DEFAULT_CHAT_CONFIG,
+  DEFAULT_SALES_PROMPT,
+  DEFAULT_WA_TEMPLATES,
+  deleteTaxaEntregaBairro,
+  fetchAdminChatConfig,
+  fetchSellersForChatLinks,
+  fetchServerGeminiStatus,
+  fetchTaxasEntregaBairros,
+  saveAdminChatConfig,
+  saveTaxaEntregaBairro,
+  saveWhatsappTemplates,
+  SellerChatLinkItem,
+  TaxaEntregaBairro,
+  WhatsAppTemplateKey,
+} from '../lib/publicChatApi';
+import { loadSavedBaseAddress, saveBaseAddress } from '../lib/routeOptimizer';
+import { cleanPhoneDigits, formatBRL } from '../lib/format';
+import { UsuarioEquipe } from '../types/gema';
+import {
+  SupabaseErrorAlert,
+  SupabaseErrorState,
+} from '../components/SupabaseErrorAlert';
+import { GemaCard } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
+import { ModalShell } from '../components/ui/Modal';
+import { TeamManagementPanel } from '../components/TeamManagementPanel';
+import { PublicChatOrderView } from './PublicChatOrderView';
+
+export type SettingsTab = 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'equipe';
+
+interface SettingsViewProps {
+  currentUser?: UsuarioEquipe | null;
+  requestedTab?: { tab: SettingsTab; key: number } | null;
+  refreshTrigger?: number;
+  onConfigChanged: () => void;
+}
+
+const SETTINGS_TABS: Array<{
+  key: SettingsTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    key: 'loja',
+    label: 'Loja & Links',
+    shortLabel: 'Loja',
+    icon: <Store className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
+    key: 'ia',
+    label: 'Atendimento IA',
+    shortLabel: 'IA',
+    icon: <Bot className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
+    key: 'whatsapp',
+    label: 'Mensagens WhatsApp',
+    shortLabel: 'WhatsApp',
+    icon: <MessageCircle className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
+    key: 'taxas',
+    label: 'Taxas por Bairro',
+    shortLabel: 'Taxas',
+    icon: <MapPin className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
+    key: 'equipe',
+    label: 'Equipe & Base',
+    shortLabel: 'Equipe',
+    icon: <Users className="w-3.5 h-3.5 shrink-0" />,
+  },
+];
+
+const MODEL_OPTIONS = [
+  { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Padrão do Servidor)' },
+  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Ágil)' },
+  { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Avançado)' },
+];
+
+const WA_VARIABLES = [
+  { token: '{nome}', desc: 'Nome do cliente' },
+  { token: '{itens}', desc: 'Resumo dos itens' },
+  { token: '{total}', desc: 'Valor total em R$' },
+  { token: '{taxa}', desc: 'Taxa de entrega' },
+  { token: '{endereco}', desc: 'Endereço completo' },
+  { token: '{pagamento}', desc: 'Forma de pagamento' },
+  { token: '{observacoes}', desc: 'Data/horário ou obs' },
+];
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  currentUser = null,
+  requestedTab = null,
+  refreshTrigger = 0,
+  onConfigChanged,
+}) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    requestedTab?.tab || 'loja'
+  );
+  const [loading, setLoading] = useState(true);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [errorState, setErrorState] = useState<SupabaseErrorState | null>(null);
+
+  // Store & AI config (configuracao_atendimento_ia id = 1)
+  const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
+  const [slogan, setSlogan] = useState(DEFAULT_CHAT_CONFIG.slogan || '');
+  const [fotoPerfilUrl, setFotoPerfilUrl] = useState('');
+  const [telefoneContato, setTelefoneContato] = useState('');
+  const [previewAvatarError, setPreviewAvatarError] = useState(false);
+
+  const [usarIaGoogle, setUsarIaGoogle] = useState(false);
+  const [modeloIa, setModeloIa] = useState(
+    DEFAULT_CHAT_CONFIG.modelo_ia || 'gemini-4-hydrogen'
+  );
+  const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
+  const [mensagemBoasVindas, setMensagemBoasVindas] = useState(
+    DEFAULT_CHAT_CONFIG.mensagem_boas_vindas
+  );
+  const [promptInstrucoes, setPromptInstrucoes] = useState(DEFAULT_SALES_PROMPT);
+  const [taxaFallbackInput, setTaxaFallbackInput] = useState('10');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 4 WhatsApp Templates
+  const [msgConfirmacao, setMsgConfirmacao] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao
+  );
+  const [msgEmRota, setMsgEmRota] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota
+  );
+  const [msgProxima, setMsgProxima] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima
+  );
+  const [msgEntregue, setMsgEntregue] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue
+  );
+  const [activeWaField, setActiveWaField] =
+    useState<WhatsAppTemplateKey>('confirmacao');
+  const [savingWaTemplates, setSavingWaTemplates] = useState(false);
+  const [savedWaFeedback, setSavedWaFeedback] = useState(false);
+  const waConfirmacaoRef = useRef<HTMLTextAreaElement | null>(null);
+  const waEmRotaRef = useRef<HTMLTextAreaElement | null>(null);
+  const waProximaRef = useRef<HTMLTextAreaElement | null>(null);
+  const waEntregueRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Neighborhood fees
+  const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
+  const [newBairro, setNewBairro] = useState('');
+  const [newTaxaValor, setNewTaxaValor] = useState('');
+  const [editingTaxaId, setEditingTaxaId] = useState<string | null>(null);
+  const [editingBairroNome, setEditingBairroNome] = useState('');
+  const [editingBairroValor, setEditingBairroValor] = useState('');
+  const [savingTaxa, setSavingTaxa] = useState(false);
+  const [deletingTaxaId, setDeletingTaxaId] = useState<string | null>(null);
+
+  // Links & Seller slugs
+  const [sellers, setSellers] = useState<SellerChatLinkItem[]>([]);
+  const [linkParamMode, setLinkParamMode] = useState<'loja' | 'atendimento'>('loja');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Base Route address (gema_endereco_base)
+  const [baseAddress, setBaseAddress] = useState<string>(() => loadSavedBaseAddress());
+  const [savedBaseFeedback, setSavedBaseFeedback] = useState(false);
+
+  // Preview simulation modal
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewSlug, setPreviewSlug] = useState('loja');
+
+  const appOrigin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab?.key, requestedTab?.tab]);
+
+  const applyConfigToForm = useCallback((cfg: ConfiguracaoAtendimentoIA) => {
+    setNomeAtendente(cfg.nome_atendente);
+    setSlogan(cfg.slogan || '');
+    setFotoPerfilUrl(cfg.foto_perfil_url || '');
+    setTelefoneContato(cfg.telefone_contato || '');
+    setPreviewAvatarError(false);
+    setUsarIaGoogle(cfg.usar_ia_google);
+    setModeloIa(cfg.modelo_ia || 'gemini-4-hydrogen');
+    setMensagemBoasVindas(cfg.mensagem_boas_vindas);
+    setPromptInstrucoes(cfg.prompt_instrucoes_vendas || DEFAULT_SALES_PROMPT);
+    setTaxaFallbackInput(
+      cfg.taxa_entrega_padrao_fallback > 0
+        ? String(cfg.taxa_entrega_padrao_fallback)
+        : ''
+    );
+    setMsgConfirmacao(
+      cfg.msg_whatsapp_confirmacao ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao
+    );
+    setMsgEmRota(
+      cfg.msg_whatsapp_em_rota || DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota
+    );
+    setMsgProxima(
+      cfg.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima
+    );
+    setMsgEntregue(
+      cfg.msg_whatsapp_entregue || DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue
+    );
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setErrorState(null);
+
+    const [cfgRes, taxasRes, sellersRes, geminiOk] = await Promise.all([
+      fetchAdminChatConfig(),
+      fetchTaxasEntregaBairros(),
+      fetchSellersForChatLinks(),
+      fetchServerGeminiStatus(),
+    ]);
+
+    setGeminiConfigured(geminiOk);
+
+    if (!cfgRes.ok && cfgRes.error) {
+      setErrorState(cfgRes.error);
+    } else if (cfgRes.data) {
+      applyConfigToForm(cfgRes.data);
+    }
+
+    if (taxasRes.ok && taxasRes.data) {
+      setTaxas(taxasRes.data);
+    } else if (!taxasRes.ok && taxasRes.error) {
+      setErrorState((prev) => prev || taxasRes.error || null);
+    }
+
+    if (sellersRes.ok && sellersRes.data) {
+      setSellers(sellersRes.data);
+    }
+
+    setLoading(false);
+  }, [applyConfigToForm]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll, refreshTrigger]);
+
+  const persistStoreAndAiConfig = async (successMsg: string) => {
+    setSavingConfig(true);
+    setErrorState(null);
+
+    const parsedFallback = Number(
+      String(taxaFallbackInput || '0').replace(',', '.')
+    );
+    const safeFallback =
+      Number.isFinite(parsedFallback) && parsedFallback >= 0 ? parsedFallback : 0;
+
+    const res = await saveAdminChatConfig({
+      nome_atendente: nomeAtendente,
+      slogan: slogan.trim() || null,
+      foto_perfil_url: fotoPerfilUrl.trim() || null,
+      telefone_contato: telefoneContato.trim() || null,
+      usar_ia_google: usarIaGoogle,
+      modelo_ia: modeloIa,
+      mensagem_boas_vindas: mensagemBoasVindas,
+      prompt_instrucoes_vendas: promptInstrucoes,
+      taxa_entrega_padrao_fallback: safeFallback,
+    });
+
+    setSavingConfig(false);
+
+    if (!res.ok || !res.data) {
+      setErrorState(
+        res.error || { message: 'Erro ao salvar configurações.', details: null }
+      );
+      return;
+    }
+
+    applyConfigToForm(res.data);
+    onConfigChanged();
+    toast.success(successMsg);
+  };
+
+  const handlePhotoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Selecione um arquivo de imagem válido (JPG, PNG, WebP).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 220;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.84);
+        setFotoPerfilUrl(compressed);
+        setPreviewAvatarError(false);
+        toast.success('Logo carregada! Clique em Salvar para publicar.');
+      };
+      img.onerror = () => {
+        toast.error('Não foi possível processar esta imagem.');
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleInsertVariable = (token: string) => {
+    const targetMap: Record<
+      WhatsAppTemplateKey,
+      {
+        value: string;
+        setter: React.Dispatch<React.SetStateAction<string>>;
+        ref: React.RefObject<HTMLTextAreaElement | null>;
+      }
+    > = {
+      confirmacao: {
+        value: msgConfirmacao,
+        setter: setMsgConfirmacao,
+        ref: waConfirmacaoRef,
+      },
+      em_rota: {
+        value: msgEmRota,
+        setter: setMsgEmRota,
+        ref: waEmRotaRef,
+      },
+      proxima: {
+        value: msgProxima,
+        setter: setMsgProxima,
+        ref: waProximaRef,
+      },
+      entregue: {
+        value: msgEntregue,
+        setter: setMsgEntregue,
+        ref: waEntregueRef,
+      },
+    };
+
+    const current = targetMap[activeWaField];
+    const el = current.ref.current;
+    if (el && typeof el.selectionStart === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd ?? start;
+      const next =
+        current.value.slice(0, start) + token + current.value.slice(end);
+      current.setter(next);
+      requestAnimationFrame(() => {
+        el.focus();
+        const caret = start + token.length;
+        el.setSelectionRange(caret, caret);
+      });
+    } else {
+      current.setter((prev) =>
+        prev ? `${prev}${prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '}${token}` : token
+      );
+    }
+  };
+
+  const handleSaveWhatsappTemplates = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWaTemplates(true);
+    setErrorState(null);
+
+    const res = await saveWhatsappTemplates({
+      msg_whatsapp_confirmacao: msgConfirmacao,
+      msg_whatsapp_em_rota: msgEmRota,
+      msg_whatsapp_proxima: msgProxima,
+      msg_whatsapp_entregue: msgEntregue,
+    });
+
+    setSavingWaTemplates(false);
+
+    if (!res.ok || !res.data) {
+      setErrorState(
+        res.error || {
+          message: 'Erro ao salvar modelos de mensagem do WhatsApp.',
+          details: null,
+        }
+      );
+      return;
+    }
+
+    setMsgConfirmacao(res.data.msg_whatsapp_confirmacao);
+    setMsgEmRota(res.data.msg_whatsapp_em_rota);
+    setMsgProxima(res.data.msg_whatsapp_proxima);
+    setMsgEntregue(res.data.msg_whatsapp_entregue);
+    setSavedWaFeedback(true);
+    toast.success('Os 4 modelos de WhatsApp foram salvos!');
+    setTimeout(() => setSavedWaFeedback(false), 3000);
+  };
+
+  const handleAddTaxa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const valorNum = Number(String(newTaxaValor || '0').replace(',', '.'));
+    if (!newBairro.trim()) {
+      toast.error('Informe o nome do bairro ou região.');
+      return;
+    }
+    if (!Number.isFinite(valorNum) || valorNum < 0) {
+      toast.error('Informe um valor de taxa válido.');
+      return;
+    }
+
+    setSavingTaxa(true);
+    const res = await saveTaxaEntregaBairro({
+      bairro_ou_regiao: newBairro,
+      valor_taxa: valorNum,
+    });
+    setSavingTaxa(false);
+
+    if (!res.ok || !res.data) {
+      setErrorState(
+        res.error || { message: 'Não foi possível adicionar a taxa do bairro.', details: null }
+      );
+      return;
+    }
+
+    setTaxas((prev) =>
+      [...prev, res.data!].sort((a, b) =>
+        a.bairro_ou_regiao.localeCompare(b.bairro_ou_regiao, 'pt-BR')
+      )
+    );
+    setNewBairro('');
+    setNewTaxaValor('');
+    toast.success(`Taxa para "${res.data.bairro_ou_regiao}" adicionada!`);
+  };
+
+  const handleStartEditTaxa = (item: TaxaEntregaBairro) => {
+    setEditingTaxaId(item.id);
+    setEditingBairroNome(item.bairro_ou_regiao);
+    setEditingBairroValor(item.valor_taxa > 0 ? String(item.valor_taxa) : '');
+  };
+
+  const handleSaveEditTaxa = async (id: string) => {
+    const valorNum = Number(String(editingBairroValor || '0').replace(',', '.'));
+    if (!editingBairroNome.trim()) {
+      toast.error('O nome do bairro não pode ficar vazio.');
+      return;
+    }
+    if (!Number.isFinite(valorNum) || valorNum < 0) {
+      toast.error('Informe um valor válido.');
+      return;
+    }
+
+    setSavingTaxa(true);
+    const res = await saveTaxaEntregaBairro({
+      id,
+      bairro_ou_regiao: editingBairroNome,
+      valor_taxa: valorNum,
+    });
+    setSavingTaxa(false);
+
+    if (!res.ok || !res.data) {
+      setErrorState(
+        res.error || { message: 'Não foi possível atualizar a taxa.', details: null }
+      );
+      return;
+    }
+
+    setTaxas((prev) =>
+      prev
+        .map((t) => (t.id === id ? res.data! : t))
+        .sort((a, b) => a.bairro_ou_regiao.localeCompare(b.bairro_ou_regiao, 'pt-BR'))
+    );
+    setEditingTaxaId(null);
+    toast.success('Taxa atualizada!');
+  };
+
+  const handleDeleteTaxa = async (item: TaxaEntregaBairro) => {
+    setDeletingTaxaId(item.id);
+    const res = await deleteTaxaEntregaBairro(item.id);
+    setDeletingTaxaId(null);
+
+    if (!res.ok) {
+      setErrorState(
+        res.error || { message: 'Erro ao remover taxa do bairro.', details: null }
+      );
+      return;
+    }
+
+    setTaxas((prev) => prev.filter((t) => t.id !== item.id));
+    toast.success(`Taxa de "${item.bairro_ou_regiao}" removida.`);
+  };
+
+  const handleCopyLink = async (key: string, url: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedKey(key);
+      toast.success(`Link de ${label} copiado!`);
+      setTimeout(() => {
+        setCopiedKey((curr) => (curr === key ? null : curr));
+      }, 2200);
+    } catch {
+      toast.error('Não foi possível copiar automaticamente.');
+    }
+  };
+
+  const handleSaveBaseAddress = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveBaseAddress(baseAddress);
+    setSavedBaseFeedback(true);
+    toast.success(
+      baseAddress.trim()
+        ? 'Endereço base da Rota Inteligente salvo!'
+        : 'Endereço base limpo.'
+    );
+    setTimeout(() => setSavedBaseFeedback(false), 2500);
+  };
+
+  const buildPublicLink = (slug: string, param: 'loja' | 'atendimento') =>
+    `${appOrigin}/?${param}=${encodeURIComponent(slug)}`;
+
+  const storePublicUrl = buildPublicLink('loja', linkParamMode);
+
+  const activeFieldLabel =
+    activeWaField === 'confirmacao'
+      ? 'Confirmação'
+      : activeWaField === 'em_rota'
+      ? 'Em Rota'
+      : activeWaField === 'proxima'
+      ? 'Próxima Entrega'
+      : 'Entregue';
+
+  return (
+    <div className="w-full max-w-full space-y-3 overflow-x-clip">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Settings className="w-4 h-4 text-primary shrink-0" />
+            <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-ink truncate">
+              Configurações do Sistema
+            </h1>
+          </div>
+          <p className="text-[11px] text-muted truncate">
+            Loja virtual, IA, WhatsApp, taxas por bairro, equipe e endereço base
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setPreviewSlug('loja');
+            setPreviewOpen(true);
+          }}
+          leftIcon={<FlaskConical className="w-3.5 h-3.5 text-primary" />}
+        >
+          Simular Chat
+        </Button>
+      </div>
+
+      {/* 5 Compact Horizontal Tabs */}
+      <div
+        role="tablist"
+        aria-label="Central de Configurações"
+        className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto no-scrollbar"
+      >
+        {SETTINGS_TABS.map((tab) => {
+          const active = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.key)}
+              className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 flex-1 ${
+                active
+                  ? 'gema-gradient text-white shadow-xs'
+                  : 'text-muted hover:text-ink hover:bg-surface-2'
+              }`}
+            >
+              {tab.icon}
+              <span className="sm:hidden">{tab.shortLabel}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <SupabaseErrorAlert
+        error={errorState}
+        onDismiss={() => setErrorState(null)}
+      />
+
+      {loading && activeTab !== 'equipe' ? (
+        <GemaCard padding="md" className="text-center py-8">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-muted">
+            <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+            <span>Carregando configurações...</span>
+          </div>
+        </GemaCard>
+      ) : null}
+
+      {/* TAB 1: LOJA & LINKS */}
+      {!loading && activeTab === 'loja' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-start">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void persistStoreAndAiConfig('Dados da loja virtual salvos!');
+            }}
+            className="xl:col-span-7 space-y-3"
+          >
+            <GemaCard padding="sm" className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                    <Store className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-ink truncate">
+                      Identidade da Loja Virtual
+                    </h2>
+                    <p className="text-[11px] text-muted truncate">
+                      Cabeçalho exibido ao cliente no link de atendimento
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Nome da Loja / Atendente
+                  </label>
+                  <input
+                    type="text"
+                    value={nomeAtendente}
+                    onChange={(e) => setNomeAtendente(e.target.value)}
+                    placeholder="Ex: Sabor Caipira · Oficial"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Telefone no Cabeçalho
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={telefoneContato}
+                    onChange={(e) => setTelefoneContato(e.target.value)}
+                    placeholder="Ex: (41) 99999-9999"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                  Slogan da Loja (Subtítulo do Cabeçalho)
+                </label>
+                <input
+                  type="text"
+                  value={slogan}
+                  onChange={(e) => setSlogan(e.target.value)}
+                  placeholder="Ex: Entrega rápida e atendimento direto"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                />
+              </div>
+
+              {/* Foto / Logo + Live Preview */}
+              <div className="p-3 rounded-xl border border-border bg-surface-2/60 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Foto / Logo (`foto_perfil_url`)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePhotoFileUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>Enviar Logo</span>
+                    </button>
+                    {fotoPerfilUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFotoPerfilUrl('');
+                          setPreviewAvatarError(false);
+                        }}
+                        className="h-7 px-2 rounded-lg border border-border bg-surface text-muted hover:text-rose-500 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Limpar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={fotoPerfilUrl}
+                  onChange={(e) => {
+                    setFotoPerfilUrl(e.target.value);
+                    setPreviewAvatarError(false);
+                  }}
+                  placeholder="https://... (cole a URL da logo ou envie um arquivo)"
+                  className="w-full h-9 px-3 rounded-xl bg-surface border border-border text-base sm:text-xs text-ink outline-none focus:border-primary"
+                />
+
+                {/* Real-time Preview */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Preview em Tempo Real
+                  </span>
+                  <div className="rounded-xl overflow-hidden border border-border shadow-xs">
+                    <div className="bg-[#075E54] text-white px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {fotoPerfilUrl && !previewAvatarError ? (
+                          <img
+                            src={fotoPerfilUrl}
+                            alt={nomeAtendente || 'Preview'}
+                            onError={() => setPreviewAvatarError(true)}
+                            className="w-9 h-9 rounded-full object-cover border border-white/20 shrink-0 bg-emerald-800"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-emerald-600 border border-white/20 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
+                            {(nomeAtendente || 'AT')
+                              .trim()
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0]?.toUpperCase() || '')
+                              .join('') || 'AT'}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <p className="text-xs sm:text-sm font-bold leading-tight truncate">
+                              {nomeAtendente.trim() || 'Atendimento Oficial'}
+                            </p>
+                            <BadgeCheck className="w-3.5 h-3.5 text-white fill-[#1D9BF0] shrink-0" />
+                          </div>
+                          <p className="text-[11px] text-emerald-200 leading-tight truncate mt-0.5">
+                            {slogan.trim() || 'online'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-white/80 shrink-0">
+                        {cleanPhoneDigits(telefoneContato).length >= 8 && (
+                          <Phone className="w-3.5 h-3.5" />
+                        )}
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="submit"
+                  variant="gradient"
+                  size="md"
+                  loading={savingConfig}
+                  leftIcon={<Save className="w-4 h-4" />}
+                  className="w-full sm:w-auto"
+                >
+                  {savingConfig ? 'Salvando...' : 'Salvar Identidade da Loja'}
+                </Button>
+              </div>
+            </GemaCard>
+          </form>
+
+          {/* Exclusive Links Generator */}
+          <div className="xl:col-span-5">
+            <GemaCard padding="sm" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Link2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-ink truncate">
+                      Gerador de Links Exclusivos
+                    </h2>
+                    <p className="text-[11px] text-muted truncate">
+                      Vincula vendas ao vendedor automaticamente
+                    </p>
+                  </div>
+                </div>
+
+                {/* Format switch: ?loja= vs ?atendimento= */}
+                <div className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-border">
+                  {(['loja', 'atendimento'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setLinkParamMode(mode)}
+                      className={`h-6 px-2 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                        linkParamMode === mode
+                          ? 'bg-primary text-white'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      ?{mode}=
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Store General Link */}
+              <div className="p-2.5 rounded-xl bg-primary-soft/45 border border-primary/20 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Badge tone="purple">Loja Geral</Badge>
+                    <span className="text-xs font-bold text-ink truncate">
+                      Atendimento Principal
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewSlug('loja');
+                      setPreviewOpen(true);
+                    }}
+                    className="text-[11px] font-bold text-primary hover:underline cursor-pointer shrink-0"
+                  >
+                    Simular
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    readOnly
+                    value={storePublicUrl}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-surface border border-border text-[11px] font-mono text-ink"
+                  />
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void handleCopyLink(
+                        `loja-${linkParamMode}`,
+                        storePublicUrl,
+                        'Loja Geral'
+                      )
+                    }
+                    leftIcon={
+                      copiedKey === `loja-${linkParamMode}` ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )
+                    }
+                    className="h-8 px-2.5 text-xs"
+                  >
+                    {copiedKey === `loja-${linkParamMode}` ? 'Copiado' : 'Copiar'}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Per-Seller Links */}
+              {sellers.length === 0 ? (
+                <p className="text-xs text-muted text-center py-3">
+                  Nenhum vendedor ativo cadastrado.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
+                  {sellers.map((seller) => {
+                    const urlLoja = buildPublicLink(seller.slug, 'loja');
+                    const urlAtend = buildPublicLink(seller.slug, 'atendimento');
+                    const activeUrl = linkParamMode === 'loja' ? urlLoja : urlAtend;
+                    const copyKey = `${seller.id}-${linkParamMode}`;
+                    const isCopied = copiedKey === copyKey;
+                    return (
+                      <div
+                        key={seller.id}
+                        className="p-2.5 rounded-xl bg-surface-2 border border-border space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <UserCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            <span className="text-xs font-bold text-ink truncate">
+                              {seller.nome}
+                            </span>
+                            <span className="text-[10px] font-mono text-muted truncate">
+                              ({seller.slug})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewSlug(seller.slug);
+                                setPreviewOpen(true);
+                              }}
+                              className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                            >
+                              Simular
+                            </button>
+                            <a
+                              href={`${activeUrl}&teste=1`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Abrir teste em nova aba"
+                              className="text-muted hover:text-ink"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            readOnly
+                            value={activeUrl}
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-surface border border-border text-[11px] font-mono text-muted"
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              void handleCopyLink(copyKey, activeUrl, seller.nome)
+                            }
+                            leftIcon={
+                              isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )
+                            }
+                            className="h-8 px-2.5 text-xs"
+                          >
+                            {isCopied ? 'Copiado' : 'Copiar'}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </GemaCard>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: ATENDIMENTO IA */}
+      {!loading && activeTab === 'ia' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void persistStoreAndAiConfig('Configurações de Atendimento IA salvas!');
+          }}
+        >
+          <GemaCard padding="sm" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                  <Bot className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-ink truncate">
+                    Inteligência Artificial (Google Gemini)
+                  </h2>
+                  <p className="text-[11px] text-muted truncate">
+                    Controle o comportamento do vendedor virtual e mensagens iniciais
+                  </p>
+                </div>
+              </div>
+              <Badge tone={usarIaGoogle ? 'success' : 'neutral'}>
+                {usarIaGoogle ? 'IA Ativa' : 'Fluxo Guiado'}
+              </Badge>
+            </div>
+
+            {/* Toggle IA */}
+            <div className="p-3 rounded-xl border border-border bg-surface-2/70 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-ink">
+                  Ativar Atendimento com IA Gemini
+                </p>
+                <p className="text-[11px] text-muted mt-0.5 leading-snug">
+                  {usarIaGoogle
+                    ? 'Ligado: conversa natural seguindo o roteiro abaixo com estoque e taxas em tempo real.'
+                    : 'Desligado: cliente escolhe produto e bairro por botões guiados.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={usarIaGoogle}
+                onClick={() => setUsarIaGoogle((prev) => !prev)}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                  usarIaGoogle ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition duration-200 ${
+                    usarIaGoogle ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Server API Key Status + Model Selector */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="p-3 rounded-xl border border-border bg-surface-2/60 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted inline-flex items-center gap-1">
+                    <KeyRound className="w-3.5 h-3.5 text-primary" />
+                    Chave da API Gemini (Servidor)
+                  </span>
+                  <Badge
+                    tone={
+                      geminiConfigured === true
+                        ? 'success'
+                        : geminiConfigured === false
+                        ? 'warning'
+                        : 'neutral'
+                    }
+                  >
+                    {geminiConfigured === true
+                      ? 'Configurada'
+                      : geminiConfigured === false
+                      ? 'Pendente'
+                      : 'Verificando'}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted leading-relaxed">
+                  Por segurança, a chave <span className="font-mono text-ink">GEMINI_API_KEY</span> é
+                  mantida exclusivamente nas variáveis de ambiente do servidor (<span className="font-mono">/api/gemini/chat</span>).
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                  Modelo de IA Preferencial (`modelo_ia`)
+                </label>
+                <select
+                  value={modeloIa}
+                  onChange={(e) => setModeloIa(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-semibold text-ink outline-none focus:border-primary"
+                >
+                  {MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-muted">
+                  Modelo utilizado nas conversas automáticas de venda.
+                </p>
+              </div>
+            </div>
+
+            {/* Welcome Message */}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                Mensagem de Boas-vindas
+              </label>
+              <textarea
+                rows={2}
+                value={mensagemBoasVindas}
+                onChange={(e) => setMensagemBoasVindas(e.target.value)}
+                placeholder="Primeira mensagem exibida ao abrir o link..."
+                className="w-full px-3 py-2 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary resize-y"
+              />
+            </div>
+
+            {/* Prompt / Script */}
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                  Roteiro / Prompt de Vendas (`prompt_instrucoes_vendas`)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPromptInstrucoes(DEFAULT_SALES_PROMPT)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Restaurar padrão</span>
+                </button>
+              </div>
+              <textarea
+                rows={7}
+                value={promptInstrucoes}
+                onChange={(e) => setPromptInstrucoes(e.target.value)}
+                placeholder="Descreva o tom de voz e regras de atendimento..."
+                className="w-full px-3 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink leading-relaxed outline-none focus:border-primary resize-y"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-1">
+              <Button
+                type="submit"
+                variant="gradient"
+                size="md"
+                loading={savingConfig}
+                leftIcon={<Save className="w-4 h-4" />}
+              >
+                {savingConfig ? 'Salvando...' : 'Salvar Atendimento IA'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => {
+                  setPreviewSlug('loja');
+                  setPreviewOpen(true);
+                }}
+                leftIcon={<FlaskConical className="w-4 h-4 text-primary" />}
+              >
+                Testar Chat Agora
+              </Button>
+            </div>
+          </GemaCard>
+        </form>
+      )}
+
+      {/* TAB 3: MENSAGENS WHATSAPP (4 MODELOS) */}
+      {!loading && activeTab === 'whatsapp' && (
+        <form onSubmit={handleSaveWhatsappTemplates}>
+          <GemaCard padding="sm" className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-ink truncate">
+                    Modelos de Mensagens WhatsApp
+                  </h2>
+                  <p className="text-[11px] text-muted truncate">
+                    4 templates para cada etapa da entrega
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMsgConfirmacao(DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao);
+                  setMsgEmRota(DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota);
+                  setMsgProxima(DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima);
+                  setMsgEntregue(DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Restaurar padrões</span>
+              </button>
+            </div>
+
+            {/* Clickable Variables */}
+            <div className="p-2.5 rounded-xl bg-surface-2 border border-border space-y-1.5">
+              <span className="block text-[11px] font-bold text-muted uppercase tracking-wide">
+                Inserir variável em ({activeFieldLabel}):
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {WA_VARIABLES.map((v) => (
+                  <button
+                    key={v.token}
+                    type="button"
+                    title={v.desc}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleInsertVariable(v.token)}
+                    className="h-7 px-2 rounded-lg bg-surface hover:bg-primary-soft border border-border hover:border-primary/40 text-[11px] font-mono font-bold text-primary cursor-pointer transition-colors"
+                  >
+                    {v.token}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                  1. Confirmação (`msg_whatsapp_confirmacao`)
+                </label>
+                <textarea
+                  ref={waConfirmacaoRef}
+                  rows={4}
+                  value={msgConfirmacao}
+                  onFocus={() => setActiveWaField('confirmacao')}
+                  onChange={(e) => setMsgConfirmacao(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                    activeWaField === 'confirmacao'
+                      ? 'border-primary ring-2 ring-primary/20'
+                      : 'border-border'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                  2. Em Rota (`msg_whatsapp_em_rota`)
+                </label>
+                <textarea
+                  ref={waEmRotaRef}
+                  rows={4}
+                  value={msgEmRota}
+                  onFocus={() => setActiveWaField('em_rota')}
+                  onChange={(e) => setMsgEmRota(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                    activeWaField === 'em_rota'
+                      ? 'border-primary ring-2 ring-primary/20'
+                      : 'border-border'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                  3. Próxima Entrega (`msg_whatsapp_proxima`)
+                </label>
+                <textarea
+                  ref={waProximaRef}
+                  rows={4}
+                  value={msgProxima}
+                  onFocus={() => setActiveWaField('proxima')}
+                  onChange={(e) => setMsgProxima(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                    activeWaField === 'proxima'
+                      ? 'border-primary ring-2 ring-primary/20'
+                      : 'border-border'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                  4. Entregue (`msg_whatsapp_entregue`)
+                </label>
+                <textarea
+                  ref={waEntregueRef}
+                  rows={4}
+                  value={msgEntregue}
+                  onFocus={() => setActiveWaField('entregue')}
+                  onChange={(e) => setMsgEntregue(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                    activeWaField === 'entregue'
+                      ? 'border-primary ring-2 ring-primary/20'
+                      : 'border-border'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div className="pt-1 flex items-center justify-end">
+              <Button
+                type="submit"
+                variant="gradient"
+                size="md"
+                loading={savingWaTemplates}
+                leftIcon={
+                  savedWaFeedback ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )
+                }
+                className="w-full sm:w-auto"
+              >
+                {savingWaTemplates
+                  ? 'Salvando...'
+                  : savedWaFeedback
+                  ? 'Modelos Salvos!'
+                  : 'Salvar 4 Modelos de WhatsApp'}
+              </Button>
+            </div>
+          </GemaCard>
+        </form>
+      )}
+
+      {/* TAB 4: TAXAS POR BAIRRO */}
+      {!loading && activeTab === 'taxas' && (
+        <div className="space-y-3">
+          {/* Fallback Default Fee */}
+          <GemaCard padding="sm" className="space-y-2.5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void persistStoreAndAiConfig('Taxa padrão fallback atualizada!');
+              }}
+              className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5"
+            >
+              <div className="flex-1 min-w-0 space-y-1">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                  Taxa de Entrega Padrão (Fallback)
+                </label>
+                <p className="text-[11px] text-muted">
+                  Aplicada automaticamente quando o bairro do cliente não estiver cadastrado abaixo.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={taxaFallbackInput}
+                  onChange={(e) => setTaxaFallbackInput(e.target.value)}
+                  placeholder="10,00"
+                  className="w-28 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                />
+                <Button
+                  type="submit"
+                  variant="gradient"
+                  size="md"
+                  loading={savingConfig}
+                  leftIcon={<Save className="w-4 h-4" />}
+                  className="h-10"
+                >
+                  Salvar Padrão
+                </Button>
+              </div>
+            </form>
+          </GemaCard>
+
+          {/* Neighborhood Fees CRUD */}
+          <GemaCard padding="sm" className="space-y-3">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                  <MapPin className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-ink truncate">
+                    Taxas por Bairro (`taxas_entrega_bairros`)
+                  </h2>
+                  <p className="text-[11px] text-muted">
+                    {taxas.length} {taxas.length === 1 ? 'região' : 'regiões'} cadastradas
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddTaxa} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <input
+                type="text"
+                value={newBairro}
+                onChange={(e) => setNewBairro(e.target.value)}
+                placeholder="Bairro ou região (ex: Centro)"
+                className="sm:col-span-6 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                inputMode="decimal"
+                value={newTaxaValor}
+                onChange={(e) => setNewTaxaValor(e.target.value)}
+                placeholder="Taxa (Ex: 8,00)"
+                className="sm:col-span-3 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                loading={savingTaxa}
+                leftIcon={<Plus className="w-4 h-4" />}
+                className="sm:col-span-3 h-10"
+              >
+                Adicionar
+              </Button>
+            </form>
+
+            {taxas.length === 0 ? (
+              <div className="p-4 rounded-xl bg-surface-2 border border-dashed border-border text-xs text-muted text-center">
+                Nenhum bairro cadastrado ainda. Usando fallback de{' '}
+                <strong className="text-ink">
+                  {formatBRL(Number(String(taxaFallbackInput || '0').replace(',', '.')) || 0)}
+                </strong>
+                .
+              </div>
+            ) : (
+              <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
+                {taxas.map((item) => {
+                  const isEditing = editingTaxaId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-3 py-2 bg-surface flex items-center justify-between gap-2"
+                    >
+                      {isEditing ? (
+                        <div className="flex-1 flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={editingBairroNome}
+                            onChange={(e) => setEditingBairroNome(e.target.value)}
+                            className="flex-1 min-w-[120px] h-9 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-sm text-ink"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            inputMode="decimal"
+                            value={editingBairroValor}
+                            onChange={(e) => setEditingBairroValor(e.target.value)}
+                            placeholder="0,00"
+                            className="w-24 h-9 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveEditTaxa(item.id)}
+                            disabled={savingTaxa}
+                            className="h-8 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Salvar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTaxaId(null)}
+                            className="h-8 px-2 rounded-lg bg-surface-2 text-muted text-xs font-semibold cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="text-xs sm:text-sm font-semibold text-ink truncate">
+                            {item.bairro_ou_regiao}
+                          </p>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-xs sm:text-sm font-bold font-mono-num text-primary mr-1">
+                              {formatBRL(item.valor_taxa)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditTaxa(item)}
+                              aria-label={`Editar ${item.bairro_ou_regiao}`}
+                              className="p-1.5 rounded-lg text-muted hover:text-ink hover:bg-surface-2 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteTaxa(item)}
+                              disabled={deletingTaxaId === item.id}
+                              aria-label={`Excluir ${item.bairro_ou_regiao}`}
+                              className="p-1.5 rounded-lg text-muted hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </GemaCard>
+        </div>
+      )}
+
+      {/* TAB 5: EQUIPE & BASE */}
+      {activeTab === 'equipe' && (
+        <div className="space-y-4">
+          {/* Base Address for Route Optimizer (gema_endereco_base) */}
+          <GemaCard padding="sm" className="space-y-2.5">
+            <div className="flex items-center gap-2 pb-2 border-b border-border">
+              <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                <Compass className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-ink truncate">
+                  Endereço Base da Rota Inteligente
+                </h2>
+                <p className="text-[11px] text-muted truncate">
+                  Ponto fixo padrão de partida e retorno das entregas (`gema_endereco_base`)
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleSaveBaseAddress}
+              className="flex flex-col sm:flex-row sm:items-center gap-2"
+            >
+              <input
+                type="text"
+                value={baseAddress}
+                onChange={(e) => {
+                  setBaseAddress(e.target.value);
+                  if (savedBaseFeedback) setSavedBaseFeedback(false);
+                }}
+                placeholder="Ex: Rua XV de Novembro, 1000 - Centro, Curitiba - PR"
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="submit"
+                  variant="gradient"
+                  size="md"
+                  leftIcon={
+                    savedBaseFeedback ? (
+                      <Check className="w-4 h-4" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )
+                  }
+                  className="h-10 flex-1 sm:flex-initial"
+                >
+                  {savedBaseFeedback ? 'Salvo!' : 'Salvar Base'}
+                </Button>
+                {baseAddress.trim() && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    onClick={() => {
+                      setBaseAddress('');
+                      saveBaseAddress('');
+                      toast.success('Endereço base removido.');
+                    }}
+                    className="h-10 px-3"
+                  >
+                    Limpar
+                  </Button>
+                )}
+              </div>
+            </form>
+          </GemaCard>
+
+          {/* Team, Permissions & Audit */}
+          <GemaCard padding="sm" className="space-y-3">
+            <div className="flex items-center gap-2 pb-2 border-b border-border">
+              <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-ink truncate">
+                  Equipe, Permissões &amp; Auditoria
+                </h2>
+                <p className="text-[11px] text-muted truncate">
+                  Gestão de vendedores, entregadores, administradores e histórico
+                </p>
+              </div>
+            </div>
+
+            <TeamManagementPanel
+              currentUser={currentUser}
+              active={activeTab === 'equipe'}
+              onConfigChanged={onConfigChanged}
+            />
+          </GemaCard>
+        </div>
+      )}
+
+      {/* Chat Simulation Modal */}
+      <ModalShell
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        title="Simulação Interna do Chat de Vendas"
+        subtitle={`Link ativo: /?${linkParamMode}=${previewSlug}&teste=1`}
+        icon={<FlaskConical className="w-5 h-5" />}
+        headerTone="gradient"
+        maxWidth="2xl"
+      >
+        <PublicChatOrderView
+          atendimentoSlug={previewSlug}
+          isTestMode={true}
+          embedded={true}
+          onClosePreview={() => setPreviewOpen(false)}
+        />
+      </ModalShell>
+    </div>
+  );
+};

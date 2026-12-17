@@ -3,13 +3,13 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Eye,
   Filter,
   Package,
   Plus,
-  Receipt,
   RotateCcw,
   Search,
   Truck,
@@ -37,7 +37,6 @@ import {
   EMPTY_FINANCEIRO_VALOR_ESTOQUE,
   estornarLancamentoFinanceiro,
   fetchFinanceiroExtrato,
-  fetchFinanceiroResultadoEntregas,
   fetchFinanceiroSaldos,
   fetchFinanceiroSaldosFiado,
   fetchFinanceiroValorEstoque,
@@ -48,7 +47,6 @@ import {
   FinancialAccount,
   FinanceiroComissaoSemanal,
   FinanceiroExtratoItem,
-  FinanceiroResultadoEntrega,
   FinanceiroSaldoFiado,
   FinanceiroSaldos,
   FinanceiroValorEstoque,
@@ -63,11 +61,9 @@ import {
 } from '../components/SupabaseErrorAlert';
 import { GemaCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
-import { Badge } from '../components/ui/Badge';
 import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
-import { AdminAIChatPanel } from '../components/AdminAIChatPanel';
 
 interface FinanceViewProps {
   refreshTrigger: number;
@@ -77,12 +73,7 @@ interface FinanceViewProps {
   onOpenResellers: () => void;
 }
 
-type FinanceSubTab =
-  | 'extrato'
-  | 'vendedores'
-  | 'fiado'
-  | 'despesas'
-  | 'atendimento_ia';
+type FinanceSubTab = 'extrato' | 'fiado' | 'vendedores';
 type AccountFilter = 'todas' | 'mercadorias' | 'entregas' | 'pendente';
 type TypeFilter = 'todos' | 'entrada' | 'saida' | 'estorno';
 type ExtractPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
@@ -142,9 +133,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   );
   const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
-  const [resultadosEntrega, setResultadosEntrega] = useState<
-    FinanceiroResultadoEntrega[]
-  >([]);
   const [sellerWeeklyRows, setSellerWeeklyRows] = useState<FinanceiroComissaoSemanal[]>(
     []
   );
@@ -155,7 +143,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
 
-  // Navigation & filters
+  // 3 focused tabs only: Caixa & Extrato | Fiado / A Receber | Vendedores & Comissões
   const [activeSubTab, setActiveSubTab] = useState<FinanceSubTab>('extrato');
   const [accountFilter, setAccountFilter] = useState<AccountFilter>('todas');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('todos');
@@ -165,6 +153,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [customEnd, setCustomEnd] = useState(todayISO());
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [showPendingLegacy, setShowPendingLegacy] = useState(false);
   const sectionAnchorRef = useRef<HTMLDivElement | null>(null);
 
   // Modal: Novo Lançamento (Despesa / Entrada)
@@ -229,7 +218,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         estoqueRes,
         extratoRes,
         fiadoRes,
-        entregasRes,
         pedRes,
         sellersRes,
       ] = await Promise.all([
@@ -238,7 +226,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         fetchFinanceiroValorEstoque(),
         fetchFinanceiroExtrato({ limit: 400 }),
         fetchFinanceiroSaldosFiado(),
-        fetchFinanceiroResultadoEntregas({ limit: 300 }),
         supabase
           .from('pedidos')
           .select('id, cliente_nome, data_entrega, status')
@@ -266,10 +253,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         setSupabaseError(fiadoRes.error);
         return;
       }
-      if (!entregasRes.ok && entregasRes.error) {
-        setSupabaseError(entregasRes.error);
-        return;
-      }
 
       setSupabaseError(null);
       setCanOperateRPC(podeOpRes.ok ? Boolean(podeOpRes.data) : false);
@@ -277,7 +260,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setValorEstoque(estoqueRes.data || EMPTY_FINANCEIRO_VALOR_ESTOQUE);
       setExtrato(extratoRes.data || []);
       setSaldosFiado(fiadoRes.data || []);
-      setResultadosEntrega(entregasRes.data || []);
       setSellerWeeklyRows(sellersRes.ok ? sellersRes.data || [] : []);
       if (!pedRes.error && pedRes.data) {
         setLinkableOrders(
@@ -305,11 +287,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   const pendingClassificationRows = useMemo(
     () => extrato.filter((item) => !item.conta_financeira),
-    [extrato]
-  );
-
-  const expenseRows = useMemo(
-    () => extrato.filter((item) => item.tipo === 'saida' && !item.ja_estornado),
     [extrato]
   );
 
@@ -359,11 +336,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       periodFilter === 'todos'
         ? null
         : periodFilter === 'personalizado'
-        ? {
-            start: customStart <= customEnd ? customStart : customEnd,
-            end: customStart <= customEnd ? customEnd : customStart,
-          }
-        : getPeriodRange(periodFilter);
+          ? {
+              start: customStart <= customEnd ? customStart : customEnd,
+              end: customStart <= customEnd ? customEnd : customStart,
+            }
+          : getPeriodRange(periodFilter);
 
     return extrato.filter((item) => {
       if (accountFilter === 'mercadorias' && item.conta_financeira !== 'mercadorias') {
@@ -587,19 +564,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     [saldosFiado]
   );
 
-  const deliveryTotals = useMemo(() => {
-    return resultadosEntrega.reduce(
-      (acc, r) => {
-        if (r.status === 'cancelado') return acc;
-        acc.taxas += Number(r.taxa_entrega_cobrada) || 0;
-        acc.custos += Number(r.custo_real_entrega) || 0;
-        acc.resultado += Number(r.resultado_entrega) || 0;
-        return acc;
-      },
-      { taxas: 0, custos: 0, resultado: 0 }
-    );
-  }, [resultadosEntrega]);
-
   if (!canViewFinance) {
     return (
       <GemaCard className="px-4 py-8 text-center">
@@ -622,46 +586,32 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const navTabs: {
     id: FinanceSubTab;
     label: string;
+    shortLabel: string;
     badge?: string;
     icon: React.ReactNode;
   }[] = [
     {
       id: 'extrato',
       label: 'Caixa & Extrato',
+      shortLabel: 'Caixa',
       badge: String(extrato.length),
-      icon: <Wallet className="w-3.5 h-3.5" />,
+      icon: <Wallet className="w-3.5 h-3.5 shrink-0" />,
+    },
+    {
+      id: 'fiado',
+      label: 'Fiado / A Receber',
+      shortLabel: 'Fiado',
+      badge: String(openFiadoList.length),
+      icon: <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />,
     },
     ...(isAdmin
       ? [
           {
             id: 'vendedores' as FinanceSubTab,
-            label: 'Vendedores',
+            label: 'Vendedores & Comissões',
+            shortLabel: 'Comissões',
             badge: String(sellerOverview.ativos),
-            icon: <Users className="w-3.5 h-3.5" />,
-          },
-        ]
-      : []),
-    {
-      id: 'fiado',
-      label: 'Fiado',
-      badge: String(openFiadoList.length),
-      icon: <ArrowUpRight className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'despesas',
-      label: 'Despesas',
-      badge:
-        pendingClassificationRows.length > 0
-          ? `${pendingClassificationRows.length}!`
-          : String(expenseRows.length),
-      icon: <Receipt className="w-3.5 h-3.5" />,
-    },
-    ...(isAdmin
-      ? [
-          {
-            id: 'atendimento_ia' as FinanceSubTab,
-            label: 'Atendimento IA',
-            icon: <Bot className="w-3.5 h-3.5" />,
+            icon: <Users className="w-3.5 h-3.5 shrink-0" />,
           },
         ]
       : []),
@@ -673,10 +623,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-ink truncate">
-            Financeiro — Contas Separadas
+            Financeiro — Caixa &amp; Comissões
           </h1>
           <p className="text-[11px] text-muted truncate">
-            Mercadorias, Entregas, Comissões e Fiado
+            Contas Mercadorias/Entregas, Fiado e Comissões
           </p>
         </div>
 
@@ -686,21 +636,21 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <>
                 <Button
                   size="sm"
+                  variant="outline"
+                  onClick={() => openMovementModal('entrada', 'mercadorias')}
+                  className="h-8 px-2.5 text-xs"
+                  leftIcon={<Plus className="w-3.5 h-3.5 text-emerald-500" />}
+                >
+                  Entrada
+                </Button>
+                <Button
+                  size="sm"
                   variant="secondary"
                   onClick={() => openMovementModal('saida', 'entregas')}
                   className="h-8 px-2.5 text-xs"
                   leftIcon={<Plus className="w-3.5 h-3.5 text-danger" />}
                 >
                   Despesa
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openMovementModal('entrada', 'mercadorias')}
-                  className="h-8 px-2.5 text-xs"
-                  leftIcon={<Plus className="w-3.5 h-3.5 text-primary" />}
-                >
-                  Entrada
                 </Button>
               </>
             )}
@@ -724,7 +674,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* Compact Horizontal Top Tabs */}
+      {/* 3 Compact Horizontal Tabs */}
       <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
         {navTabs.map((tab) => {
           const active = activeSubTab === tab.id;
@@ -740,7 +690,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               }`}
             >
               {tab.icon}
-              <span>{tab.label}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
+              <span className="sm:hidden">{tab.shortLabel}</span>
               {tab.badge !== undefined && (
                 <span
                   className={`px-1.5 py-0 rounded text-[10px] font-bold font-mono-num ${
@@ -755,7 +706,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         })}
       </div>
 
-      {/* Slim Pending Classification Alert */}
+      {/* Slim Pending Classification Alert (resolved inline in Tab 1) */}
       {saldos.qtd_pendente_classificacao > 0 && (
         <div className="py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -769,10 +720,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => navigateToSection('despesas', false)}
-            className="h-7 px-2.5 rounded-md bg-amber-900 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => {
+              navigateToSection('extrato', false);
+              setShowPendingLegacy((v) => !v);
+            }}
+            className="h-7 px-2.5 rounded-md bg-amber-900 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1"
           >
-            Revisar ({saldos.qtd_pendente_classificacao})
+            <span>Classificar ({saldos.qtd_pendente_classificacao})</span>
+            {showPendingLegacy ? (
+              <ChevronUp className="w-3 h-3" />
+            ) : (
+              <ChevronDown className="w-3 h-3" />
+            )}
           </button>
         </div>
       )}
@@ -962,6 +921,84 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               )}
             </div>
           </div>
+
+          {/* Inline Legacy Classification Drawer inside Tab 1 when requested */}
+          {showPendingLegacy && pendingClassificationRows.length > 0 && (
+            <GemaCard
+              padding="none"
+              className="overflow-hidden border-amber-300 dark:border-amber-800/70"
+            >
+              <div className="px-3 py-2 border-b border-border bg-amber-50/50 dark:bg-amber-950/25 flex items-center justify-between gap-2">
+                <h2 className="font-display text-xs font-bold text-ink">
+                  Aguardando Classificação ({pendingClassificationRows.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowPendingLegacy(false)}
+                  className="text-[11px] font-semibold text-muted hover:text-ink cursor-pointer"
+                >
+                  Ocultar
+                </button>
+              </div>
+
+              <ul className="divide-y divide-border max-h-60 overflow-y-auto">
+                {pendingClassificationRows.map((mov) => {
+                  const suggested = suggestAccountForMovement(mov);
+                  return (
+                    <li
+                      key={mov.id}
+                      className="py-2 px-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-xs font-bold text-ink truncate">
+                            {mov.descricao}
+                          </p>
+                          {suggested && (
+                            <span className="px-1.5 rounded text-[10px] font-semibold bg-primary-soft text-primary shrink-0">
+                              {suggested === 'entregas' ? 'Entr?' : 'Merc?'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-muted tabular-nums truncate">
+                          {formatShortDate(mov.data_movimentacao)} ·{' '}
+                          {mov.categoria || 'Sem cat.'} ·{' '}
+                          <strong
+                            className={`font-mono-num ${
+                              mov.tipo === 'entrada' ? 'text-success' : 'text-danger'
+                            }`}
+                          >
+                            {formatBRL(mov.valor)}
+                          </strong>
+                        </p>
+                      </div>
+
+                      {isAdmin && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={classifyingId === mov.id}
+                            onClick={() => handleClassifyPending(mov.id, 'mercadorias')}
+                            className="h-7 px-2 rounded-md border border-primary/40 text-primary text-[11px] font-semibold hover:bg-primary-soft cursor-pointer"
+                          >
+                            Merc.
+                          </button>
+                          <button
+                            type="button"
+                            disabled={classifyingId === mov.id}
+                            onClick={() => handleClassifyPending(mov.id, 'entregas')}
+                            className="h-7 px-2 rounded-md border border-sky-400/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Entr.
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </GemaCard>
+          )}
 
           {/* Compact Search + Filter Toggle Bar */}
           <div className="flex items-center gap-1.5">
@@ -1202,16 +1239,20 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: CONTAS A RECEBER / FIADO */}
+      {/* TAB 2: FIADO / A RECEBER */}
       {activeSubTab === 'fiado' && (
         <GemaCard padding="none" className="overflow-hidden">
           <div className="px-3 py-2.5 border-b border-border flex items-center justify-between gap-2">
             <div className="min-w-0">
               <h2 className="font-display text-sm font-bold text-ink truncate">
-                Contas a Receber — Fiado
+                Fiado / A Receber ({openFiadoList.length} em aberto)
               </h2>
               <p className="text-[11px] text-muted truncate">
-                Baixa FIFO automática · Mercadorias + Entregas
+                Total em aberto:{' '}
+                <strong className="font-mono-num text-amber-600 dark:text-amber-400">
+                  {formatBRL(saldos.total_a_receber)}
+                </strong>{' '}
+                · Baixa FIFO automática
               </p>
             </div>
             {canOpenResellers && (
@@ -1298,227 +1339,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </GemaCard>
       )}
 
-      {/* TAB 3: DESPESAS & LANÇAMENTOS */}
-      {activeSubTab === 'despesas' && (
-        <div className="space-y-3">
-          {/* Classificação pendente de legados */}
-          {pendingClassificationRows.length > 0 && (
-            <GemaCard
-              padding="none"
-              className="overflow-hidden border-amber-300 dark:border-amber-800/70"
-            >
-              <div className="px-3 py-2 border-b border-border bg-amber-50/50 dark:bg-amber-950/25">
-                <h2 className="font-display text-sm font-bold text-ink">
-                  Aguardando Classificação ({pendingClassificationRows.length})
-                </h2>
-              </div>
-
-              <ul className="divide-y divide-border">
-                {pendingClassificationRows.map((mov) => {
-                  const suggested = suggestAccountForMovement(mov);
-                  return (
-                    <li
-                      key={mov.id}
-                      className="py-2 px-2.5 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <p className="text-xs font-bold text-ink truncate">
-                            {mov.descricao}
-                          </p>
-                          {suggested && (
-                            <span className="px-1.5 rounded text-[10px] font-semibold bg-primary-soft text-primary shrink-0">
-                              {suggested === 'entregas' ? 'Entr?' : 'Merc?'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-muted tabular-nums truncate">
-                          {formatShortDate(mov.data_movimentacao)} ·{' '}
-                          {mov.categoria || 'Sem cat.'} ·{' '}
-                          <strong
-                            className={`font-mono-num ${
-                              mov.tipo === 'entrada' ? 'text-success' : 'text-danger'
-                            }`}
-                          >
-                            {formatBRL(mov.valor)}
-                          </strong>
-                        </p>
-                      </div>
-
-                      {isAdmin && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            disabled={classifyingId === mov.id}
-                            onClick={() => handleClassifyPending(mov.id, 'mercadorias')}
-                            className="h-7 px-2 rounded-md border border-primary/40 text-primary text-[11px] font-semibold hover:bg-primary-soft cursor-pointer"
-                          >
-                            Merc.
-                          </button>
-                          <button
-                            type="button"
-                            disabled={classifyingId === mov.id}
-                            onClick={() => handleClassifyPending(mov.id, 'entregas')}
-                            className="h-7 px-2 rounded-md border border-sky-400/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Entr.
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </GemaCard>
-          )}
-
-          {/* Lista de Despesas / Saídas */}
-          <GemaCard padding="none" className="overflow-hidden">
-            <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
-              <h2 className="font-display text-sm font-bold text-ink truncate">
-                Despesas Registradas
-              </h2>
-              <Badge tone="danger">{expenseRows.length} saídas</Badge>
-            </div>
-
-            {expenseRows.length === 0 ? (
-              <div className="p-4">
-                <EmptyState
-                  icon={<Receipt className="w-4 h-4" />}
-                  title="Nenhuma despesa registrada"
-                />
-              </div>
-            ) : (
-              <ul className="divide-y divide-border">
-                {expenseRows.slice(0, 60).map((mov) => (
-                  <li
-                    key={mov.id}
-                    onClick={() => {
-                      setSelectedMov(mov);
-                      setShowEstornoForm(false);
-                      setEstornoMotivo('');
-                      setDetailError(null);
-                    }}
-                    className="py-1.5 px-2.5 flex items-center justify-between gap-2 hover:bg-surface-2/40 transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[10px] font-mono-num text-muted shrink-0">
-                          {formatShortDate(mov.data_movimentacao)}
-                        </span>
-                        <p className="text-xs font-semibold text-ink truncate">
-                          {mov.descricao}
-                        </p>
-                      </div>
-                      <p className="text-[10px] text-muted truncate">
-                        {mov.conta_financeira === 'mercadorias'
-                          ? 'Mercadorias'
-                          : mov.conta_financeira === 'entregas'
-                            ? 'Entregas'
-                            : 'Sem conta'}{' '}
-                        · {mov.categoria || 'Outros'}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="font-mono-num text-xs font-bold text-danger">
-                        - {formatBRL(mov.valor)}
-                      </span>
-                      <span className="w-7 h-7 rounded-md border border-border bg-surface-2/60 flex items-center justify-center text-muted">
-                        <Eye className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </GemaCard>
-
-          {/* Resultado por Entrega */}
-          <div className="space-y-2">
-            <div className="grid grid-cols-3 gap-1.5">
-              <div className="p-2 rounded-lg bg-surface border border-border min-w-0">
-                <span className="block text-[10px] font-semibold text-muted truncate">
-                  Taxas
-                </span>
-                <p className="font-mono-num text-xs sm:text-sm font-bold text-ink truncate mt-0.5">
-                  {formatBRL(deliveryTotals.taxas)}
-                </p>
-              </div>
-              <div className="p-2 rounded-lg bg-surface border border-border min-w-0">
-                <span className="block text-[10px] font-semibold text-muted truncate">
-                  Custos
-                </span>
-                <p className="font-mono-num text-xs sm:text-sm font-bold text-danger truncate mt-0.5">
-                  {formatBRL(deliveryTotals.custos)}
-                </p>
-              </div>
-              <div className="p-2 rounded-lg bg-surface border border-border min-w-0">
-                <span className="block text-[10px] font-semibold text-muted truncate">
-                  Líquido
-                </span>
-                <p
-                  className={`font-mono-num text-xs sm:text-sm font-bold truncate mt-0.5 ${
-                    deliveryTotals.resultado >= 0 ? 'text-success' : 'text-danger'
-                  }`}
-                >
-                  {formatBRL(deliveryTotals.resultado)}
-                </p>
-              </div>
-            </div>
-
-            <GemaCard padding="none" className="overflow-hidden">
-              <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-bold text-ink truncate">
-                  Resultado por Entrega
-                </h2>
-                <span className="text-[11px] font-semibold text-muted shrink-0">
-                  {resultadosEntrega.length} pedidos
-                </span>
-              </div>
-
-              {resultadosEntrega.length === 0 ? (
-                <div className="p-4">
-                  <EmptyState
-                    icon={<Truck className="w-4 h-4" />}
-                    title="Nenhum pedido encontrado."
-                  />
-                </div>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {resultadosEntrega.map((row) => (
-                    <li
-                      key={row.pedido_id}
-                      className="py-1.5 px-2.5 flex items-center justify-between gap-2 hover:bg-surface-2/40 transition-colors"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-ink truncate">
-                          {row.cliente_nome}
-                        </p>
-                        <p className="text-[10px] text-muted tabular-nums truncate">
-                          {formatScheduleLabel(row.data_entrega)} · Taxa:{' '}
-                          {formatBRL(row.taxa_entrega_cobrada)} · Custo:{' '}
-                          {formatBRL(row.custo_real_entrega)}
-                        </p>
-                      </div>
-
-                      <strong
-                        className={`font-mono-num text-xs font-bold shrink-0 ${
-                          row.resultado_entrega >= 0 ? 'text-success' : 'text-danger'
-                        }`}
-                      >
-                        {formatBRL(row.resultado_entrega)}
-                      </strong>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </GemaCard>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: VENDEDORES & COMISSÕES (ADMIN ONLY) */}
+      {/* TAB 3: VENDEDORES & COMISSÕES (ADMIN ONLY) */}
       {isAdmin && activeSubTab === 'vendedores' && (
         <FinanceCommissionsTab
           refreshTrigger={refreshTrigger}
@@ -1527,11 +1348,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             onDataChanged();
           }}
         />
-      )}
-
-      {/* TAB 5: ATENDIMENTO IA & LINKS DE VENDA (ADMIN ONLY) */}
-      {isAdmin && activeSubTab === 'atendimento_ia' && (
-        <AdminAIChatPanel refreshTrigger={refreshTrigger} />
       )}
 
       {/* MODAL: NOVO LANÇAMENTO */}

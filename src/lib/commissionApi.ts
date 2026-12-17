@@ -539,6 +539,24 @@ function sortCountedOrders(
   });
 }
 
+async function fetchOrdersFromViewOrTable(limit = 3000) {
+  const viewAttempt = await supabase
+    .from('vw_pedidos_completos')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (!viewAttempt.error) {
+    return viewAttempt;
+  }
+
+  return supabase
+    .from('pedidos')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+}
+
 export async function fetchFinanceiroComissoesVendedores(
   mesRef: string
 ): Promise<CommissionApiResult<FinanceiroComissaoVendedor[]>> {
@@ -547,11 +565,7 @@ export async function fetchFinanceiroComissoesVendedores(
       supabase
         .from('usuarios_equipe')
         .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix'),
-      supabase
-        .from('pedidos')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(3000),
+      fetchOrdersFromViewOrTable(3000),
       supabase
         .from('comissao_faixas')
         .select('*')
@@ -632,7 +646,7 @@ export async function fetchFinanceiroComissoesVendedores(
 
       if (rawOrder.status === 'pendente') {
         bucket.pendentes += 1;
-      } else if (rawOrder.status === 'em_rota') {
+      } else if (rawOrder.status === 'em_rota' || rawOrder.status === 'proxima') {
         bucket.emRota += 1;
       } else if (rawOrder.status === 'cancelado') {
         bucket.cancelados += 1;
@@ -860,7 +874,7 @@ function buildWeeklyCommissionRows(params: {
 
     if (rawOrder.status === 'pendente') {
       bucket.pendentes += 1;
-    } else if (rawOrder.status === 'em_rota') {
+    } else if (rawOrder.status === 'em_rota' || rawOrder.status === 'proxima') {
       bucket.emRota += 1;
     } else if (rawOrder.status === 'cancelado') {
       bucket.cancelados += 1;
@@ -989,11 +1003,7 @@ export async function fetchFinanceiroComissoesSemanal(
         supabase
           .from('usuarios_equipe')
           .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix'),
-        supabase
-          .from('pedidos')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(3000),
+        fetchOrdersFromViewOrTable(3000),
         supabase
           .from('comissao_faixas')
           .select('*')
@@ -1094,11 +1104,7 @@ export async function fetchSellerWeeklyCommissions(
           .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix')
           .eq('id', vendedorId)
           .maybeSingle(),
-        supabase
-          .from('pedidos')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(2000),
+        fetchOrdersFromViewOrTable(2000),
         supabase
           .from('comissao_faixas')
           .select('*')
@@ -1384,11 +1390,7 @@ export async function fetchFinanceiroRoiVendedores(
       supabase
         .from('usuarios_equipe')
         .select('id, nome, perfil, ativo'),
-      supabase
-        .from('pedidos')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(3000),
+      fetchOrdersFromViewOrTable(3000),
       supabase
         .from('comissao_faixas')
         .select('*')

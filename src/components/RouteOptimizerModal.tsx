@@ -56,7 +56,7 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
   const activeOrders = useMemo(
     () =>
       orders.filter(
-        (o) => o.status === 'pendente' || o.status === 'em_rota'
+        (o) => o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
       ),
     [orders]
   );
