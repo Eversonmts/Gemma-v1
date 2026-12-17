@@ -106,7 +106,7 @@ export const ChangeDeliveryDateModal: React.FC<ChangeDeliveryDateModalProps> = (
               setValidationError(null);
               setDataEntrega(e.target.value);
             }}
-            className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-sm font-medium text-ink outline-none focus:border-primary"
+            className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-xl text-base sm:text-sm font-medium text-ink outline-none focus:border-primary"
           />
 
           <div className="grid grid-cols-2 gap-2 pt-0.5">

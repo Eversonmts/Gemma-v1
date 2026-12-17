@@ -5,6 +5,10 @@ import {
   BarChart3,
   Bell,
   BellOff,
+  Calendar,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   DollarSign,
   History,
@@ -34,7 +38,13 @@ import {
   marcarFechamentosNotificadosAdmin,
   normalizeFechamentoRow,
 } from './lib/fechamentosApi';
-import { extractLocalISODate, formatBRL } from './lib/format';
+import {
+  extractLocalISODate,
+  formatarDataBR,
+  formatBRL,
+  getHojeLocalISO,
+  shiftISO,
+} from './lib/format';
 import {
   getNotificationPermissionState,
   isSoundEnabled,
@@ -281,6 +291,10 @@ export default function App() {
   >([]);
   const [isClosingAlertsOpen, setIsClosingAlertsOpen] = useState(false);
   const closingAlertsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [globalOrderDateFilter, setGlobalOrderDateFilter] = useState<string | null>(null);
+  const [isHeaderDatePopoverOpen, setIsHeaderDatePopoverOpen] = useState(false);
+  const headerDatePopoverRef = useRef<HTMLDivElement | null>(null);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
     getNotificationPermissionState()
@@ -1085,18 +1099,37 @@ export default function App() {
   }, [refreshTrigger, currentUser?.perfil, loadAdminClosingAlerts]);
 
   useEffect(() => {
-    if (!isClosingAlertsOpen) return;
+    if (!isClosingAlertsOpen && !isHeaderDatePopoverOpen) return;
     const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
+        isClosingAlertsOpen &&
         closingAlertsMenuRef.current &&
-        !closingAlertsMenuRef.current.contains(e.target as Node)
+        !closingAlertsMenuRef.current.contains(target)
       ) {
         setIsClosingAlertsOpen(false);
       }
+      if (
+        isHeaderDatePopoverOpen &&
+        headerDatePopoverRef.current &&
+        !headerDatePopoverRef.current.contains(target)
+      ) {
+        setIsHeaderDatePopoverOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsClosingAlertsOpen(false);
+        setIsHeaderDatePopoverOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [isClosingAlertsOpen]);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isClosingAlertsOpen, isHeaderDatePopoverOpen]);
 
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
@@ -1132,6 +1165,29 @@ export default function App() {
       isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
     };
   }, []);
+
+  const todayLocalISO = getHojeLocalISO();
+
+  const headerDateCardLabel = useMemo(() => {
+    if (!globalOrderDateFilter) {
+      return 'Todas as datas';
+    }
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(globalOrderDateFilter);
+    if (!match) return formatarDataBR(globalOrderDateFilter);
+    const localMidday = new Date(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      12,
+      0,
+      0
+    );
+    const rawWeekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(
+      localMidday
+    );
+    const weekday = rawWeekday.charAt(0).toUpperCase() + rawWeekday.slice(1);
+    return `${weekday}, ${formatarDataBR(globalOrderDateFilter)}`;
+  }, [globalOrderDateFilter]);
 
   if (publicChatRoute && recoveryMode === 'none') {
     return (
@@ -1323,12 +1379,6 @@ export default function App() {
       : activeTab === 'historico'
         ? 'Histórico Geral'
         : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
-
-  const formattedHeaderDate = new Intl.DateTimeFormat('pt-BR', {
-    weekday: 'long',
-    day: '2-digit',
-    month: 'long',
-  }).format(new Date());
 
   const userInitials = (currentUser.nome || 'G')
     .trim()
@@ -1580,14 +1630,147 @@ export default function App() {
               </span>
             </div>
 
-            {/* Desktop Context Title */}
-            <div className="hidden md:flex items-center gap-3 min-w-0">
-              <span className="px-3 py-1 rounded-full bg-primary-soft text-primary text-xs font-bold">
+            {/* Desktop Context Title + Clickable Date Card */}
+            <div className="hidden md:flex items-center gap-2.5 min-w-0">
+              <span className="px-3 py-1 rounded-full bg-primary-soft text-primary text-xs font-bold shrink-0">
                 {currentTabMeta}
               </span>
-              <span className="text-xs font-medium text-muted capitalize truncate">
-                {formattedHeaderDate}
-              </span>
+
+              <div className="relative" ref={headerDatePopoverRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsHeaderDatePopoverOpen((prev) => !prev)}
+                  aria-expanded={isHeaderDatePopoverOpen}
+                  aria-haspopup="dialog"
+                  title="Filtrar ou navegar por data de entrega"
+                  className={`inline-flex items-center gap-2 h-9 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    globalOrderDateFilter
+                      ? 'bg-primary-soft/80 border-primary/40 text-primary hover:bg-primary-soft'
+                      : 'bg-surface-2/80 border-border text-ink hover:border-primary/40'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <span className="truncate max-w-[240px]">{headerDateCardLabel}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-muted transition-transform shrink-0 ${
+                      isHeaderDatePopoverOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isHeaderDatePopoverOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Navegação por data"
+                    className="absolute left-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 rounded-2xl bg-surface border border-border shadow-2xl z-50 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-muted">
+                        Data dos Pedidos
+                      </span>
+                      <span className="text-[11px] font-semibold text-primary tabular-nums">
+                        {globalOrderDateFilter
+                          ? formatarDataBR(globalOrderDateFilter)
+                          : 'Exibindo todos'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGlobalOrderDateFilter((prev) =>
+                            shiftISO(prev || todayLocalISO, -1)
+                          );
+                          if (canSeeOrders && activeTab !== 'pedidos') {
+                            setActiveTab('pedidos');
+                          }
+                        }}
+                        className="h-9 px-2.5 rounded-xl bg-surface-2 border border-border hover:border-primary/40 text-xs font-semibold text-ink inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                        <span>Dia Anterior</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGlobalOrderDateFilter((prev) =>
+                            shiftISO(prev || todayLocalISO, 1)
+                          );
+                          if (canSeeOrders && activeTab !== 'pedidos') {
+                            setActiveTab('pedidos');
+                          }
+                        }}
+                        className="h-9 px-2.5 rounded-xl bg-surface-2 border border-border hover:border-primary/40 text-xs font-semibold text-ink inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <span>Próximo Dia</span>
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGlobalOrderDateFilter(todayLocalISO);
+                          setIsHeaderDatePopoverOpen(false);
+                          if (canSeeOrders && activeTab !== 'pedidos') {
+                            setActiveTab('pedidos');
+                          }
+                        }}
+                        className={`h-9 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                          globalOrderDateFilter === todayLocalISO
+                            ? 'gema-gradient text-white border-transparent shadow-xs'
+                            : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                        }`}
+                      >
+                        <span>📅 Hoje</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGlobalOrderDateFilter(null);
+                          setIsHeaderDatePopoverOpen(false);
+                          if (canSeeOrders && activeTab !== 'pedidos') {
+                            setActiveTab('pedidos');
+                          }
+                        }}
+                        className={`h-9 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                          globalOrderDateFilter === null
+                            ? 'gema-gradient text-white border-transparent shadow-xs'
+                            : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                        }`}
+                      >
+                        <span className="truncate">📋 Exibir Todos os Dias</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="header-date-picker-input"
+                        className="block text-[11px] font-bold uppercase text-muted"
+                      >
+                        Escolher Data Específica
+                      </label>
+                      <input
+                        id="header-date-picker-input"
+                        type="date"
+                        value={globalOrderDateFilter || ''}
+                        onChange={(e) => {
+                          const val = e.target.value || null;
+                          setGlobalOrderDateFilter(val);
+                          if (canSeeOrders && activeTab !== 'pedidos') {
+                            setActiveTab('pedidos');
+                          }
+                        }}
+                        className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-medium text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Right Controls */}
@@ -1912,6 +2095,8 @@ export default function App() {
               currentUser={currentUser}
               orderFocus={orderFocus}
               statusFocus={orderStatusFocus}
+              externalDateFilter={globalOrderDateFilter}
+              onExternalDateFilterChange={setGlobalOrderDateFilter}
               onOpenNewOrder={() => openNewOrder(null)}
               onEditOrder={openEditOrder}
               onOrderUpdated={triggerRefresh}

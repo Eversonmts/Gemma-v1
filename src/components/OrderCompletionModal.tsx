@@ -255,7 +255,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
               setLocalValidationError(null);
               setDataEntrega(e.target.value);
             }}
-            className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 bg-surface border border-border rounded-xl text-sm font-medium text-ink outline-none focus:border-primary"
+            className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 bg-surface border border-border rounded-xl text-base sm:text-sm font-medium text-ink outline-none focus:border-primary"
           />
 
           <div className="grid grid-cols-2 gap-2">

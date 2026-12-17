@@ -30,6 +30,7 @@ import {
   updateOrderDeliveryDate,
 } from '../lib/orderTransitions';
 import { fetchFinanceiroResultadoEntregas } from '../lib/financeApi';
+import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import {
   FinanceiroResultadoEntrega,
   HistoryPeriodFilter,
@@ -142,21 +143,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const orderSelect = isAdmin
-        ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, entregue_em, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
-
-      let query = supabase
-        .from('pedidos')
-        .select(orderSelect)
-        .order('created_at', { ascending: false });
-
-      if (restrictBySeller && currentUser?.id) {
-        query = query.eq('vendedor_id', currentUser.id);
-      }
-
       const [ordersRes, deliveryRes, sellersRes] = await Promise.all([
-        query,
+        fetchPedidosCompletos({
+          vendedorId: restrictBySeller && currentUser?.id ? currentUser.id : null,
+          orderBy: 'created_desc',
+          limit: 1500,
+        }),
         canSeeFinance
           ? fetchFinanceiroResultadoEntregas()
           : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),

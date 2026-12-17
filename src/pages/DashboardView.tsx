@@ -41,6 +41,7 @@ import {
   resolveCommissionOrderDateISO,
   resolveSellerTier,
 } from '../lib/commissionApi';
+import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import {
   ComissaoFaixa,
   ComissaoPagamento,
@@ -170,11 +171,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           return;
         }
         const [ordersRes, cyclesRes, paymentsRes, faixasRes] = await Promise.all([
-          supabase
-            .from('pedidos')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(1500),
+          fetchPedidosCompletos({
+            orderBy: 'created_desc',
+            limit: 1500,
+          }),
           isSeller
             ? fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome)
             : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
@@ -204,14 +204,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
 
       const [ordersRes, productsRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
-        supabase
-          .from('pedidos')
-          .select(
-            '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-          )
-          .order('ordem_entrega', { ascending: true, nullsFirst: false })
-          .order('created_at', { ascending: false })
-          .limit(600),
+        fetchPedidosCompletos({
+          orderBy: 'queue',
+          limit: 600,
+        }),
         supabase
           .from('produtos')
           .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit')

@@ -39,6 +39,7 @@ import {
   fetchFinanceiroResultadoEntregas,
   syncDeliveredOrderDeliveryCost,
 } from '../lib/financeApi';
+import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import {
   FinanceiroResultadoEntrega,
   OrderStatus,
@@ -79,6 +80,8 @@ interface OrdersViewProps {
   currentUser?: UsuarioEquipe | null;
   orderFocus?: { date: string | null; key: number } | null;
   statusFocus?: { status: OrderStatus; key: number } | null;
+  externalDateFilter?: string | null;
+  onExternalDateFilterChange?: (date: string | null) => void;
   onOpenNewOrder: () => void;
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
@@ -192,6 +195,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   currentUser = null,
   orderFocus = null,
   statusFocus = null,
+  externalDateFilter = undefined,
+  onExternalDateFilterChange,
   onOpenNewOrder,
   onEditOrder,
   onOrderUpdated,
@@ -235,8 +240,35 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [locationFilter, setLocationFilter] = useState<string>('');
   const [locationSearchFilter, setLocationSearchFilter] = useState<string>('');
   const [driverFilter, setDriverFilter] = useState<string>('');
-  const [calendarDateFilter, setCalendarDateFilter] = useState<string | null>(null);
+  const [calendarDateFilter, setCalendarDateFilterState] = useState<string | null>(
+    externalDateFilter ?? null
+  );
   const [showAllClosedDates, setShowAllClosedDates] = useState<boolean>(false);
+  const prevExternalDateRef = useRef<string | null | undefined>(externalDateFilter);
+
+  const setCalendarDateFilter = useCallback(
+    (updater: string | null | ((prev: string | null) => string | null)) => {
+      setCalendarDateFilterState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        onExternalDateFilterChange?.(next);
+        return next;
+      });
+    },
+    [onExternalDateFilterChange]
+  );
+
+  useEffect(() => {
+    if (externalDateFilter === undefined) return;
+    if (externalDateFilter !== prevExternalDateRef.current) {
+      if (externalDateFilter === null && prevExternalDateRef.current !== undefined) {
+        setShowAllClosedDates(true);
+      } else if (externalDateFilter) {
+        setShowAllClosedDates(false);
+      }
+      prevExternalDateRef.current = externalDateFilter;
+      setCalendarDateFilterState(externalDateFilter);
+    }
+  }, [externalDateFilter]);
 
   const [openMenuOrderId, setOpenMenuOrderId] = useState<string | null>(null);
   const [detailOrder, setDetailOrder] = useState<Pedido | null>(null);
@@ -316,24 +348,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       setLoading(true);
     }
     try {
-      const orderSelect = isAdmin
-        ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, entregue_em, ordem_entrega, entregador_id, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
-
-      let query = supabase
-        .from('pedidos')
-        .select(orderSelect)
-        .order('ordem_entrega', { ascending: true, nullsFirst: false })
-        .order('created_at', { ascending: true });
-
-      if (isDriver && currentUser?.id) {
-        query = query.eq('entregador_id', currentUser.id);
-      } else if (restrictBySeller && currentUser?.id) {
-        query = query.eq('vendedor_id', currentUser.id);
-      }
-
       const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes] = await Promise.all([
-        query,
+        fetchPedidosCompletos({
+          entregadorId: isDriver && currentUser?.id ? currentUser.id : null,
+          vendedorId:
+            !isDriver && restrictBySeller && currentUser?.id ? currentUser.id : null,
+          orderBy: 'queue',
+          limit: 1500,
+        }),
         supabase
           .from('produtos')
           .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit'),
@@ -815,7 +837,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
       if (routedActive.length > 0) {
         const hasPending = routedActive.some((o) => o.status === 'pendente');
-        if (queueFilter !== 'pendente' && queueFilter !== 'em_rota') {
+        if (
+          queueFilter !== 'pendente' &&
+          queueFilter !== 'em_rota' &&
+          queueFilter !== 'proxima'
+        ) {
           setQueueFilter(hasPending ? 'pendente' : 'em_rota');
         } else if (queueFilter === 'em_rota' && hasPending && !routedActive.some((o) => o.status === 'em_rota')) {
           setQueueFilter('pendente');
@@ -1193,6 +1219,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           {STATUS_TABS.map((tab) => {
             const active = queueFilter === tab.key;
             const count = counts[tab.key];
+            const isProxima = tab.key === 'proxima';
+            const tabClass = active
+              ? isProxima
+                ? 'bg-amber-500 text-white shadow-xs'
+                : 'gema-gradient text-white shadow-xs'
+              : isProxima && count > 0
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
+                : 'text-muted hover:text-ink hover:bg-surface-2';
+            const badgeClass = active
+              ? 'bg-white/20 text-white'
+              : isProxima && count > 0
+                ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                : 'bg-surface-2 text-ink/80';
+
             return (
               <button
                 key={tab.key}
@@ -1203,18 +1243,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   setOpenMenuOrderId(null);
                   setQueueFilter(tab.key);
                 }}
-                className={`min-h-[36px] px-0.5 sm:px-2 rounded-lg text-[10px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 transition-all cursor-pointer min-w-0 ${
-                  active
-                    ? 'gema-gradient text-white shadow-xs'
-                    : 'text-muted hover:text-ink hover:bg-surface-2'
-                }`}
+                className={`min-h-[36px] px-0.5 sm:px-2 rounded-lg text-[10px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 transition-all cursor-pointer min-w-0 ${tabClass}`}
               >
                 <span className="sm:hidden truncate">{tab.shortLabel}</span>
                 <span className="hidden sm:inline truncate">{tab.label}</span>
                 <span
-                  className={`font-mono-num tabular-nums text-[9px] sm:text-[11px] px-1 rounded-md shrink-0 ${
-                    active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink/80'
-                  }`}
+                  className={`font-mono-num tabular-nums text-[9px] sm:text-[11px] px-1 rounded-md shrink-0 ${badgeClass}`}
                 >
                   {count}
                 </span>

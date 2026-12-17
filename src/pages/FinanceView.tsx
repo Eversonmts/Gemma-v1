@@ -48,6 +48,7 @@ import {
   fetchFechamentosSemanais,
   triggerGerarFechamentoSemanalAutomatico,
 } from '../lib/fechamentosApi';
+import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import {
   FechamentoSemanalVendedor,
   FinancialAccount,
@@ -246,12 +247,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         fetchFinanceiroValorEstoque(),
         fetchFinanceiroExtrato({ limit: 400 }),
         fetchFinanceiroSaldosFiado(),
-        supabase
-          .from('pedidos')
-          .select('id, cliente_nome, data_entrega, status')
-          .neq('status', 'cancelado')
-          .order('data_entrega', { ascending: false })
-          .limit(80),
+        fetchPedidosCompletos({
+          excludeCanceled: true,
+          orderBy: 'delivery_desc',
+          limit: 80,
+        }),
         isAdmin
           ? fetchFinanceiroComissoesSemanal()
           : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),

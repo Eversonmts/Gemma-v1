@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import {
   Ban,
+  BellRing,
   Bike,
   Calendar,
   CheckCircle2,
@@ -218,12 +219,12 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
     : order.status === 'cancelado'
     ? 'bg-surface-2/50 border-border/75 opacity-80'
     : order.status === 'proxima'
-    ? 'bg-surface border-violet-500/60 ring-1 ring-violet-500/20 gema-card-shadow'
+    ? 'bg-surface border-amber-500/55 ring-1 ring-amber-500/20 gema-card-shadow'
     : order.status === 'em_rota'
     ? 'bg-surface border-primary/40 gema-card-shadow'
     : 'bg-surface border-border gema-card-shadow';
 
-  const iconBtnSize = driverMode ? 'w-9 h-9' : 'w-8 h-8';
+  const iconBtnSize = driverMode ? 'w-9 h-9' : 'w-7 h-7 sm:w-8 sm:h-8';
 
   return (
     <div
@@ -406,6 +407,23 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     className={`${iconBtnSize} rounded-lg bg-primary-soft text-primary hover:bg-primary hover:text-white border border-primary/25 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
                   >
                     <Truck className="w-4 h-4" />
+                  </button>
+                )}
+
+              {/* 3b. Marcar Próxima (when Pendente or Em Rota) */}
+              {canChangeStatus &&
+                (order.status === 'pendente' || order.status === 'em_rota') && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => onAdvanceStatus(order, 'proxima')}
+                    title="Avisar que é a Próxima entrega"
+                    aria-label={`Marcar pedido de ${order.cliente_nome} como próxima entrega`}
+                    className={`${
+                      driverMode ? 'w-9 h-9' : 'w-7 h-7'
+                    } rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500 hover:text-white border border-amber-500/35 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50`}
+                  >
+                    <BellRing className="w-3.5 h-3.5" />
                   </button>
                 )}
 
