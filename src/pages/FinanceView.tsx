@@ -19,6 +19,7 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
+  extractLocalISODate,
   formatBRL,
   formatScheduleLabel,
   formatShortDate,
@@ -44,6 +45,11 @@ import {
   registrarPagamentoFiado,
 } from '../lib/financeApi';
 import {
+  fetchFechamentosSemanais,
+  triggerGerarFechamentoSemanalAutomatico,
+} from '../lib/fechamentosApi';
+import {
+  FechamentoSemanalVendedor,
   FinancialAccount,
   FinanceiroComissaoSemanal,
   FinanceiroExtratoItem,
@@ -65,15 +71,16 @@ import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
 
+export type FinanceSubTab = 'extrato' | 'fiado' | 'vendedores';
+
 interface FinanceViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
+  focusSubTabSignal?: { tab: FinanceSubTab; key: number } | null;
   onOpenNewOrder: () => void;
   onDataChanged: () => void;
   onOpenResellers: () => void;
 }
-
-type FinanceSubTab = 'extrato' | 'fiado' | 'vendedores';
 type AccountFilter = 'todas' | 'mercadorias' | 'entregas' | 'pendente';
 type TypeFilter = 'todos' | 'entrada' | 'saida' | 'estorno';
 type ExtractPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
@@ -115,6 +122,7 @@ function suggestAccountForMovement(mov: FinanceiroExtratoItem): FinancialAccount
 export const FinanceView: React.FC<FinanceViewProps> = ({
   refreshTrigger,
   currentUser = null,
+  focusSubTabSignal = null,
   onOpenNewOrder,
   onDataChanged,
   onOpenResellers,
@@ -136,6 +144,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [sellerWeeklyRows, setSellerWeeklyRows] = useState<FinanceiroComissaoSemanal[]>(
     []
   );
+  const [fechamentos, setFechamentos] = useState<FechamentoSemanalVendedor[]>([]);
   const [linkableOrders, setLinkableOrders] = useState<
     Pick<Pedido, 'id' | 'cliente_nome' | 'data_entrega' | 'status'>[]
   >([]);
@@ -145,6 +154,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   // 3 focused tabs only: Caixa & Extrato | Fiado / A Receber | Vendedores & Comissões
   const [activeSubTab, setActiveSubTab] = useState<FinanceSubTab>('extrato');
+
+  useEffect(() => {
+    if (!focusSubTabSignal) return;
+    if (focusSubTabSignal.tab === 'vendedores' && !isAdmin) return;
+    setActiveSubTab(focusSubTabSignal.tab);
+  }, [focusSubTabSignal, isAdmin]);
   const [accountFilter, setAccountFilter] = useState<AccountFilter>('todas');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('todos');
   const [categoryFilter, setCategoryFilter] = useState<string>('todas');
@@ -212,6 +227,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     setLoading(true);
     try {
+      if (isAdmin) {
+        await triggerGerarFechamentoSemanalAutomatico();
+      }
+
       const [
         podeOpRes,
         saldosRes,
@@ -220,6 +239,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         fiadoRes,
         pedRes,
         sellersRes,
+        fechamentosRes,
       ] = await Promise.all([
         checkFinanceiroPodeOperar(currentUser),
         fetchFinanceiroSaldos(),
@@ -235,6 +255,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         isAdmin
           ? fetchFinanceiroComissoesSemanal()
           : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
+        isAdmin
+          ? fetchFechamentosSemanais()
+          : Promise.resolve({ ok: true, data: [] as FechamentoSemanalVendedor[] }),
       ]);
 
       if (!saldosRes.ok && saldosRes.error) {
@@ -261,6 +284,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setExtrato(extratoRes.data || []);
       setSaldosFiado(fiadoRes.data || []);
       setSellerWeeklyRows(sellersRes.ok ? sellersRes.data || [] : []);
+      setFechamentos(fechamentosRes.ok && fechamentosRes.data ? fechamentosRes.data : []);
       if (!pedRes.error && pedRes.data) {
         setLinkableOrders(
           pedRes.data as Pick<Pedido, 'id' | 'cliente_nome' | 'data_entrega' | 'status'>[]
@@ -359,7 +383,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         return false;
       }
       if (range) {
-        const d = (item.data_movimentacao || item.created_at || '').slice(0, 10);
+        const d = extractLocalISODate(item.data_movimentacao || item.created_at);
         if (d < range.start || d > range.end) return false;
       }
       if (q) {
@@ -583,11 +607,20 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     categoryFilter !== 'todas' ||
     periodFilter !== 'mes';
 
+  const closingAlertsCount = useMemo(
+    () =>
+      fechamentos.filter(
+        (f) => f.status === 'revisao_solicitada' || !f.notificado_admin
+      ).length,
+    [fechamentos]
+  );
+
   const navTabs: {
     id: FinanceSubTab;
     label: string;
     shortLabel: string;
     badge?: string;
+    alertBadgeCount?: number;
     icon: React.ReactNode;
   }[] = [
     {
@@ -611,6 +644,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             label: 'Vendedores & Comissões',
             shortLabel: 'Comissões',
             badge: String(sellerOverview.ativos),
+            alertBadgeCount: closingAlertsCount,
             icon: <Users className="w-3.5 h-3.5 shrink-0" />,
           },
         ]
@@ -699,6 +733,14 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   }`}
                 >
                   {tab.badge}
+                </span>
+              )}
+              {(tab.alertBadgeCount || 0) > 0 && (
+                <span
+                  title={`${tab.alertBadgeCount} alerta(s) de fechamento semanal`}
+                  className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center"
+                >
+                  {tab.alertBadgeCount}
                 </span>
               )}
             </button>
@@ -1343,6 +1385,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {isAdmin && activeSubTab === 'vendedores' && (
         <FinanceCommissionsTab
           refreshTrigger={refreshTrigger}
+          currentUser={currentUser}
           onCommissionChanged={() => {
             loadData();
             onDataChanged();

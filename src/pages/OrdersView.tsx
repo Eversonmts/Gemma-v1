@@ -15,8 +15,11 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
+  extractLocalISODate,
+  formatarDataBR,
   formatBRL,
   formatShortDate,
+  getOrderEffectiveDateISO,
   shiftISO,
   todayISO,
 } from '../lib/format';
@@ -27,7 +30,11 @@ import {
   WhatsAppTemplatesConfig,
 } from '../lib/publicChatApi';
 import { recordAuditLog } from '../lib/auditLog';
-import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
+import {
+  deleteOrderWithReversal,
+  transitionOrderStatus,
+  updateOrderDeliveryDate,
+} from '../lib/orderTransitions';
 import {
   fetchFinanceiroResultadoEntregas,
   syncDeliveredOrderDeliveryCost,
@@ -43,6 +50,7 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
+import { ChangeDeliveryDateModal } from '../components/ChangeDeliveryDateModal';
 import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 import {
   OrderCompletionModal,
@@ -111,6 +119,45 @@ function sortOrdersByQueue(list: Pedido[]): Pedido[] {
     if (oa !== ob) return oa - ob;
     return (a.created_at || '').localeCompare(b.created_at || '');
   });
+}
+
+interface PendingDateGroup {
+  key: string;
+  tone: 'overdue' | 'today' | 'future' | 'unscheduled';
+  label: string;
+  countSummary: string;
+  orders: Pedido[];
+}
+
+function formatPendingGroupDateHeader(dateISO: string): { ddmm: string; weekday: string } {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateISO);
+  if (!match) return { ddmm: dateISO, weekday: '' };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const d = new Date(year, month - 1, day, 12, 0, 0);
+  const rawWeekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(d);
+  const weekday = rawWeekday.charAt(0).toUpperCase() + rawWeekday.slice(1);
+  return {
+    ddmm: `${match[3]}/${match[2]}`,
+    weekday,
+  };
+}
+
+function formatGroupCountSummary(orders: Pedido[]): string {
+  const orderCount = orders.length;
+  const itemCount = orders.reduce(
+    (sum, o) =>
+      sum +
+      (o.pedido_itens || []).reduce(
+        (s, it) => s + (Number(it.quantidade) || 0),
+        0
+      ),
+    0
+  );
+  const pedLabel = orderCount === 1 ? '1 pedido' : `${orderCount} pedidos`;
+  const itemLabel = itemCount === 1 ? '1 item' : `${itemCount} itens`;
+  return `${pedLabel} • ${itemLabel}`;
 }
 
 function extractLocationTokens(order: Pedido): string[] {
@@ -202,6 +249,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
   const [completingSaving, setCompletingSaving] = useState(false);
   const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
+  const [editingDateOrder, setEditingDateOrder] = useState<Pedido | null>(null);
+  const [dateSaving, setDateSaving] = useState(false);
+  const [dateError, setDateError] = useState<SupabaseErrorState | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [waTemplates, setWaTemplates] = useState<WhatsAppTemplatesConfig>(
     DEFAULT_WA_TEMPLATES
@@ -451,15 +501,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     (order: Pedido): boolean => {
       if (calendarDateFilter) {
         if (order.status === 'entregue') {
-          const doneDate = (
-            order.entregue_em ||
-            order.data_entrega ||
-            order.created_at ||
-            ''
-          ).slice(0, 10);
-          return doneDate === calendarDateFilter;
+          return getOrderEffectiveDateISO(order) === calendarDateFilter;
         }
-        const dateStr = (order.data_entrega || order.created_at || '').slice(0, 10);
+        const dateStr =
+          extractLocalISODate(order.data_entrega) ||
+          extractLocalISODate(order.created_at);
         return dateStr === calendarDateFilter;
       }
 
@@ -470,16 +516,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       if (showAllClosedDates) return true;
 
       if (order.status === 'entregue') {
-        const doneDate = (
-          order.entregue_em ||
-          order.data_entrega ||
-          order.created_at ||
-          ''
-        ).slice(0, 10);
-        return doneDate === today;
+        return getOrderEffectiveDateISO(order) === today;
       }
 
-      const cancelDate = (order.data_entrega || order.created_at || '').slice(0, 10);
+      const cancelDate =
+        extractLocalISODate(order.data_entrega) ||
+        extractLocalISODate(order.created_at);
       return cancelDate === today;
     },
     [calendarDateFilter, showAllClosedDates, today]
@@ -566,14 +608,104 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     return map;
   }, [filteredBaseOrders]);
 
+  const pendingDateGroups = useMemo<PendingDateGroup[]>(() => {
+    if (queueFilter !== 'pendente') return [];
+    const list = filteredBaseOrders.filter((o) => o.status === 'pendente');
+    if (list.length === 0) return [];
+
+    const overdue: Pedido[] = [];
+    const todayOrders: Pedido[] = [];
+    const futureMap = new Map<string, Pedido[]>();
+    const unscheduled: Pedido[] = [];
+
+    for (const order of list) {
+      const dateISO = extractLocalISODate(order.data_entrega);
+      if (!dateISO) {
+        unscheduled.push(order);
+      } else if (dateISO < today) {
+        overdue.push(order);
+      } else if (dateISO === today) {
+        todayOrders.push(order);
+      } else {
+        const existing = futureMap.get(dateISO);
+        if (existing) existing.push(order);
+        else futureMap.set(dateISO, [order]);
+      }
+    }
+
+    const groups: PendingDateGroup[] = [];
+
+    if (overdue.length > 0) {
+      const sortedOverdue = [...overdue].sort((a, b) => {
+        const da = extractLocalISODate(a.data_entrega);
+        const db = extractLocalISODate(b.data_entrega);
+        const cmp = da.localeCompare(db);
+        if (cmp !== 0) return cmp;
+        return 0;
+      });
+      groups.push({
+        key: 'overdue',
+        tone: 'overdue',
+        label: '⚠️ Atrasados',
+        countSummary: formatGroupCountSummary(sortedOverdue),
+        orders: sortedOverdue,
+      });
+    }
+
+    if (todayOrders.length > 0) {
+      const { ddmm, weekday } = formatPendingGroupDateHeader(today);
+      groups.push({
+        key: `today-${today}`,
+        tone: 'today',
+        label: `📅 Hoje — ${ddmm} — ${weekday}`,
+        countSummary: formatGroupCountSummary(todayOrders),
+        orders: todayOrders,
+      });
+    }
+
+    const sortedFutureDates = Array.from(futureMap.keys()).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    for (const dateISO of sortedFutureDates) {
+      const dateOrders = futureMap.get(dateISO) || [];
+      const { ddmm, weekday } = formatPendingGroupDateHeader(dateISO);
+      groups.push({
+        key: `future-${dateISO}`,
+        tone: 'future',
+        label: `📆 ${ddmm} — ${weekday}`,
+        countSummary: formatGroupCountSummary(dateOrders),
+        orders: dateOrders,
+      });
+    }
+
+    if (unscheduled.length > 0) {
+      groups.push({
+        key: 'unscheduled',
+        tone: 'unscheduled',
+        label: '📌 Sem Data Agendada',
+        countSummary: formatGroupCountSummary(unscheduled),
+        orders: unscheduled,
+      });
+    }
+
+    return groups;
+  }, [filteredBaseOrders, queueFilter, today]);
+
   const visibleOrders = useMemo(() => {
+    if (queueFilter === 'pendente') {
+      return pendingDateGroups.flatMap((g) => g.orders);
+    }
     const list = filteredBaseOrders.filter((o) => o.status === queueFilter);
     if (queueFilter === 'entregue') {
-      return [...list].sort((a, b) =>
-        (b.entregue_em || b.created_at || '').localeCompare(
+      return [...list].sort((a, b) => {
+        const cmpDate = getOrderEffectiveDateISO(b).localeCompare(
+          getOrderEffectiveDateISO(a)
+        );
+        if (cmpDate !== 0) return cmpDate;
+        return (b.entregue_em || b.created_at || '').localeCompare(
           a.entregue_em || a.created_at || ''
-        )
-      );
+        );
+      });
     }
     if (queueFilter === 'cancelado') {
       return [...list].sort((a, b) =>
@@ -581,7 +713,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       );
     }
     return list;
-  }, [filteredBaseOrders, queueFilter]);
+  }, [filteredBaseOrders, pendingDateGroups, queueFilter]);
 
   const activeAdvancedFilterCount =
     (sellerFilter ? 1 : 0) +
@@ -844,6 +976,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     const completedSnapshot: Pedido = {
       ...targetOrder,
       status: 'entregue',
+      data_entrega: submission.dataEntrega,
       forma_pagamento:
         submission.modoPagamento === 'fiado'
           ? 'fiado'
@@ -852,6 +985,30 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     };
     openWhatsAppPreview(completedSnapshot, 'entregue');
 
+    await loadOrders();
+    onOrderUpdated();
+  };
+
+  const handleConfirmChangeDeliveryDate = async (newDateISO: string) => {
+    if (!editingDateOrder || dateSaving) return;
+
+    const targetOrder = editingDateOrder;
+    setDateSaving(true);
+    setDateError(null);
+    setUpdatingId(targetOrder.id);
+
+    const res = await updateOrderDeliveryDate(targetOrder, newDateISO, currentUser);
+
+    setDateSaving(false);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setDateError(res.error);
+      return;
+    }
+
+    setEditingDateOrder(null);
+    toast.success(`Data da entrega atualizada para ${formatarDataBR(newDateISO)}`);
     await loadOrders();
     onOrderUpdated();
   };
@@ -1066,7 +1223,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           })}
         </div>
 
-        {/* Search Input (16px font-size) + Ordem de Saída + Rota Inteligente + Filters */}
+        {/* Search Input (16px font-size) + Quick Date Chips (Todos / Só Hoje) + Action Buttons */}
         <div className="relative flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0">
           <div className="flex items-center gap-1.5 flex-1 min-w-0">
             <div className="relative flex-1 min-w-0">
@@ -1088,6 +1245,62 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
+            </div>
+
+            {/* Quick 1-Tap Date Scope Toggle: Todos (Default) vs Só Hoje */}
+            <div
+              role="group"
+              aria-label="Filtro rápido de data"
+              className="inline-flex items-center p-0.5 rounded-xl bg-surface border border-border shrink-0 h-10"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setCalendarDateFilter(null);
+                  if (queueFilter === 'entregue' || queueFilter === 'cancelado') {
+                    setShowAllClosedDates(true);
+                  }
+                }}
+                aria-pressed={
+                  queueFilter === 'entregue' || queueFilter === 'cancelado'
+                    ? !calendarDateFilter && showAllClosedDates
+                    : !calendarDateFilter
+                }
+                className={`h-8 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  (
+                    queueFilter === 'entregue' || queueFilter === 'cancelado'
+                      ? !calendarDateFilter && showAllClosedDates
+                      : !calendarDateFilter
+                  )
+                    ? 'gema-gradient text-white shadow-xs'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                Todos
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCalendarDateFilter(today);
+                  setShowAllClosedDates(false);
+                }}
+                aria-pressed={
+                  calendarDateFilter === today ||
+                  ((queueFilter === 'entregue' || queueFilter === 'cancelado') &&
+                    !calendarDateFilter &&
+                    !showAllClosedDates)
+                }
+                className={`h-8 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  calendarDateFilter === today ||
+                  ((queueFilter === 'entregue' || queueFilter === 'cancelado') &&
+                    !calendarDateFilter &&
+                    !showAllClosedDates)
+                    ? 'gema-gradient text-white shadow-xs'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                📅 Só Hoje
+              </button>
             </div>
 
             <button
@@ -1411,6 +1624,91 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             ) : undefined
           }
         />
+      ) : queueFilter === 'pendente' ? (
+        <div className="space-y-2.5 pb-20">
+          {(() => {
+            let runningIndex = 0;
+            const totalVisible = visibleOrders.length;
+
+            return pendingDateGroups.map((group) => {
+              const headerToneClass =
+                group.tone === 'overdue'
+                  ? 'bg-rose-500/10 border border-rose-500/25 text-rose-700 dark:text-rose-300'
+                  : group.tone === 'today'
+                    ? 'bg-primary/10 dark:bg-violet-500/15 border border-primary/25 text-primary dark:text-violet-300'
+                    : 'bg-surface-2/80 dark:bg-white/5 border border-border/60 text-muted';
+
+              return (
+                <section key={group.key} className="space-y-1.5">
+                  <div
+                    className={`text-[11px] font-semibold uppercase tracking-wide py-1 px-2 rounded flex items-center justify-between gap-2 ${headerToneClass}`}
+                  >
+                    <span className="truncate">{group.label}</span>
+                    <span className="font-mono-num shrink-0 opacity-90">
+                      {group.countSummary}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {group.orders.map((order) => {
+                      const idx = runningIndex++;
+                      const allowOrderEdit =
+                        canEditOrders &&
+                        (!isSeller || order.vendedor_id === currentUser?.id);
+                      const allowOrderDelete =
+                        canDeleteOrders &&
+                        (!isSeller || order.vendedor_id === currentUser?.id);
+                      const openUpward = totalVisible >= 4 && idx >= totalVisible - 2;
+
+                      return (
+                        <OrderQueueCard
+                          key={order.id}
+                          order={order}
+                          driverMode={driverMode}
+                          isAdmin={isAdmin}
+                          isDriver={isDriver}
+                          isSeller={isSeller}
+                          canChangeStatus={canChangeStatus}
+                          canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
+                          canEdit={allowOrderEdit}
+                          canDelete={allowOrderDelete}
+                          canReorder={canReorderNow}
+                          isDragging={draggingId === order.id}
+                          updating={updatingId === order.id}
+                          softCompleted={false}
+                          isMenuOpen={openMenuOrderId === order.id}
+                          openMenuUpward={openUpward}
+                          driverName={
+                            order.entregador_id
+                              ? driverNameMap.get(order.entregador_id) || 'Entregador'
+                              : null
+                          }
+                          deliveryResult={deliveryResultsMap[order.id]}
+                          registerCardRef={registerCardRef}
+                          onStartDrag={handleStartDrag}
+                          onAdvanceStatus={handleStatusChange}
+                          onOpenDetails={(ord) => setDetailOrder(ord)}
+                          onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
+                          onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+                          onEditOrder={onEditOrder}
+                          onChangeDeliveryDate={(ord) => {
+                            setDateError(null);
+                            setEditingDateOrder(ord);
+                          }}
+                          onRequestDelete={(ord) => setDeletingOrder(ord)}
+                          onToggleMenu={(id) =>
+                            setOpenMenuOrderId((prev) => (prev === id ? null : id))
+                          }
+                          onCloseMenu={() => setOpenMenuOrderId(null)}
+                        />
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            });
+          })()}
+        </div>
       ) : (
         <div className="space-y-1.5 pb-20">
           {visibleOrders.map((order, idx) => {
@@ -1456,6 +1754,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                 onOpenAdjust={(ord) => setAdjustingOrder(ord)}
                 onEditOrder={onEditOrder}
+                onChangeDeliveryDate={(ord) => {
+                  setDateError(null);
+                  setEditingDateOrder(ord);
+                }}
                 onRequestDelete={(ord) => setDeletingOrder(ord)}
                 onToggleMenu={(id) =>
                   setOpenMenuOrderId((prev) => (prev === id ? null : id))
@@ -1493,6 +1795,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onClose={() => setDetailOrder(null)}
         onEditOrder={onEditOrder}
         onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+        onChangeDeliveryDate={(ord) => {
+          setDateError(null);
+          setEditingDateOrder(ord);
+        }}
         onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
         onAdvanceStatus={handleStatusChange}
       />
@@ -1514,6 +1820,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onClose={() => setAdjustingOrder(null)}
         onSaveDeliveryConfig={handleSaveDeliveryConfig}
         onEditOrder={onEditOrder}
+        onChangeDeliveryDate={(ord) => {
+          setDateError(null);
+          setEditingDateOrder(ord);
+        }}
         onChangeStatus={handleStatusChange}
         onRequestDelete={(ord) => setDeletingOrder(ord)}
       />
@@ -1537,6 +1847,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           setCompletionError(null);
         }}
         onConfirm={handleConfirmCompletion}
+      />
+
+      <ChangeDeliveryDateModal
+        order={editingDateOrder}
+        saving={dateSaving}
+        error={dateError}
+        onDismissError={() => setDateError(null)}
+        onCancel={() => {
+          if (dateSaving) return;
+          setEditingDateOrder(null);
+          setDateError(null);
+        }}
+        onConfirm={handleConfirmChangeDeliveryDate}
       />
 
       <OrderDispatchModal

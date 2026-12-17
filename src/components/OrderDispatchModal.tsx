@@ -10,11 +10,13 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
+  extractLocalISODate,
   formatBRL,
   formatScheduleLabel,
   formatShortDate,
+  getHojeLocalISO,
+  getOrderEffectiveDateISO,
   shiftISO,
-  todayISO,
 } from '../lib/format';
 import { OrderStatus, Pedido, Produto } from '../types/gema';
 import { ModalShell } from './ui/Modal';
@@ -79,13 +81,7 @@ export function matchesDispatchDate(
   const isTargetToday = targetDate === today;
 
   if (order.status === 'entregue') {
-    const doneDate = (
-      order.entregue_em ||
-      order.data_entrega ||
-      order.created_at ||
-      ''
-    ).slice(0, 10);
-    return doneDate === targetDate;
+    return getOrderEffectiveDateISO(order) === targetDate;
   }
 
   // Pedidos ativos sem data_entrega agendada pertencem à fila imediata de Hoje
@@ -93,7 +89,7 @@ export function matchesDispatchDate(
     return isTargetToday;
   }
 
-  return order.data_entrega.slice(0, 10) === targetDate;
+  return extractLocalISODate(order.data_entrega) === targetDate;
 }
 
 function resolveNeighborhoodLabel(order: Pedido): string {
@@ -127,7 +123,7 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
   orders,
   products,
 }) => {
-  const today = todayISO();
+  const today = getHojeLocalISO();
   const tomorrow = shiftISO(today, 1);
 
   const [dateMode, setDateMode] = useState<DispatchDateMode>('hoje');

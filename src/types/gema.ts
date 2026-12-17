@@ -363,3 +363,51 @@ export interface FinanceiroRoiVendedor {
   lucro_liquido_vendedor: number;
 }
 
+export type FechamentoSemanalStatus =
+  | 'pendente_revisao'
+  | 'revisao_solicitada'
+  | 'aprovado';
+
+export interface FechamentoPedidoDetalhe {
+  id: string;
+  cliente_nome: string;
+  data_referencia: string;
+  hora_referencia: string | null;
+  itens_resumo: string;
+  qtd_mercadorias: number;
+  valor_total: number;
+  status_pagamento?: PaymentStatus | null;
+  forma_pagamento?: PaymentMethod | null;
+}
+
+export interface FechamentoSemanalVendedor {
+  id: string;
+  created_at: string;
+  updated_at?: string | null;
+  vendedor_id: string;
+  vendedor_nome: string;
+  semana_inicio: string;
+  semana_fim: string;
+  periodo_label: string;
+  qtd_pedidos: number;
+  qtd_mercadorias: number;
+  valor_total_cobrado: number;
+  valor_comissao: number;
+  status: FechamentoSemanalStatus;
+  assinado_por_nome: string | null;
+  assinado_em: string | null;
+  notificado_admin: boolean;
+}
+
+export interface FechamentoMensagem {
+  id: string;
+  created_at: string;
+  fechamento_id: string;
+  autor_id: string | null;
+  autor_nome: string;
+  autor_perfil: TeamRole | 'sistema';
+  mensagem: string;
+  anexo_url: string | null;
+}
+
+

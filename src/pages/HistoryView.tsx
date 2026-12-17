@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   Edit2,
   History as HistoryIcon,
   MapPin,
@@ -15,13 +16,19 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
   buildOrderInRouteWhatsAppUrl,
+  formatarDataBR,
   formatBRL,
   formatScheduleLabel,
+  getHojeLocalISO,
+  getOrderEffectiveDateISO,
   getPeriodRange,
-  todayISO,
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
-import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
+import {
+  deleteOrderWithReversal,
+  transitionOrderStatus,
+  updateOrderDeliveryDate,
+} from '../lib/orderTransitions';
 import { fetchFinanceiroResultadoEntregas } from '../lib/financeApi';
 import {
   FinanceiroResultadoEntrega,
@@ -36,6 +43,7 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
+import { ChangeDeliveryDateModal } from '../components/ChangeDeliveryDateModal';
 import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 import {
   OrderCompletionModal,
@@ -102,8 +110,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   >({});
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState<HistoryPeriodFilter>('todos');
-  const [customStart, setCustomStart] = useState(todayISO());
-  const [customEnd, setCustomEnd] = useState(todayISO());
+  const [customStart, setCustomStart] = useState(getHojeLocalISO());
+  const [customEnd, setCustomEnd] = useState(getHojeLocalISO());
   const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>('todos');
   const [sellerFilter, setSellerFilter] = useState<string>('todos');
   const [search, setSearch] = useState('');
@@ -113,6 +121,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
   const [completingSaving, setCompletingSaving] = useState(false);
   const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
+  const [editingDateOrder, setEditingDateOrder] = useState<Pedido | null>(null);
+  const [dateSaving, setDateSaving] = useState(false);
+  const [dateError, setDateError] = useState<SupabaseErrorState | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
 
@@ -133,7 +144,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     try {
       const orderSelect = isAdmin
         ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
-        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
+        : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, entregue_em, observacoes, vendedor_id, vendedor_nome, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)';
 
       let query = supabase
         .from('pedidos')
@@ -287,6 +298,28 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     onOrderUpdated();
   };
 
+  const handleConfirmChangeDeliveryDate = async (newDateISO: string) => {
+    if (!editingDateOrder || dateSaving) return;
+    setDateSaving(true);
+    setDateError(null);
+    setUpdatingId(editingDateOrder.id);
+
+    const res = await updateOrderDeliveryDate(editingDateOrder, newDateISO, currentUser);
+
+    setDateSaving(false);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setDateError(res.error);
+      return;
+    }
+
+    setEditingDateOrder(null);
+    toast.success(`Data da entrega atualizada para ${formatarDataBR(newDateISO)}`);
+    await loadOrders();
+    onOrderUpdated();
+  };
+
   const activeRange = useMemo(() => {
     if (period === 'todos') return null;
     if (period === 'personalizado') {
@@ -322,7 +355,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       }
 
       if (activeRange) {
-        const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+        const d = getOrderEffectiveDateISO(o);
         if (d < activeRange.start || d > activeRange.end) return false;
       }
 
@@ -648,7 +681,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span className="tabular-nums font-semibold text-ink">
-                        Entrega: {formatScheduleLabel(order.data_entrega)}
+                        {order.status === 'entregue'
+                          ? `Entregue em: ${formatarDataBR(getOrderEffectiveDateISO(order))}`
+                          : `Entrega: ${formatScheduleLabel(order.data_entrega)}`}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className={isRevenda ? 'text-primary font-semibold' : ''}>
@@ -788,6 +823,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </button>
                     )}
 
+                    {(canChangeStatus ||
+                      (canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id))) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDateError(null);
+                          setEditingDateOrder(order);
+                        }}
+                        className="min-h-[42px] px-3.5 rounded-xl border border-border bg-surface text-ink text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-surface-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Calendar className="w-3.5 h-3.5 text-primary" />
+                        Alterar Data da Entrega
+                      </button>
+                    )}
+
                     {canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id) && (
                       <button
                         type="button"
@@ -843,6 +893,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           setCompletionError(null);
         }}
         onConfirm={handleConfirmCompletion}
+      />
+
+      <ChangeDeliveryDateModal
+        order={editingDateOrder}
+        saving={dateSaving}
+        error={dateError}
+        onDismissError={() => setDateError(null)}
+        onCancel={() => {
+          if (dateSaving) return;
+          setEditingDateOrder(null);
+          setDateError(null);
+        }}
+        onConfirm={handleConfirmChangeDeliveryDate}
       />
     </div>
   );

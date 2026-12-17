@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   BellOff,
+  ClipboardCheck,
   DollarSign,
   History,
   LogOut,
@@ -27,7 +28,13 @@ import { ThemeToggle } from './components/ui/ThemeToggle';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
 import { ChatConversa, normalizeChatConversa } from './lib/liveChatApi';
-import { formatBRL } from './lib/format';
+import {
+  buildAdminClosingAlertText,
+  fetchFechamentosSemanais,
+  marcarFechamentosNotificadosAdmin,
+  normalizeFechamentoRow,
+} from './lib/fechamentosApi';
+import { extractLocalISODate, formatBRL } from './lib/format';
 import {
   getNotificationPermissionState,
   isSoundEnabled,
@@ -38,7 +45,7 @@ import {
   unlockNotificationAudio,
 } from './lib/notifications';
 import { DashboardView } from './pages/DashboardView';
-import { FinanceView } from './pages/FinanceView';
+import { FinanceSubTab, FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
 import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
@@ -63,6 +70,7 @@ import {
   Cliente,
   ClientType,
   CreatedOrderSummary,
+  FechamentoSemanalVendedor,
   OrderStatus,
   Pedido,
   UsuarioEquipe,
@@ -264,6 +272,15 @@ export default function App() {
   const [isLiveChatOpen, setIsLiveChatOpen] = useState(false);
   const [chatBadgeCount, setChatBadgeCount] = useState(0);
   const [hasUrgentChatCall, setHasUrgentChatCall] = useState(false);
+  const [financeFocusTab, setFinanceFocusTab] = useState<{
+    tab: FinanceSubTab;
+    key: number;
+  } | null>(null);
+  const [adminClosingAlerts, setAdminClosingAlerts] = useState<
+    FechamentoSemanalVendedor[]
+  >([]);
+  const [isClosingAlertsOpen, setIsClosingAlertsOpen] = useState(false);
+  const closingAlertsMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
     getNotificationPermissionState()
@@ -326,6 +343,8 @@ export default function App() {
     setIsLiveChatOpen(false);
     setChatBadgeCount(0);
     setHasUrgentChatCall(false);
+    setAdminClosingAlerts([]);
+    setIsClosingAlertsOpen(false);
     knownChatsMapRef.current.clear();
     setIsNewOrderOpen(false);
     setEditingOrder(null);
@@ -991,6 +1010,94 @@ export default function App() {
     };
   }, [currentUser?.id, currentUser?.perfil, recomputeChatBadge]);
 
+  // Admin watcher for Weekly Closings (signatures & revision requests)
+  const loadAdminClosingAlerts = useCallback(async () => {
+    if (currentUser?.perfil !== 'admin') {
+      setAdminClosingAlerts([]);
+      return;
+    }
+    const res = await fetchFechamentosSemanais();
+    if (!res.ok || !res.data) return;
+    setAdminClosingAlerts(
+      res.data.filter(
+        (f) => f.status === 'revisao_solicitada' || !f.notificado_admin
+      )
+    );
+  }, [currentUser?.perfil]);
+
+  useEffect(() => {
+    if (currentUser?.perfil !== 'admin') {
+      setAdminClosingAlerts([]);
+      return;
+    }
+
+    let active = true;
+    void loadAdminClosingAlerts();
+
+    const fechamentoChannel = supabase
+      .channel('fechamentos-semanais-admin-alerts')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'fechamentos_semanais_vendedor' },
+        (payload) => {
+          if (!active) return;
+          void loadAdminClosingAlerts();
+          triggerRefreshRef.current();
+
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const raw = (payload.new || {}) as Record<string, any>;
+            const normalized = normalizeFechamentoRow(raw);
+            if (!normalized.id) return;
+
+            if (normalized.status === 'aprovado' && !normalized.notificado_admin) {
+              void notificarEventoPedido({
+                titulo: '✅ Fechamento Validado!',
+                mensagem: buildAdminClosingAlertText(normalized),
+                tag: `fechamento-aprovado-${normalized.id}`,
+                tone: 'success',
+              });
+            } else if (
+              normalized.status === 'revisao_solicitada' &&
+              !normalized.notificado_admin
+            ) {
+              void notificarEventoPedido({
+                titulo: '⚠️ Revisão de Fechamento!',
+                mensagem: buildAdminClosingAlertText(normalized),
+                tag: `fechamento-revisao-${normalized.id}-${normalized.updated_at || ''}`,
+                tone: 'warning',
+              });
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(fechamentoChannel);
+    };
+  }, [currentUser?.perfil, loadAdminClosingAlerts]);
+
+  useEffect(() => {
+    if (currentUser?.perfil === 'admin') {
+      void loadAdminClosingAlerts();
+    }
+  }, [refreshTrigger, currentUser?.perfil, loadAdminClosingAlerts]);
+
+  useEffect(() => {
+    if (!isClosingAlertsOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        closingAlertsMenuRef.current &&
+        !closingAlertsMenuRef.current.contains(e.target as Node)
+      ) {
+        setIsClosingAlertsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isClosingAlertsOpen]);
+
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
     [currentUser]
@@ -1144,7 +1251,7 @@ export default function App() {
     if (summary) {
       setCreatedOrderSummary(summary);
       setOrderFocus({
-        date: summary.dataEntrega ? summary.dataEntrega.slice(0, 10) : null,
+        date: summary.dataEntrega ? extractLocalISODate(summary.dataEntrega) || null : null,
         key: Date.now(),
       });
     }
@@ -1529,6 +1636,107 @@ export default function App() {
                 </button>
               )}
 
+              {isAdmin && (
+                <div className="relative" ref={closingAlertsMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setIsClosingAlertsOpen((v) => !v)}
+                    title="Alertas de Fechamento Semanal"
+                    aria-label="Alertas de Fechamento Semanal"
+                    className={`relative min-h-[38px] min-w-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      adminClosingAlerts.length > 0
+                        ? 'bg-amber-500/15 border-amber-500/45 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
+                        : 'bg-surface border-border text-ink hover:bg-surface-2'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-4 h-4 shrink-0" />
+                    <span className="hidden lg:inline">Fechamentos</span>
+                    {adminClosingAlerts.length > 0 && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center">
+                        {adminClosingAlerts.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {isClosingAlertsOpen && (
+                    <div className="absolute right-0 mt-2 w-80 max-w-[92vw] rounded-2xl bg-surface border border-border gema-elevated-shadow z-50 overflow-hidden">
+                      <div className="px-3 py-2.5 border-b border-border flex items-center justify-between gap-2 bg-surface-2/70">
+                        <span className="text-xs font-bold text-ink">
+                          Fechamentos Semanais
+                        </span>
+                        {adminClosingAlerts.some((a) => !a.notificado_admin) && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ids = adminClosingAlerts
+                                .filter((a) => !a.notificado_admin)
+                                .map((a) => a.id);
+                              await marcarFechamentosNotificadosAdmin(ids);
+                              await loadAdminClosingAlerts();
+                              triggerRefresh();
+                            }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            Marcar vistos
+                          </button>
+                        )}
+                      </div>
+
+                      {adminClosingAlerts.length === 0 ? (
+                        <p className="px-3 py-4 text-xs text-muted text-center">
+                          Nenhuma pendência de revisão ou visto pendente.
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-border max-h-64 overflow-y-auto">
+                          {adminClosingAlerts.map((alertItem) => (
+                            <li key={alertItem.id}>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!alertItem.notificado_admin) {
+                                    await marcarFechamentosNotificadosAdmin([alertItem.id]);
+                                    await loadAdminClosingAlerts();
+                                  }
+                                  setIsClosingAlertsOpen(false);
+                                  setFinanceFocusTab({
+                                    tab: 'vendedores',
+                                    key: Date.now(),
+                                  });
+                                  setActiveTab('financeiro');
+                                }}
+                                className="w-full px-3 py-2.5 text-left hover:bg-surface-2/60 transition-colors cursor-pointer space-y-0.5"
+                              >
+                                <p className="text-xs font-bold text-ink leading-snug">
+                                  {buildAdminClosingAlertText(alertItem)}
+                                </p>
+                                <p className="text-[10px] text-muted font-mono-num">
+                                  {alertItem.qtd_pedidos} pedidos ·{' '}
+                                  {formatBRL(alertItem.valor_comissao)} comissão
+                                </p>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      <div className="px-3 py-2 border-t border-border bg-surface-2/50">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsClosingAlertsOpen(false);
+                            setFinanceFocusTab({ tab: 'vendedores', key: Date.now() });
+                            setActiveTab('financeiro');
+                          }}
+                          className="w-full h-8 rounded-lg gema-gradient text-white text-xs font-bold cursor-pointer"
+                        >
+                          Abrir Vendedores &amp; Comissões
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {!isDriver && (
                 <button
                   type="button"
@@ -1686,6 +1894,7 @@ export default function App() {
             <FinanceView
               refreshTrigger={refreshTrigger}
               currentUser={currentUser}
+              focusSubTabSignal={financeFocusTab}
               onOpenNewOrder={() => openNewOrder(null)}
               onDataChanged={triggerRefresh}
               onOpenResellers={() => {

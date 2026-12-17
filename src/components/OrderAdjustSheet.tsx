@@ -2,12 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Bike,
+  Calendar,
   Car,
   Edit2,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
-import { formatBRL, formatScheduleLabel } from '../lib/format';
+import {
+  formatarDataBR,
+  formatBRL,
+  formatScheduleLabel,
+  getOrderEffectiveDateISO,
+} from '../lib/format';
 import { DeliveryOwnerType, OrderStatus, Pedido } from '../types/gema';
 import { ModalShell } from './ui/Modal';
 import { Button } from './ui/Button';
@@ -34,6 +40,7 @@ interface OrderAdjustSheetProps {
   onClose: () => void;
   onSaveDeliveryConfig: (order: Pedido, config: DeliveryConfigPayload) => Promise<void>;
   onEditOrder: (order: Pedido) => void;
+  onChangeDeliveryDate?: (order: Pedido) => void;
   onChangeStatus: (order: Pedido, nextStatus: OrderStatus) => Promise<void>;
   onRequestDelete: (order: Pedido) => void;
 }
@@ -49,6 +56,7 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
   onClose,
   onSaveDeliveryConfig,
   onEditOrder,
+  onChangeDeliveryDate,
   onChangeStatus,
   onRequestDelete,
 }) => {
@@ -114,7 +122,11 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
       headerTone="default"
       icon={<SlidersHorizontal className="w-5 h-5" />}
       title="Ajustes do Pedido"
-      subtitle={`${order.cliente_nome} · ${formatBRL(order.valor_total)} · ${formatScheduleLabel(order.data_entrega)}`}
+      subtitle={`${order.cliente_nome} · ${formatBRL(order.valor_total)} · ${
+        order.status === 'entregue'
+          ? `Entregue ${formatarDataBR(getOrderEffectiveDateISO(order))}`
+          : formatScheduleLabel(order.data_entrega)
+      }`}
     >
       <div className="p-4 sm:p-5 space-y-4 overflow-x-hidden min-w-0">
         {isAdmin && (
@@ -329,6 +341,23 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
               className="w-full"
             >
               Editar Pedido
+            </Button>
+          )}
+
+          {onChangeDeliveryDate && (canEdit || canChangeStatus) && (
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              disabled={saving}
+              leftIcon={<Calendar className="w-4 h-4 text-primary" />}
+              onClick={() => {
+                onClose();
+                onChangeDeliveryDate(order);
+              }}
+              className="w-full"
+            >
+              Alterar Data da Entrega
             </Button>
           )}
 

@@ -1,5 +1,10 @@
 import { supabase } from './supabase';
-import { formatBRL, resolveRootProductSpec, todayISO } from './format';
+import {
+  extractLocalISODate,
+  formatBRL,
+  getHojeLocalISO,
+  resolveRootProductSpec,
+} from './format';
 import { recordAuditLog } from './auditLog';
 import { lancarMovimentacaoManual } from './financeApi';
 import {
@@ -186,8 +191,10 @@ export async function createOrderWithInventoryAndFiado(
     );
     const delivery = Math.max(0, Number(taxaEntrega) || 0);
     const valorTotal = Number((valorProdutos + delivery).toFixed(2));
-    const scheduledDate = dataEntrega && dataEntrega.trim() ? dataEntrega.trim().slice(0, 10) : null;
-    const ledgerDate = scheduledDate || todayISO();
+    const scheduledDate = dataEntrega && dataEntrega.trim()
+      ? extractLocalISODate(dataEntrega) || null
+      : null;
+    const ledgerDate = scheduledDate || getHojeLocalISO();
 
     // 2. Insert pedido and get ID
     const { data: orderData, error: orderErr } = await supabase

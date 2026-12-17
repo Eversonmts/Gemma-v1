@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { todayISO } from './format';
+import { extractLocalISODate, getHojeLocalISO } from './format';
 import {
   Cliente,
   DeliveryOwnerType,
@@ -888,7 +888,7 @@ export async function lancarMovimentacaoManual(
           categoria: params.categoria?.trim() || null,
           descricao: fullDesc,
           valor: numericVal,
-          data_movimentacao: params.data || todayISO(),
+          data_movimentacao: params.data || getHojeLocalISO(),
           pedido_id: params.pedidoId || null,
           origem_lancamento: 'manual',
           estornado_de_id: null,
@@ -919,6 +919,7 @@ export interface OrderCompletionParams {
   custoEntrega?: number;
   custoCategoria?: string;
   entregadorId?: string | null;
+  dataEntrega?: string | null;
 }
 
 export interface OrderCompletionResult {
@@ -929,9 +930,69 @@ export interface OrderCompletionResult {
   forma_pagamento: PaymentMethod;
   status_pagamento: PaymentStatus;
   valor_total: number;
+  data_entrega?: string;
   mercadorias_caixa?: number;
   entregas_caixa?: number;
   custo_entrega?: number;
+}
+
+export async function syncOrderDeliveryDateInSupabase(params: {
+  pedidoId: string;
+  dataEntrega: string;
+  clienteId?: string | null;
+  syncFinanceRecords?: boolean;
+}): Promise<FinanceApiResult<{ dataEntrega: string }>> {
+  const cleanDate = extractLocalISODate(params.dataEntrega);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return {
+      ok: false,
+      error: { message: 'Data de entrega inválida. Use o formato YYYY-MM-DD.', details: null },
+    };
+  }
+
+  try {
+    const { error: pedErr } = await supabase
+      .from('pedidos')
+      .update({ data_entrega: cleanDate })
+      .eq('id', params.pedidoId);
+
+    if (pedErr) {
+      return { ok: false, error: extractSupabaseError(pedErr) };
+    }
+
+    if (params.syncFinanceRecords !== false) {
+      // Sincroniza lançamentos financeiros e datas auxiliares sem bloquear perfis sem escrita financeira direta
+      await Promise.allSettled([
+        supabase
+          .from('movimentacoes_financeiras')
+          .update({ data_movimentacao: cleanDate })
+          .eq('pedido_id', params.pedidoId)
+          .neq('tipo', 'estorno'),
+        supabase
+          .from('financeiro_contas_receber')
+          .update({ data_referencia: cleanDate })
+          .eq('pedido_id', params.pedidoId),
+        supabase
+          .from('revenda_pagamentos')
+          .update({ data_pagamento: cleanDate })
+          .eq('pedido_id', params.pedidoId)
+          .eq('tipo_lancamento', 'entrega_fiado'),
+        params.clienteId
+          ? supabase
+              .from('clientes')
+              .update({ data_ultima_entrega: cleanDate })
+              .eq('id', params.clienteId)
+          : Promise.resolve(),
+      ]);
+    }
+
+    return { ok: true, data: { dataEntrega: cleanDate } };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao atualizar data da entrega'),
+    };
+  }
 }
 
 export async function concluirPedidoNoFinanceiro(
@@ -954,7 +1015,7 @@ export async function concluirPedidoNoFinanceiro(
     const { data: orderData, error: orderErr } = await supabase
       .from('pedidos')
       .select(
-        'id, cliente_id, forma_pagamento, status_pagamento, valor_total, tipo_entregador, custo_entrega, entregador_id'
+        'id, cliente_id, status, data_entrega, forma_pagamento, status_pagamento, valor_total, tipo_entregador, custo_entrega, entregador_id'
       )
       .eq('id', params.pedidoId)
       .limit(1)
@@ -974,6 +1035,8 @@ export async function concluirPedidoNoFinanceiro(
       Pedido,
       | 'id'
       | 'cliente_id'
+      | 'status'
+      | 'data_entrega'
       | 'forma_pagamento'
       | 'status_pagamento'
       | 'valor_total'
@@ -1034,6 +1097,22 @@ export async function concluirPedidoNoFinanceiro(
         ? params.entregadorId
         : order.entregador_id || null;
 
+    const chosenDeliveryDate =
+      extractLocalISODate(params.dataEntrega) ||
+      extractLocalISODate(order.data_entrega) ||
+      getHojeLocalISO();
+
+    // Garante que pedidos.data_entrega reflita a data escolhida antes da RPC caso a função do banco leia pedidos.data_entrega
+    if (extractLocalISODate(order.data_entrega) !== chosenDeliveryDate) {
+      const { error: preDateErr } = await supabase
+        .from('pedidos')
+        .update({ data_entrega: chosenDeliveryDate })
+        .eq('id', order.id);
+      if (preDateErr) {
+        return { ok: false, error: extractSupabaseError(preDateErr) };
+      }
+    }
+
     const { data, error } = await supabase.rpc('concluir_pedido_entrega', {
       p_pedido_id: order.id,
       p_forma_pagamento: effectiveMethod,
@@ -1044,6 +1123,17 @@ export async function concluirPedidoNoFinanceiro(
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    // Garante pós-RPC que pedidos.data_entrega e movimentações financeiras fiquem exatamente na data escolhida
+    const syncDateRes = await syncOrderDeliveryDateInSupabase({
+      pedidoId: order.id,
+      dataEntrega: chosenDeliveryDate,
+      clienteId: order.cliente_id,
+      syncFinanceRecords: true,
+    });
+    if (!syncDateRes.ok && syncDateRes.error) {
+      return { ok: false, error: syncDateRes.error };
     }
 
     const rpcObj =
@@ -1059,6 +1149,7 @@ export async function concluirPedidoNoFinanceiro(
         forma_pagamento: effectiveMethod,
         status_pagamento: effectivePayStatus,
         valor_total: roundMoney(Number(order.valor_total) || 0),
+        data_entrega: chosenDeliveryDate,
         custo_entrega: custoEntrega,
       },
     };
@@ -1113,7 +1204,7 @@ export async function estornarPedidoNoFinanceiro(
       return { ok: true, data: { reversedCount: 0 } };
     }
 
-    const today = todayISO();
+    const today = getHojeLocalISO();
     const estornosPayload = activeMovements.map((orig) => ({
       tipo: 'estorno' as const,
       conta_financeira: orig.conta_financeira ?? null,
@@ -1213,7 +1304,7 @@ export async function estornarLancamentoFinanceiro(
           categoria: 'Estorno',
           descricao: `Estorno: ${lancamento.descricao} — ${cleanMotivo}`,
           valor: roundMoney(Number(lancamento.valor) || 0),
-          data_movimentacao: todayISO(),
+          data_movimentacao: getHojeLocalISO(),
           pedido_id: lancamento.pedido_id || null,
           origem_lancamento: 'estorno_manual',
           estornado_de_id: lancamento.id,
@@ -1253,7 +1344,7 @@ export async function registrarPagamentoFiado(
     };
   }
 
-  const effectiveDate = params.data || todayISO();
+  const effectiveDate = params.data || getHojeLocalISO();
   const obs = params.observacao?.trim() || null;
 
   try {
@@ -1374,7 +1465,9 @@ export async function classificarLancamentoExtrato(
 }
 
 export async function syncDeliveredOrderDeliveryCost(params: {
-  order: Pick<Pedido, 'id' | 'cliente_nome' | 'status'>;
+  order: Pick<Pedido, 'id' | 'cliente_nome' | 'status'> & {
+    data_entrega?: string | null;
+  };
   tipoEntregador: DeliveryOwnerType;
   custoEntrega: number;
   currentUser?: UsuarioEquipe | null;
@@ -1415,7 +1508,7 @@ export async function syncDeliveredOrderDeliveryCost(params: {
       return { ok: true, data: null };
     }
 
-    const movDate = todayISO();
+    const movDate = extractLocalISODate(order.data_entrega) || getHojeLocalISO();
 
     if (activeCosts.length > 0) {
       const estornos = activeCosts.map((orig) => ({

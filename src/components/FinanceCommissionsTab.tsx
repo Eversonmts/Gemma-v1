@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Award,
+  BellRing,
   Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Copy,
   Edit2,
   FileText,
   ListChecks,
   Megaphone,
+  MessageSquareWarning,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   TrendingUp,
   Upload,
@@ -43,13 +48,25 @@ import {
   salvarComissaoFaixa,
   uploadCommissionReceipt,
 } from '../lib/commissionApi';
+import {
+  buildAdminClosingAlertText,
+  fetchFechamentosSemanais,
+  formatAssinaturaDataHora,
+  formatPeriodoCurto,
+  marcarFechamentosNotificadosAdmin,
+  recalcularReenviarFechamento,
+  triggerGerarFechamentoSemanalAutomatico,
+} from '../lib/fechamentosApi';
 import { formatBRL, formatShortDate, todayISO } from '../lib/format';
 import {
   ComissaoFaixa,
+  FechamentoSemanalVendedor,
   FinanceiroComissaoSemanal,
   FinanceiroRoiVendedor,
+  UsuarioEquipe,
   VendedorAnuncio,
 } from '../types/gema';
+import { FechamentoRevisaoChatModal } from './FechamentoRevisaoChatModal';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 import { GemaCard, StatCard } from './ui/Card';
 import { Button } from './ui/Button';
@@ -60,6 +77,7 @@ import { SkeletonBlock } from './ui/Skeleton';
 
 interface FinanceCommissionsTabProps {
   refreshTrigger: number;
+  currentUser?: UsuarioEquipe | null;
   onCommissionChanged?: () => void;
 }
 
@@ -75,6 +93,7 @@ interface CycleOption {
 
 export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   refreshTrigger,
+  currentUser = null,
   onCommissionChanged,
 }) => {
   const [allRows, setAllRows] = useState<FinanceiroComissaoSemanal[]>([]);
@@ -84,6 +103,13 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const [copiedPixId, setCopiedPixId] = useState<string | null>(null);
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({});
+
+  // Weekly Closings (Fechamentos Semanais com Revisão e Visto)
+  const [fechamentos, setFechamentos] = useState<FechamentoSemanalVendedor[]>([]);
+  const [chatFechamento, setChatFechamento] =
+    useState<FechamentoSemanalVendedor | null>(null);
+  const [recalculatingId, setRecalculatingId] = useState<string | null>(null);
+  const [acknowledgingAlerts, setAcknowledgingAlerts] = useState(false);
 
   // Add / Edit Tier Modal
   const [isTierModalOpen, setIsTierModalOpen] = useState(false);
@@ -163,9 +189,11 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   const loadCommissions = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [rowsRes, faixasRes] = await Promise.all([
+    await triggerGerarFechamentoSemanalAutomatico();
+    const [rowsRes, faixasRes, fechamentosRes] = await Promise.all([
       fetchFinanceiroComissoesSemanal(),
       fetchComissaoFaixas(),
+      fetchFechamentosSemanais(),
     ]);
 
     if (!rowsRes.ok && rowsRes.error) {
@@ -181,6 +209,9 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
 
     setAllRows(rowsRes.data || []);
     setFaixas(faixasRes.data || []);
+    if (fechamentosRes.ok && fechamentosRes.data) {
+      setFechamentos(fechamentosRes.data);
+    }
     setLoading(false);
   }, []);
 
@@ -583,6 +614,88 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     onCommissionChanged?.();
   };
 
+  const closingAlerts = useMemo(
+    () =>
+      fechamentos.filter(
+        (f) => f.status === 'revisao_solicitada' || !f.notificado_admin
+      ),
+    [fechamentos]
+  );
+
+  const latestClosingBySeller = useMemo(() => {
+    const map = new Map<string, FechamentoSemanalVendedor>();
+    for (const f of fechamentos) {
+      if (f.vendedor_id && !map.has(f.vendedor_id)) {
+        map.set(f.vendedor_id, f);
+      }
+    }
+    return map;
+  }, [fechamentos]);
+
+  const handleAcknowledgeAllAlerts = async () => {
+    const unreadIds = fechamentos
+      .filter((f) => !f.notificado_admin)
+      .map((f) => f.id);
+    if (unreadIds.length === 0) return;
+
+    setAcknowledgingAlerts(true);
+    const res = await marcarFechamentosNotificadosAdmin(unreadIds);
+    setAcknowledgingAlerts(false);
+
+    if (!res.ok) {
+      if (res.error) setError(res.error);
+      return;
+    }
+
+    setFechamentos((prev) =>
+      prev.map((f) =>
+        unreadIds.includes(f.id) ? { ...f, notificado_admin: true } : f
+      )
+    );
+    toast.success('Notificações marcadas como visualizadas.');
+    onCommissionChanged?.();
+  };
+
+  const handleOpenClosingChat = async (f: FechamentoSemanalVendedor) => {
+    setChatFechamento(f);
+    if (!f.notificado_admin) {
+      const res = await marcarFechamentosNotificadosAdmin([f.id]);
+      if (res.ok) {
+        setFechamentos((prev) =>
+          prev.map((item) =>
+            item.id === f.id ? { ...item, notificado_admin: true } : item
+          )
+        );
+        onCommissionChanged?.();
+      }
+    }
+  };
+
+  const handleAdminRecalculateTotals = async (f: FechamentoSemanalVendedor) => {
+    if (!currentUser) {
+      toast.error('Usuário administrador não identificado.');
+      return;
+    }
+    setRecalculatingId(f.id);
+    const res = await recalcularReenviarFechamento({
+      fechamento: f,
+      currentUser,
+      faixas,
+    });
+    setRecalculatingId(null);
+
+    if (!res.ok || !res.data) {
+      if (res.error) setError(res.error);
+      return;
+    }
+
+    toast.success(
+      `Totais de ${f.vendedor_nome} atualizados e reenviados para visto final!`
+    );
+    await loadCommissions();
+    onCommissionChanged?.();
+  };
+
   const handleRefreshAll = async () => {
     await Promise.all([loadCommissions(), loadRoiAndAds(roiMesRef)]);
   };
@@ -719,6 +832,158 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         />
       </div>
 
+      {/* Fechamentos Semanais (Conferência, Revisões e Assinaturas) */}
+      {fechamentos.length > 0 && (
+        <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
+          <div className="px-3 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-surface-2/60">
+            <div className="flex items-center gap-2 min-w-0">
+              <ClipboardCheck className="w-4 h-4 text-primary shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-ink truncate">
+                  Fechamentos Semanais &amp; Visto ({fechamentos.length})
+                </h2>
+                <p className="text-[11px] text-muted truncate">
+                  Conferência semanal (Seg → Dom), chat de revisão e assinatura do vendedor
+                </p>
+              </div>
+            </div>
+
+            {closingAlerts.some((a) => !a.notificado_admin) && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={acknowledgingAlerts}
+                onClick={handleAcknowledgeAllAlerts}
+                className="h-7 px-2.5 text-[11px] rounded-lg"
+              >
+                Marcar alertas como vistos
+              </Button>
+            )}
+          </div>
+
+          {/* Highlighted Alert Strip */}
+          {closingAlerts.length > 0 && (
+            <div className="px-3 py-2 bg-amber-50/75 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800/60 space-y-1.5">
+              {closingAlerts.slice(0, 5).map((alertItem) => (
+                <div
+                  key={`alert-${alertItem.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 font-semibold text-ink">
+                    <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span className="truncate">
+                      {buildAdminClosingAlertText(alertItem)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenClosingChat(alertItem)}
+                    className="h-6 px-2 rounded-md bg-surface border border-border text-[11px] font-bold text-primary hover:bg-primary-soft cursor-pointer shrink-0"
+                  >
+                    Abrir
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <ul className="divide-y divide-border">
+            {fechamentos.slice(0, 12).map((f) => {
+              const periodo = formatPeriodoCurto(f.semana_inicio, f.semana_fim);
+              const isApproved = f.status === 'aprovado';
+              const isRevision = f.status === 'revisao_solicitada';
+
+              return (
+                <li
+                  key={f.id}
+                  className={`p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${
+                    isRevision
+                      ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                      : !f.notificado_admin && isApproved
+                        ? 'bg-emerald-50/45 dark:bg-emerald-950/15'
+                        : ''
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs sm:text-sm font-bold text-ink">
+                        {f.vendedor_nome}
+                      </span>
+                      <span className="text-[11px] font-mono-num font-semibold text-muted">
+                        · {periodo}
+                      </span>
+                      <Badge
+                        tone={
+                          isApproved ? 'success' : isRevision ? 'warning' : 'purple'
+                        }
+                      >
+                        {isApproved
+                          ? '✔ Validado'
+                          : isRevision
+                            ? '⚠️ Revisão Solicitada'
+                            : 'Aguardando Visto'}
+                      </Badge>
+                      {!f.notificado_admin && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-extrabold uppercase">
+                          Novo
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-muted font-mono-num truncate">
+                      {f.qtd_pedidos} pedidos · {f.qtd_mercadorias} mercadorias · Cobrado:{' '}
+                      <strong className="text-ink">
+                        {formatBRL(f.valor_total_cobrado)}
+                      </strong>{' '}
+                      · Comissão:{' '}
+                      <strong className="text-emerald-700 dark:text-emerald-400">
+                        {formatBRL(f.valor_comissao)}
+                      </strong>
+                    </p>
+
+                    {isApproved && f.assinado_por_nome && (
+                      <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          ✔ Validado por {f.assinado_por_nome} em{' '}
+                          {formatAssinaturaDataHora(f.assinado_em)}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isRevision ? 'gradient' : 'outline'}
+                      onClick={() => void handleOpenClosingChat(f)}
+                      leftIcon={<MessageSquareWarning className="w-3.5 h-3.5" />}
+                      className="h-8 px-2.5 text-[11px] rounded-lg"
+                    >
+                      Conversa / Print
+                    </Button>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={recalculatingId === f.id}
+                      onClick={() => void handleAdminRecalculateTotals(f)}
+                      leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                      className="h-8 px-2.5 text-[11px] rounded-lg"
+                    >
+                      Atualizar Totais
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </GemaCard>
+      )}
+
       {/* Compact Seller Cards */}
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
@@ -762,6 +1027,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               const countedOrders = s.pedidos_contabilizados || [];
               const auditKey = `${s.vendedor_id}-${s.ciclo_chave}`;
               const isAuditExpanded = Boolean(expandedAuditIds[auditKey]);
+              const latestClosing = latestClosingBySeller.get(s.vendedor_id);
 
               return (
                 <div
@@ -786,6 +1052,19 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                           </span>
                         )}
                       </div>
+
+                      {latestClosing?.status === 'aprovado' &&
+                        latestClosing.assinado_por_nome && (
+                          <p className="mt-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
+                            ✔ Validado por {latestClosing.assinado_por_nome} em{' '}
+                            {formatAssinaturaDataHora(latestClosing.assinado_em)}
+                          </p>
+                        )}
+                      {latestClosing?.status === 'revisao_solicitada' && (
+                        <p className="mt-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 truncate">
+                          ⚠️ Revisão solicitada ({formatPeriodoCurto(latestClosing.semana_inicio, latestClosing.semana_fim)})
+                        </p>
+                      )}
 
                       {s.chave_pix ? (
                         <button
@@ -1617,6 +1896,28 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
           </div>
         </div>
       </ModalShell>
+
+      {currentUser && (
+        <FechamentoRevisaoChatModal
+          open={Boolean(chatFechamento)}
+          fechamento={chatFechamento}
+          currentUser={currentUser}
+          faixas={faixas}
+          onClose={() => setChatFechamento(null)}
+          onUpdated={(updated) => {
+            if (updated) {
+              setFechamentos((prev) =>
+                prev.map((item) =>
+                  item.id === updated.id ? { ...item, ...updated } : item
+                )
+              );
+              setChatFechamento(updated);
+            }
+            void loadCommissions();
+            onCommissionChanged?.();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -24,11 +24,15 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
   cleanPhoneDigits,
+  extractLocalISODate,
+  formatarDataBR,
   formatBRL,
   formatShortDate,
+  getHojeLocalISO,
+  getOntemLocalISO,
+  getOrderEffectiveDateISO,
   phonesMatch,
   resolveRootProductSpec,
-  todayISO,
 } from '../lib/format';
 import {
   createOrderWithInventoryAndFiado,
@@ -248,7 +252,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               ? 'fiado'
               : 'pago';
           setStatusPagamento(resolvedPayStatus);
-          setDataEntrega((editingOrder.data_entrega || '').slice(0, 10));
+          setDataEntrega(
+            editingOrder.status === 'entregue'
+              ? extractLocalISODate(editingOrder.data_entrega) ||
+                  getOrderEffectiveDateISO(editingOrder)
+              : extractLocalISODate(editingOrder.data_entrega)
+          );
           setEntregadorId(editingOrder.entregador_id || '');
           setObservacoes(editingOrder.observacoes || '');
 
@@ -1313,7 +1322,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         }
 
         // Step 4: Update pedido record with new totals and exact columns
-        const cleanScheduleDate = dataEntrega.trim() ? dataEntrega.trim().slice(0, 10) : null;
+        const cleanScheduleDate = dataEntrega.trim()
+          ? extractLocalISODate(dataEntrega) || null
+          : null;
         const { error: updOrderErr } = await supabase
           .from('pedidos')
           .update({
@@ -1365,7 +1376,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 pedido_id: editingOrder.id,
                 tipo_lancamento: 'entrega_fiado',
                 valor: totals.valorTotal,
-                data_pagamento: dataEntrega || todayISO(),
+                data_pagamento: cleanScheduleDate || getHojeLocalISO(),
                 observacoes: `Pedido #${editingOrder.id.slice(0, 8)} em fiado`,
               },
             ]);
@@ -1382,7 +1393,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             .update({
               saldo_devedor: nextDebt,
               ...(editingOrder.status === 'entregue'
-                ? { data_ultima_entrega: dataEntrega || todayISO() }
+                ? { data_ultima_entrega: cleanScheduleDate || getHojeLocalISO() }
                 : {}),
             })
             .eq('id', clienteId);
@@ -1410,6 +1421,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               entregadorId: isAdmin
                 ? entregadorId || null
                 : editingOrder.entregador_id || null,
+              dataEntrega: cleanScheduleDate || getOrderEffectiveDateISO(editingOrder),
             },
             currentUser
           );
@@ -1471,7 +1483,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       // ------------------------------------------------------------------
       // CREATE NEW ORDER (using shared helper with WhatsApp summary)
       // ------------------------------------------------------------------
-      const cleanNewScheduleDate = dataEntrega.trim() ? dataEntrega.trim().slice(0, 10) : null;
+      const cleanNewScheduleDate = dataEntrega.trim()
+        ? extractLocalISODate(dataEntrega) || null
+        : null;
       const selectedDriverName =
         isAdmin && entregadorId
           ? drivers.find((d) => d.id === entregadorId)?.nome || null
@@ -2228,9 +2242,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <label className="block text-xs font-semibold text-muted leading-snug">
-                Data de agendamento (opcional — deixe em branco para entrar na fila imediata do dia)
+                {isEditing && editingOrder?.status === 'entregue'
+                  ? 'Data da Entrega'
+                  : 'Data de agendamento (opcional — deixe em branco para entrar na fila imediata do dia)'}
               </label>
-              {dataEntrega && (
+              {dataEntrega && !(isEditing && editingOrder?.status === 'entregue') && (
                 <button
                   type="button"
                   onClick={() => setDataEntrega('')}
@@ -2246,6 +2262,32 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               onChange={(e) => setDataEntrega(e.target.value)}
               className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
             />
+            {isEditing && editingOrder?.status === 'entregue' && (
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setDataEntrega(getHojeLocalISO())}
+                  className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    dataEntrega === getHojeLocalISO()
+                      ? 'bg-primary text-white border-primary'
+                      : 'bg-surface text-muted border-border hover:text-ink'
+                  }`}
+                >
+                  Hoje ({formatarDataBR(getHojeLocalISO()).slice(0, 5)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDataEntrega(getOntemLocalISO())}
+                  className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    dataEntrega === getOntemLocalISO()
+                      ? 'bg-primary text-white border-primary'
+                      : 'bg-surface text-muted border-border hover:text-ink'
+                  }`}
+                >
+                  Ontem ({formatarDataBR(getOntemLocalISO()).slice(0, 5)})
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

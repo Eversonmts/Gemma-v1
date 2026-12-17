@@ -16,10 +16,12 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
+  extractLocalISODate,
   formatBRL,
   formatScheduleLabel,
+  getHojeLocalISO,
+  getOrderEffectiveDateISO,
   getPeriodRange,
-  todayISO,
 } from '../lib/format';
 import {
   EMPTY_FINANCEIRO_SALDOS,
@@ -452,15 +454,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Admin lean dashboard KPIs & Today summary
   const adminSummary = useMemo(() => {
-    const today = todayISO();
+    const today = getHojeLocalISO();
     const range = getPeriodRange(period);
 
     const periodOrders = orders.filter((o) => {
       if (o.status === 'cancelado') return false;
-      const refDate = (o.entregue_em || o.data_entrega || o.created_at || '').slice(
-        0,
-        10
-      );
+      const refDate = getOrderEffectiveDateISO(o);
       return refDate >= range.start && refDate <= range.end;
     });
 
@@ -471,7 +470,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     const periodExtrato = extrato.filter((item) => {
       if (item.ja_estornado || item.eh_estorno) return false;
-      const d = (item.data_movimentacao || item.created_at || '').slice(0, 10);
+      const d = extractLocalISODate(item.data_movimentacao || item.created_at);
       return d >= range.start && d <= range.end;
     });
 
@@ -509,9 +508,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       matchesDispatchDate(o, 'hoje', today, today)
     ).length;
     const entreguesHoje = orders.filter(
-      (o) =>
-        o.status === 'entregue' &&
-        (o.entregue_em || o.data_entrega || o.created_at || '').slice(0, 10) === today
+      (o) => o.status === 'entregue' && getOrderEffectiveDateISO(o) === today
     ).length;
 
     const todayActiveDispatchCount = pendentesHoje + emRotaHoje + proximaHoje;
@@ -553,8 +550,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return sevenDays.map((day) => {
       const count = sellerMetrics.ownOrders.filter(
         (o) =>
-          o.status !== 'cancelado' &&
-          (o.data_entrega || o.created_at || '').slice(0, 10) === day.iso
+          o.status !== 'cancelado' && getOrderEffectiveDateISO(o) === day.iso
       ).length;
       return {
         label: day.shortLabel,

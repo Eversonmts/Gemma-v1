@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import {
   Ban,
   Bike,
+  Calendar,
   CheckCircle2,
   Edit2,
   Eye,
@@ -17,7 +18,10 @@ import {
 import {
   buildMapsUrl,
   buildWhatsAppUrl,
+  extractLocalISODate,
+  formatarDataBR,
   formatBRL,
+  getOrderEffectiveDateISO,
   isFutureScheduledDate,
 } from '../lib/format';
 import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
@@ -47,6 +51,7 @@ interface OrderQueueCardProps {
   onOpenWhatsApp?: (order: Pedido) => void;
   onOpenAdjust: (order: Pedido) => void;
   onEditOrder: (order: Pedido) => void;
+  onChangeDeliveryDate?: (order: Pedido) => void;
   onRequestDelete: (order: Pedido) => void;
   onToggleMenu: (orderId: string) => void;
   onCloseMenu: () => void;
@@ -65,7 +70,7 @@ function getPaymentShortCode(order: Pedido): string {
 
 function formatShortDayMonth(dateStr: string | null | undefined): string | null {
   if (!dateStr) return null;
-  const clean = dateStr.slice(0, 10);
+  const clean = extractLocalISODate(dateStr);
   const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(clean);
   if (!match) return null;
   return `${match[2]}/${match[1]}`;
@@ -111,6 +116,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   onOpenWhatsApp,
   onOpenAdjust,
   onEditOrder,
+  onChangeDeliveryDate,
   onRequestDelete,
   onToggleMenu,
   onCloseMenu,
@@ -184,7 +190,11 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
 
   const payShortCode = getPaymentShortCode(order);
   const isFiado = payShortCode === 'FIADO';
-  const showScheduleDate = isFutureScheduledDate(order.data_entrega);
+  const isDelivered = order.status === 'entregue';
+  const deliveredDateLabel = isDelivered
+    ? formatarDataBR(getOrderEffectiveDateISO(order))
+    : null;
+  const showScheduleDate = !isDelivered && isFutureScheduledDate(order.data_entrega);
   const scheduleShort = showScheduleDate ? formatShortDayMonth(order.data_entrega) : null;
 
   const itemsText = buildCompactItemsSummary(order);
@@ -260,6 +270,14 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
               {isAdmin && sellerFirstName && (
                 <span className="text-[11px] font-medium text-muted truncate shrink-0 max-w-[80px]">
                   • {sellerFirstName}
+                </span>
+              )}
+              {deliveredDateLabel && (
+                <span
+                  title={`Entregue em ${deliveredDateLabel}`}
+                  className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0"
+                >
+                  • {deliveredDateLabel}
                 </span>
               )}
               {scheduleShort && (
@@ -475,6 +493,22 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                         <span>Editar Pedido</span>
                       </button>
                     )}
+
+                    {onChangeDeliveryDate &&
+                      (canEdit || (!isDriver && canChangeStatus)) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onCloseMenu();
+                            onChangeDeliveryDate(order);
+                          }}
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors cursor-pointer"
+                        >
+                          <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span>📅 Alterar Data da Entrega</span>
+                        </button>
+                      )}
 
                     {canChangeStatus &&
                       (order.status === 'pendente' || order.status === 'em_rota') && (

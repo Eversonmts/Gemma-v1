@@ -17,8 +17,10 @@ import {
 import {
   buildMapsUrl,
   buildWhatsAppUrl,
+  formatarDataBR,
   formatBRL,
   formatScheduleLabel,
+  getOrderEffectiveDateISO,
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
@@ -38,6 +40,7 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onEditOrder: (order: Pedido) => void;
   onOpenAdjust: (order: Pedido) => void;
+  onChangeDeliveryDate?: (order: Pedido) => void;
   onOpenWhatsApp?: (order: Pedido) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
 }
@@ -63,6 +66,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onEditOrder,
   onOpenAdjust,
+  onChangeDeliveryDate,
   onOpenWhatsApp,
   onAdvanceStatus,
 }) => {
@@ -177,9 +181,13 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <div className="flex items-start gap-2 min-w-0">
               <Calendar className="w-4 h-4 text-primary shrink-0 mt-0.5" />
               <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-muted">Previsão</p>
+                <p className="text-[11px] font-semibold text-muted">
+                  {order.status === 'entregue' ? 'Data da Entrega' : 'Previsão'}
+                </p>
                 <p className="text-xs font-semibold text-ink truncate">
-                  {formatScheduleLabel(order.data_entrega)}
+                  {order.status === 'entregue'
+                    ? formatarDataBR(getOrderEffectiveDateISO(order))
+                    : formatScheduleLabel(order.data_entrega)}
                 </p>
               </div>
             </div>
@@ -355,6 +363,23 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 Ajustes / Entregador
               </Button>
             )}
+            {onChangeDeliveryDate &&
+              (canEdit || (!isDriver && canChangeStatus)) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="md"
+                  disabled={updating}
+                  onClick={() => {
+                    onClose();
+                    onChangeDeliveryDate(order);
+                  }}
+                  leftIcon={<Calendar className="w-4 h-4 text-primary" />}
+                  className="col-span-2 min-h-[42px]"
+                >
+                  Alterar Data da Entrega
+                </Button>
+              )}
           </div>
         </div>
       </div>

@@ -12,7 +12,12 @@ import {
   TeamRole,
   VendedorAnuncio,
 } from '../types/gema';
-import { formatShortDate, todayISO } from './format';
+import {
+  extractLocalISODate,
+  formatarDataBR,
+  getHojeLocalISO,
+  getOrderEffectiveDateISO,
+} from './format';
 import { supabase } from './supabase';
 
 export interface CommissionApiResult<T> {
@@ -22,7 +27,7 @@ export interface CommissionApiResult<T> {
 }
 
 export function currentMonthISO(): string {
-  return todayISO().slice(0, 7);
+  return getHojeLocalISO().slice(0, 7);
 }
 
 export function formatMonthLabel(mesRef: string): string {
@@ -51,7 +56,7 @@ export function getThursdayCycleRange(refDateISO?: string): {
   fim: string;
   label: string;
 } {
-  const baseStr = (refDateISO || todayISO()).slice(0, 10);
+  const baseStr = extractLocalISODate(refDateISO) || getHojeLocalISO();
   const [y, m, d] = baseStr.split('-').map(Number);
   const base =
     y && m && d ? new Date(y, m - 1, d, 12, 0, 0) : new Date();
@@ -79,33 +84,33 @@ export function formatWeeklyCycleRange(
   fim?: string | null,
   fallbackKey?: string | null
 ): string {
-  const startStr = (inicio || '').slice(0, 10);
-  const endStr = (fim || '').slice(0, 10);
+  const startStr = extractLocalISODate(inicio);
+  const endStr = extractLocalISODate(fim);
   if (startStr && endStr) {
-    const startShort = formatShortDate(startStr).slice(0, 5);
-    const endFull = formatShortDate(endStr);
+    const startShort = formatarDataBR(startStr).slice(0, 5);
+    const endFull = formatarDataBR(endStr);
     return `Qui ${startShort} → Qua ${endFull}`;
   }
   if (startStr) {
-    return `Início ${formatShortDate(startStr)}`;
+    return `Início ${formatarDataBR(startStr)}`;
   }
   return fallbackKey || 'Ciclo Semanal';
 }
 
 export function isCycleClosed(cicloFim?: string | null): boolean {
-  const endStr = (cicloFim || '').slice(0, 10);
+  const endStr = extractLocalISODate(cicloFim);
   if (!endStr) return false;
-  return endStr < todayISO();
+  return endStr < getHojeLocalISO();
 }
 
 export function isCurrentWeeklyCycle(
   cicloInicio?: string | null,
   cicloFim?: string | null
 ): boolean {
-  const startStr = (cicloInicio || '').slice(0, 10);
-  const endStr = (cicloFim || '').slice(0, 10);
+  const startStr = extractLocalISODate(cicloInicio);
+  const endStr = extractLocalISODate(cicloFim);
   if (!startStr || !endStr) return false;
-  const today = todayISO();
+  const today = getHojeLocalISO();
   return today >= startStr && today <= endStr;
 }
 
@@ -124,30 +129,14 @@ function getSellerFirstName(fullName?: string | null): string {
   return norm.split(' ')[0] || '';
 }
 
-function extractLocalISODate(raw?: string | null): string {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return trimmed;
-  }
-  const parsed = new Date(trimmed);
-  if (!Number.isNaN(parsed.getTime())) {
-    return toLocalISODate(parsed);
-  }
-  return trimmed.slice(0, 10);
-}
-
 export function resolveCommissionOrderDateISO(order: {
+  status?: string | null;
   data_entrega?: string | null;
+  entregue_em?: string | null;
   updated_at?: string | null;
   created_at?: string | null;
 }): string {
-  return (
-    extractLocalISODate(order.data_entrega) ||
-    extractLocalISODate(order.updated_at) ||
-    extractLocalISODate(order.created_at) ||
-    todayISO()
-  );
+  return getOrderEffectiveDateISO(order);
 }
 
 export function matchOrderSeller<T extends { id: string; nome: string }>(
@@ -506,6 +495,7 @@ interface RawOrderRecord {
   custo_total_produtos?: number | null;
   lucro_estimado?: number | null;
   data_entrega?: string | null;
+  entregue_em?: string | null;
   updated_at?: string | null;
   created_at?: string | null;
 }
@@ -833,7 +823,7 @@ function buildWeeklyCommissionRows(params: {
 
   // 1. Garante ciclo atual para vendedores ativos
   if (ensureCurrentCycleForActiveSellers) {
-    const currentCycle = getThursdayCycleRange(todayISO());
+    const currentCycle = getThursdayCycleRange(getHojeLocalISO());
     for (const seller of resolvedSellers) {
       if (seller.ativo) {
         ensureBucket(seller, currentCycle.inicio);
@@ -1619,7 +1609,7 @@ export async function createVendedorAnuncio(params: {
         vendedor_id: params.vendedorId,
         vendedor_nome: params.vendedorNome,
         valor: cleanVal,
-        data_aporte: params.dataAporte || todayISO(),
+        data_aporte: params.dataAporte || getHojeLocalISO(),
         plataforma: params.plataforma.trim() || 'Meta / Instagram',
         observacao: params.observacao?.trim() || null,
       },

@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bike, Car, CheckCircle2, Truck, Wallet } from 'lucide-react';
-import { formatBRL } from '../lib/format';
+import { Bike, Calendar, Car, CheckCircle2, Truck, Wallet } from 'lucide-react';
+import {
+  extractLocalISODate,
+  formatarDataBR,
+  formatBRL,
+  getHojeLocalISO,
+  getOntemLocalISO,
+} from '../lib/format';
 import {
   DeliveryOwnerType,
   OrderCompletionMode,
@@ -19,6 +25,7 @@ export interface OrderCompletionSubmission {
   custoEntrega: number;
   custoCategoria: string;
   entregadorId: string | null;
+  dataEntrega: string;
 }
 
 interface OrderCompletionModalProps {
@@ -55,6 +62,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
   const [tipoEntregador, setTipoEntregador] = useState<DeliveryOwnerType>('proprio');
   const [custoEntregaInput, setCustoEntregaInput] = useState('');
   const [custoCategoria, setCustoCategoria] = useState('MotoUber');
+  const [dataEntrega, setDataEntrega] = useState<string>(() => getHojeLocalISO());
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
 
   const canManageOrderFinance =
@@ -93,6 +101,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
       initialMode === 'motouber' && savedCost > 0 ? savedCost.toFixed(2) : ''
     );
     setCustoCategoria(initialMode === 'motouber' ? 'MotoUber' : 'Uber / Frete');
+    setDataEntrega(getHojeLocalISO());
     setLocalValidationError(null);
   }, [order]);
 
@@ -149,6 +158,12 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
       return;
     }
 
+    const cleanDeliveryDate = extractLocalISODate(dataEntrega);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDeliveryDate)) {
+      setLocalValidationError('Informe uma data de entrega válida.');
+      return;
+    }
+
     const effectiveMethod: PaymentMethod =
       modoPagamento === 'fiado'
         ? 'fiado'
@@ -169,6 +184,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
       custoEntrega: effectiveCusto,
       custoCategoria: custoCategoria || 'MotoUber',
       entregadorId: resolvedEntregadorId,
+      dataEntrega: cleanDeliveryDate,
     });
   };
 
@@ -212,6 +228,77 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
             <strong className="font-mono-num text-sm text-primary font-extrabold">
               {formatBRL(valorTotal)}
             </strong>
+          </div>
+        </div>
+
+        {/* Data da Entrega (compacta com Hoje / Ontem) */}
+        <div className="p-3 rounded-2xl bg-surface-2 border border-border space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="completion-delivery-date"
+              className="flex items-center gap-1.5 text-xs font-bold text-ink"
+            >
+              <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span>Data da Entrega</span>
+            </label>
+            <span className="text-[11px] font-semibold text-primary tabular-nums">
+              {formatarDataBR(dataEntrega)}
+            </span>
+          </div>
+
+          <input
+            id="completion-delivery-date"
+            type="date"
+            value={dataEntrega}
+            disabled={submitting}
+            onChange={(e) => {
+              setLocalValidationError(null);
+              setDataEntrega(e.target.value);
+            }}
+            className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 bg-surface border border-border rounded-xl text-sm font-medium text-ink outline-none focus:border-primary"
+          />
+
+          <div className="grid grid-cols-2 gap-2">
+            {(() => {
+              const hojeISO = getHojeLocalISO();
+              const ontemISO = getOntemLocalISO();
+              const isHoje = dataEntrega === hojeISO;
+              const isOntem = dataEntrega === ontemISO;
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setLocalValidationError(null);
+                      setDataEntrega(hojeISO);
+                    }}
+                    className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      isHoje
+                        ? 'bg-primary text-white border-primary shadow-xs'
+                        : 'bg-surface text-muted border-border hover:text-ink'
+                    }`}
+                  >
+                    Hoje ({formatarDataBR(hojeISO).slice(0, 5)})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setLocalValidationError(null);
+                      setDataEntrega(ontemISO);
+                    }}
+                    className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      isOntem
+                        ? 'bg-primary text-white border-primary shadow-xs'
+                        : 'bg-surface text-muted border-border hover:text-ink'
+                    }`}
+                  >
+                    Ontem ({formatarDataBR(ontemISO).slice(0, 5)})
+                  </button>
+                </>
+              );
+            })()}
           </div>
         </div>
 

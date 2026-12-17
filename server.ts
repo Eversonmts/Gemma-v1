@@ -139,8 +139,19 @@ async function startServer() {
         }))
       : [];
 
-    const refToday = typeof today === 'string' && today.trim() ? today.trim() : new Date().toISOString().slice(0, 10);
-    const refTomorrow = typeof tomorrow === 'string' && tomorrow.trim() ? tomorrow.trim() : refToday;
+    const saoPauloNow = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+    }).format(new Date());
+    const refToday =
+      typeof today === 'string' && today.trim() ? today.trim() : saoPauloNow;
+    const refTomorrow =
+      typeof tomorrow === 'string' && tomorrow.trim()
+        ? tomorrow.trim()
+        : (() => {
+            const [y, m, d] = refToday.split('-').map(Number);
+            const dt = new Date(y, (m || 1) - 1, (d || 1) + 1);
+            return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+          })();
 
     const systemPrompt = `Você é um extrator estruturado de pedidos de WhatsApp para um sistema comercial.
 Data de hoje (referência local): ${refToday}

@@ -1,10 +1,16 @@
 import { supabase } from './supabase';
-import { resolveRootProductSpec, todayISO } from './format';
+import {
+  extractLocalISODate,
+  formatarDataBR,
+  getHojeLocalISO,
+  resolveRootProductSpec,
+} from './format';
 import { formatStatusTransitionChange, recordAuditLog } from './auditLog';
 import {
   concluirPedidoNoFinanceiro,
   estornarPedidoNoFinanceiro,
   fetchPedidoFinanceiroInfo,
+  syncOrderDeliveryDateInSupabase,
 } from './financeApi';
 import {
   DeliveryOwnerType,
@@ -25,6 +31,7 @@ export interface OrderCompletionTransitionOptions {
   custoEntrega?: number;
   custoCategoria?: string;
   entregadorId?: string | null;
+  dataEntrega?: string | null;
 }
 
 function aggregateRootUnits(
@@ -121,6 +128,7 @@ export async function transitionOrderStatus(
             completionOptions?.entregadorId !== undefined
               ? completionOptions.entregadorId
               : order.entregador_id || null,
+          dataEntrega: completionOptions?.dataEntrega ?? null,
         },
         currentUser
       );
@@ -130,12 +138,18 @@ export async function transitionOrderStatus(
       }
 
       if (currentUser) {
+        const chosenDate = extractLocalISODate(completionOptions?.dataEntrega);
+        const prevDate = extractLocalISODate(order.data_entrega);
+        const auditChanges = [formatStatusTransitionChange(order.status, 'entregue')];
+        if (chosenDate && chosenDate !== prevDate) {
+          auditChanges.push(`Data da entrega: ${formatarDataBR(chosenDate)}`);
+        }
         const auditRes = await recordAuditLog({
           currentUser,
           entidade: 'pedido',
           registroId: order.id,
           registroReferencia: order.cliente_nome,
-          changes: [formatStatusTransitionChange(order.status, 'entregue')],
+          changes: auditChanges,
         });
         if (!auditRes.ok && auditRes.error) {
           return { ok: false, error: auditRes.error };
@@ -285,7 +299,7 @@ export async function transitionOrderStatus(
                 pedido_id: order.id,
                 tipo_lancamento: 'entrega_fiado',
                 valor: orderTotal,
-                data_pagamento: order.data_entrega || todayISO(),
+                data_pagamento: extractLocalISODate(order.data_entrega) || getHojeLocalISO(),
                 observacoes: `Pedido #${order.id.slice(0, 8)} reativado em fiado`,
               },
             ]);
@@ -446,4 +460,49 @@ export async function deleteOrderWithReversal(
       error: extractSupabaseError(err, 'Erro ao excluir pedido'),
     };
   }
+}
+
+export async function updateOrderDeliveryDate(
+  order: Pedido,
+  nextDateISO: string,
+  currentUser?: UsuarioEquipe | null
+): Promise<{ ok: boolean; dataEntrega?: string; error?: SupabaseErrorState }> {
+  const cleanDate = extractLocalISODate(nextDateISO);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return {
+      ok: false,
+      error: {
+        message: 'Informe uma data de entrega válida.',
+        details: null,
+      },
+    };
+  }
+
+  const res = await syncOrderDeliveryDateInSupabase({
+    pedidoId: order.id,
+    dataEntrega: cleanDate,
+    clienteId: order.cliente_id,
+    syncFinanceRecords: order.status === 'entregue',
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+
+  if (currentUser) {
+    const oldDate = extractLocalISODate(order.data_entrega);
+    if (oldDate !== cleanDate) {
+      const oldLabel = oldDate ? formatarDataBR(oldDate) : 'Sem data definida';
+      const newLabel = formatarDataBR(cleanDate);
+      await recordAuditLog({
+        currentUser,
+        entidade: 'pedido',
+        registroId: order.id,
+        registroReferencia: order.cliente_nome,
+        changes: [`Data da entrega: ${oldLabel} -> ${newLabel}`],
+      });
+    }
+  }
+
+  return { ok: true, dataEntrega: cleanDate };
 }

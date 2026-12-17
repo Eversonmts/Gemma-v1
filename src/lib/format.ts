@@ -17,37 +17,7 @@ export function formatMoneyNumber(value: number | null | undefined): string {
   });
 }
 
-export function formatShortDate(dateStr: string | null | undefined): string {
-  if (!dateStr) return '—';
-  const clean = dateStr.slice(0, 10);
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
-  if (match && dateStr.length === 10) {
-    return `${match[3]}/${match[2]}/${match[1]}`;
-  }
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString('pt-BR');
-}
-
-export function formatScheduleLabel(dateStr: string | null | undefined): string {
-  if (!dateStr) return 'Fila imediata (hoje)';
-  return formatShortDate(dateStr);
-}
-
-export function isFutureScheduledDate(dateStr: string | null | undefined): boolean {
-  if (!dateStr) return false;
-  return dateStr.slice(0, 10) > todayISO();
-}
-
-export function formatScheduledShortBadge(dateStr: string | null | undefined): string | null {
-  if (!dateStr) return null;
-  const clean = dateStr.slice(0, 10);
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
-  if (!match) return `Agendado: ${formatShortDate(dateStr)}`;
-  return `Agendado: ${match[3]}/${match[2]}`;
-}
-
-export function todayISO(): string {
+export function getHojeLocalISO(): string {
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -55,8 +25,104 @@ export function todayISO(): string {
   return `${y}-${m}-${day}`;
 }
 
+export function getOntemLocalISO(): string {
+  return shiftISO(getHojeLocalISO(), -1);
+}
+
+export function extractLocalISODate(raw: string | null | undefined): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const d = new Date(trimmed);
+  if (!Number.isNaN(d.getTime())) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  const prefixMatch = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return prefixMatch ? prefixMatch[1] : '';
+}
+
+export function formatarDataBR(dataStr: string | null | undefined): string {
+  if (!dataStr) return '—';
+  const trimmed = String(dataStr).trim();
+  if (!trimmed) return '—';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [ano, mes, dia] = trimmed.split('-');
+    return `${dia}/${mes}/${ano}`;
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) {
+    const prefixMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+    if (prefixMatch) {
+      return `${prefixMatch[3]}/${prefixMatch[2]}/${prefixMatch[1]}`;
+    }
+    return trimmed;
+  }
+  const dia = String(d.getDate()).padStart(2, '0');
+  const mes = String(d.getMonth() + 1).padStart(2, '0');
+  const ano = d.getFullYear();
+  return `${dia}/${mes}/${ano}`;
+}
+
+export function getOrderEffectiveDateISO(order: {
+  status?: string | null;
+  data_entrega?: string | null;
+  entregue_em?: string | null;
+  updated_at?: string | null;
+  created_at?: string | null;
+}): string {
+  if (order.status === 'entregue') {
+    return (
+      extractLocalISODate(order.data_entrega) ||
+      extractLocalISODate(order.entregue_em) ||
+      extractLocalISODate(order.updated_at) ||
+      extractLocalISODate(order.created_at) ||
+      getHojeLocalISO()
+    );
+  }
+  return (
+    extractLocalISODate(order.data_entrega) ||
+    extractLocalISODate(order.created_at) ||
+    getHojeLocalISO()
+  );
+}
+
+export function formatShortDate(dateStr: string | null | undefined): string {
+  return formatarDataBR(dateStr);
+}
+
+export function formatScheduleLabel(dateStr: string | null | undefined): string {
+  if (!dateStr) return 'Fila imediata (hoje)';
+  return formatarDataBR(dateStr);
+}
+
+export function isFutureScheduledDate(dateStr: string | null | undefined): boolean {
+  const iso = extractLocalISODate(dateStr);
+  if (!iso) return false;
+  return iso > getHojeLocalISO();
+}
+
+export function formatScheduledShortBadge(dateStr: string | null | undefined): string | null {
+  if (!dateStr) return null;
+  const clean = extractLocalISODate(dateStr);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    const [, mes, dia] = clean.split('-');
+    return `Agendado: ${dia}/${mes}`;
+  }
+  return `Agendado: ${formatarDataBR(dateStr)}`;
+}
+
+export function todayISO(): string {
+  return getHojeLocalISO();
+}
+
 export function shiftISO(dateISO: string, deltaDays: number): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateISO);
+  const clean = extractLocalISODate(dateISO);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
   const base = match
     ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
     : new Date();

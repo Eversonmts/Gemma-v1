@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { formatBRL, formatShortDate } from './format';
+import { extractLocalISODate, formatarDataBR, formatBRL } from './format';
 import {
   AuditEntity,
   Cliente,
@@ -183,12 +183,12 @@ export function diffOrderChanges(
     );
   }
 
-  const oldDate = (oldOrder.data_entrega || '').slice(0, 10);
-  const newDate = (nextValues.data_entrega || '').slice(0, 10);
+  const oldDate = extractLocalISODate(oldOrder.data_entrega);
+  const newDate = extractLocalISODate(nextValues.data_entrega);
   if (oldDate !== newDate) {
-    const oldLabel = oldDate ? formatShortDate(oldDate) : 'Fila imediata';
-    const newLabel = newDate ? formatShortDate(newDate) : 'Fila imediata';
-    changes.push(`Agendamento: ${oldLabel} -> ${newLabel}`);
+    const oldLabel = oldDate ? formatarDataBR(oldDate) : 'Fila imediata';
+    const newLabel = newDate ? formatarDataBR(newDate) : 'Fila imediata';
+    changes.push(`Data da entrega: ${oldLabel} -> ${newLabel}`);
   }
 
   if (
