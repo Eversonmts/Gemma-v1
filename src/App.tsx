@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Toaster } from 'react-hot-toast';
+import toast, { Toaster } from 'react-hot-toast';
 import {
   BarChart3,
+  Bell,
+  BellOff,
   DollarSign,
   History,
   LogOut,
+  MessageSquare,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -13,6 +16,8 @@ import {
   Settings,
   Truck,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
@@ -20,6 +25,17 @@ import { GemaLogo } from './components/ui/GemaLogo';
 import { ThemeToggle } from './components/ui/ThemeToggle';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
+import { ChatConversa, normalizeChatConversa } from './lib/liveChatApi';
+import { formatBRL } from './lib/format';
+import {
+  getNotificationPermissionState,
+  isSoundEnabled,
+  NotificationPermissionState,
+  notificarEventoPedido,
+  requestNotificationsAndUnlockAudio,
+  toggleSoundEnabled,
+  unlockNotificationAudio,
+} from './lib/notifications';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
@@ -27,9 +43,11 @@ import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
+import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { SettingsModal } from './components/SettingsModal';
+import { LiveChatDrawer } from './components/LiveChatDrawer';
 import { TeamLoginGate } from './components/TeamLoginGate';
 import {
   PasswordResetMode,
@@ -237,7 +255,15 @@ export default function App() {
     useState<CreatedOrderSummary | null>(null);
   const [orderFocus, setOrderFocus] = useState<{ date: string | null; key: number } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'equipe' | 'whatsapp'>('equipe');
+  const [isLiveChatOpen, setIsLiveChatOpen] = useState(false);
+  const [chatBadgeCount, setChatBadgeCount] = useState(0);
+  const [hasUrgentChatCall, setHasUrgentChatCall] = useState(false);
+
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState()
+  );
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isSoundEnabled());
+  const [requestingNotif, setRequestingNotif] = useState(false);
 
   const mountedRef = useRef(true);
   const isPasswordRecoveryRef = useRef(
@@ -247,12 +273,55 @@ export default function App() {
     token: string;
     promise: Promise<UsuarioEquipe | null>;
   } | null>(null);
+  const knownOrdersMapRef = useRef<
+    Map<string, { status?: string; entregador_id?: string | null }>
+  >(new Map());
+  const knownChatsMapRef = useRef<
+    Map<string, { status: string; nao_lidas_admin: number }>
+  >(new Map());
+  const activeDrawerConvIdRef = useRef<string | null>(null);
+  const recentNotifKeysRef = useRef<Map<string, number>>(new Map());
 
-  const triggerRefresh = () => setRefreshTrigger((n) => n + 1);
+  const triggerRefresh = useCallback(() => setRefreshTrigger((n) => n + 1), []);
+  const triggerRefreshRef = useRef(triggerRefresh);
+  triggerRefreshRef.current = triggerRefresh;
+
+  const recomputeChatBadge = useCallback(() => {
+    let count = 0;
+    let urgent = false;
+    for (const item of knownChatsMapRef.current.values()) {
+      if (item.status === 'aguardando_humano' || item.nao_lidas_admin > 0) {
+        count += 1;
+      }
+      if (item.status === 'aguardando_humano') {
+        urgent = true;
+      }
+    }
+    setChatBadgeCount(count);
+    setHasUrgentChatCall(urgent);
+  }, []);
+
+  const handleDrawerConversationsSync = useCallback((list: ChatConversa[]) => {
+    const nextMap = new Map<string, { status: string; nao_lidas_admin: number }>();
+    for (const c of list) {
+      if (c.status !== 'finalizada') {
+        nextMap.set(c.id, {
+          status: c.status,
+          nao_lidas_admin: c.nao_lidas_admin,
+        });
+      }
+    }
+    knownChatsMapRef.current = nextMap;
+    recomputeChatBadge();
+  }, [recomputeChatBadge]);
 
   const clearModalsAndSessionUser = useCallback(() => {
     setCurrentUser(null);
     setIsSettingsOpen(false);
+    setIsLiveChatOpen(false);
+    setChatBadgeCount(0);
+    setHasUrgentChatCall(false);
+    knownChatsMapRef.current.clear();
     setIsNewOrderOpen(false);
     setEditingOrder(null);
     setPreselectedClient(null);
@@ -521,6 +590,402 @@ export default function App() {
     clearModalsAndSessionUser();
   };
 
+  // Sync browser notification permission & unlock audio on first user gesture
+  useEffect(() => {
+    const syncPermission = () => {
+      setNotifPermission(getNotificationPermissionState());
+      setSoundEnabledState(isSoundEnabled());
+    };
+    const handleFirstInteraction = () => {
+      void unlockNotificationAudio();
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+    };
+
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    window.addEventListener('keydown', handleFirstInteraction, { passive: true });
+
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+    };
+  }, []);
+
+  const handleActivateNotifications = useCallback(async () => {
+    if (requestingNotif) return;
+    setRequestingNotif(true);
+    try {
+      const nextPerm = await requestNotificationsAndUnlockAudio();
+      setNotifPermission(nextPerm);
+      setSoundEnabledState(isSoundEnabled());
+    } finally {
+      setRequestingNotif(false);
+    }
+  }, [requestingNotif]);
+
+  const handleToggleSound = useCallback(async () => {
+    await unlockNotificationAudio();
+    const nextSound = toggleSoundEnabled();
+    setSoundEnabledState(nextSound);
+    toast(nextSound ? '🔔 Som dos alertas ativado' : '🔕 Som dos alertas silenciado', {
+      id: 'gema-sound-toggle',
+    });
+  }, []);
+
+  // Supabase Realtime listener for live order updates and role-based push/sound alerts
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentUser?.id) {
+      knownOrdersMapRef.current.clear();
+      return;
+    }
+
+    let active = true;
+    const userId = currentUser.id;
+    const profile = currentUser.perfil;
+
+    const shouldNotifyOnce = (key: string): boolean => {
+      const now = Date.now();
+      for (const [k, ts] of recentNotifKeysRef.current.entries()) {
+        if (now - ts > 10000) recentNotifKeysRef.current.delete(k);
+      }
+      const prev = recentNotifKeysRef.current.get(key);
+      if (prev && now - prev < 4000) return false;
+      recentNotifKeysRef.current.set(key, now);
+      return true;
+    };
+
+    const resolveDriverAddress = async (
+      order: Partial<Pedido> & { cliente_endereco?: string | null }
+    ): Promise<string> => {
+      const inlineAddr = order.cliente_endereco?.trim();
+      if (inlineAddr) return inlineAddr;
+      if (!order.cliente_id) return 'Endereço disponível no aplicativo';
+      try {
+        const { data } = await supabase
+          .from('clientes')
+          .select('endereco, bairro')
+          .eq('id', order.cliente_id)
+          .limit(1)
+          .maybeSingle();
+        const combined = [data?.endereco, data?.bairro].filter(Boolean).join(', ');
+        return combined || 'Endereço disponível no aplicativo';
+      } catch {
+        return 'Endereço disponível no aplicativo';
+      }
+    };
+
+    const resolveSellerName = async (order: Partial<Pedido>): Promise<string> => {
+      if (order.vendedor_nome?.trim()) return order.vendedor_nome.trim();
+      if (!order.vendedor_id) return 'Um vendedor';
+      try {
+        const { data } = await supabase
+          .from('usuarios_equipe')
+          .select('nome')
+          .eq('id', order.vendedor_id)
+          .limit(1)
+          .maybeSingle();
+        return data?.nome?.trim() || 'Um vendedor';
+      } catch {
+        return 'Um vendedor';
+      }
+    };
+
+    const seedKnownOrders = async () => {
+      try {
+        const { data } = await supabase
+          .from('pedidos')
+          .select('id, status, entregador_id')
+          .order('created_at', { ascending: false })
+          .limit(500);
+        if (!active || !data) return;
+        for (const row of data as Array<{
+          id: string;
+          status: string;
+          entregador_id: string | null;
+        }>) {
+          knownOrdersMapRef.current.set(row.id, {
+            status: row.status,
+            entregador_id: row.entregador_id ?? null,
+          });
+        }
+      } catch {
+        // ignore initial seed failures
+      }
+    };
+
+    void seedKnownOrders();
+
+    const channel = supabase
+      .channel('pedidos-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'pedidos' },
+        async (payload) => {
+          if (!active) return;
+          const newOrder = (payload.new || {}) as Partial<Pedido> & {
+            id?: string;
+            cliente_endereco?: string | null;
+          };
+          if (!newOrder.id) return;
+
+          knownOrdersMapRef.current.set(newOrder.id, {
+            status: newOrder.status,
+            entregador_id: newOrder.entregador_id ?? null,
+          });
+
+          triggerRefreshRef.current();
+
+          const clienteNome = newOrder.cliente_nome || 'Cliente';
+
+          if (profile === 'admin') {
+            if (
+              newOrder.vendedor_id !== userId &&
+              shouldNotifyOnce(`insert-admin-${newOrder.id}`)
+            ) {
+              const vendedorNome = await resolveSellerName(newOrder);
+              if (!active) return;
+              const valorFormatado = formatBRL(Number(newOrder.valor_total) || 0);
+              await notificarEventoPedido({
+                titulo: '🛍️ Novo Pedido Recebido!',
+                mensagem: `${vendedorNome} lançou um pedido para ${clienteNome} (${valorFormatado}).`,
+                tag: `pedido-novo-${newOrder.id}`,
+                tone: 'info',
+              });
+            }
+          } else if (profile === 'entregador') {
+            if (
+              newOrder.entregador_id === userId &&
+              shouldNotifyOnce(`insert-driver-${newOrder.id}`)
+            ) {
+              const endereco = await resolveDriverAddress(newOrder);
+              if (!active) return;
+              await notificarEventoPedido({
+                titulo: '📦 Nova Entrega Atribuída!',
+                mensagem: `Entrega para ${clienteNome} — ${endereco}.`,
+                tag: `entrega-atribuida-${newOrder.id}`,
+                tone: 'info',
+              });
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'pedidos' },
+        async (payload) => {
+          if (!active) return;
+          const newOrder = (payload.new || {}) as Partial<Pedido> & {
+            id?: string;
+            cliente_endereco?: string | null;
+          };
+          const oldOrder = (payload.old || {}) as Partial<Pedido>;
+          if (!newOrder.id) return;
+
+          const cached = knownOrdersMapRef.current.get(newOrder.id);
+          const prevStatus = oldOrder.status ?? cached?.status;
+          const prevEntregadorId =
+            oldOrder.entregador_id !== undefined
+              ? oldOrder.entregador_id
+              : cached?.entregador_id;
+
+          knownOrdersMapRef.current.set(newOrder.id, {
+            status: newOrder.status,
+            entregador_id: newOrder.entregador_id ?? null,
+          });
+
+          triggerRefreshRef.current();
+
+          const clienteNome = newOrder.cliente_nome || 'Cliente';
+
+          if (profile === 'admin') {
+            if (
+              newOrder.status === 'entregue' &&
+              prevStatus !== 'entregue' &&
+              shouldNotifyOnce(`upd-admin-entregue-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '✅ Pedido Entregue!',
+                mensagem: `A entrega de ${clienteNome} foi concluída!`,
+                tag: `pedido-entregue-${newOrder.id}`,
+                tone: 'success',
+              });
+            }
+          } else if (profile === 'vendedor') {
+            if (newOrder.vendedor_id !== userId) return;
+
+            if (
+              (prevStatus === 'pendente' || !prevStatus) &&
+              newOrder.status === 'em_rota' &&
+              shouldNotifyOnce(`upd-seller-rota-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '🚚 Pedido Saiu para Entrega!',
+                mensagem: `O pedido de ${clienteNome} já está em rota de entrega.`,
+                tag: `pedido-rota-${newOrder.id}`,
+                tone: 'info',
+              });
+            } else if (
+              prevStatus !== 'entregue' &&
+              newOrder.status === 'entregue' &&
+              shouldNotifyOnce(`upd-seller-entregue-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '💰 Pedido Entregue + Comissão Garantida!',
+                mensagem: `O pedido de ${clienteNome} foi entregue com sucesso!`,
+                tag: `pedido-entregue-vendedor-${newOrder.id}`,
+                tone: 'success',
+              });
+            } else if (
+              prevStatus !== 'cancelado' &&
+              newOrder.status === 'cancelado' &&
+              shouldNotifyOnce(`upd-seller-cancelado-${newOrder.id}`)
+            ) {
+              await notificarEventoPedido({
+                titulo: '⚠️ Pedido Cancelado',
+                mensagem: `O pedido de ${clienteNome} foi cancelado.`,
+                tag: `pedido-cancelado-${newOrder.id}`,
+                tone: 'warning',
+              });
+            }
+          } else if (profile === 'entregador') {
+            if (
+              newOrder.entregador_id === userId &&
+              prevEntregadorId !== userId &&
+              shouldNotifyOnce(`upd-driver-assign-${newOrder.id}`)
+            ) {
+              const endereco = await resolveDriverAddress(newOrder);
+              if (!active) return;
+              await notificarEventoPedido({
+                titulo: '📦 Nova Entrega Atribuída!',
+                mensagem: `Entrega para ${clienteNome} — ${endereco}.`,
+                tag: `entrega-atribuida-${newOrder.id}`,
+                tone: 'info',
+              });
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'pedidos' },
+        (payload) => {
+          if (!active) return;
+          const deletedId = (payload.old as { id?: string } | null)?.id;
+          if (deletedId) knownOrdersMapRef.current.delete(deletedId);
+          triggerRefreshRef.current();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [currentUser?.id, currentUser?.perfil]);
+
+  // Lightweight Realtime watcher for chat_conversas (badge & human handoff alert)
+  useEffect(() => {
+    if (!currentUser?.id || currentUser.perfil === 'entregador') {
+      knownChatsMapRef.current.clear();
+      setChatBadgeCount(0);
+      setHasUrgentChatCall(false);
+      return;
+    }
+
+    let active = true;
+
+    const loadInitialChatCounts = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('chat_conversas')
+          .select('id, status, nao_lidas_admin, modo_humano')
+          .neq('status', 'finalizada')
+          .limit(100);
+        if (!active || error || !data) return;
+
+        const nextMap = new Map<string, { status: string; nao_lidas_admin: number }>();
+        for (const raw of data as Record<string, any>[]) {
+          const conv = normalizeChatConversa(raw);
+          nextMap.set(conv.id, {
+            status: conv.status,
+            nao_lidas_admin: conv.nao_lidas_admin,
+          });
+        }
+        knownChatsMapRef.current = nextMap;
+        recomputeChatBadge();
+      } catch {
+        // Ignore gracefully if table is not yet provisioned
+      }
+    };
+
+    void loadInitialChatCounts();
+
+    const chatAlertChannel = supabase
+      .channel('chat-conversas-alerts')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chat_conversas' },
+        (payload) => {
+          if (!active) return;
+
+          if (payload.eventType === 'DELETE') {
+            const oldId = (payload.old as { id?: string } | null)?.id;
+            if (oldId) {
+              knownChatsMapRef.current.delete(oldId);
+              recomputeChatBadge();
+            }
+            return;
+          }
+
+          const conv = normalizeChatConversa(
+            (payload.new || {}) as Record<string, any>
+          );
+          if (!conv.id) return;
+
+          const prev = knownChatsMapRef.current.get(conv.id);
+
+          if (conv.status === 'finalizada') {
+            knownChatsMapRef.current.delete(conv.id);
+          } else {
+            knownChatsMapRef.current.set(conv.id, {
+              status: conv.status,
+              nao_lidas_admin: conv.nao_lidas_admin,
+            });
+          }
+
+          recomputeChatBadge();
+
+          const becameWaiting =
+            conv.status === 'aguardando_humano' &&
+            (prev?.status !== 'aguardando_humano' ||
+              conv.nao_lidas_admin > (prev?.nao_lidas_admin ?? 0));
+
+          if (becameWaiting && activeDrawerConvIdRef.current !== conv.id) {
+            const clientLabel =
+              conv.cliente_nome?.trim() ||
+              conv.cliente_telefone?.trim() ||
+              'Visitante';
+            void notificarEventoPedido({
+              titulo: '🔔 Cliente Chamando no Chat!',
+              mensagem: `${clientLabel} solicitou atendimento humano ao vivo.`,
+              tag: `chat-humano-${conv.id}`,
+              tone: 'warning',
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(chatAlertChannel);
+    };
+  }, [currentUser?.id, currentUser?.perfil, recomputeChatBadge]);
+
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
     [currentUser]
@@ -544,6 +1009,30 @@ export default function App() {
       fontWeight: 600,
     },
   };
+
+  const publicChatRoute = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const slug = params.get('atendimento')?.trim();
+    if (!slug) return null;
+    return {
+      slug,
+      isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
+    };
+  }, []);
+
+  if (publicChatRoute && recoveryMode === 'none') {
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <PublicChatOrderView
+          atendimentoSlug={publicChatRoute.slug}
+          isTestMode={publicChatRoute.isTestMode}
+        />
+      </>
+    );
+  }
 
   if (authLoading) {
     return (
@@ -714,7 +1203,7 @@ export default function App() {
     .join('');
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-canvas text-ink flex">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink flex">
       <Toaster position="top-center" toastOptions={toasterOptions} />
       <OfflineIndicator />
 
@@ -849,10 +1338,7 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setSettingsInitialTab('equipe');
-                  setIsSettingsOpen(true);
-                }}
+                onClick={() => setIsSettingsOpen(true)}
                 title={sidebarCollapsed ? 'Equipe & Auditoria' : undefined}
                 className={`w-full flex items-center ${
                   sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
@@ -950,7 +1436,78 @@ export default function App() {
             </div>
 
             {/* Right Controls */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Alertas / Notificações e Som (Desktop + Mobile quando ativo) */}
+              {notifPermission !== 'granted' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleActivateNotifications()}
+                  disabled={requestingNotif}
+                  className="hidden md:inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <Bell className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {requestingNotif ? 'Ativando...' : '🔔 Ativar Notificações e Som'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleSound()}
+                  title={
+                    soundEnabled
+                      ? 'Alertas ativos — toque para silenciar o som'
+                      : 'Som silenciado — toque para reativar o som'
+                  }
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    soundEnabled
+                      ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                      : 'bg-surface-2 border-border text-muted hover:text-ink'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">🔔 Alertas Ativos</span>
+                      <span className="sm:hidden">🔔 Ativos</span>
+                    </>
+                  ) : (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">🔕 Som Mutado</span>
+                      <span className="sm:hidden">🔕 Mudo</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {!isDriver && (
+                <button
+                  type="button"
+                  onClick={() => setIsLiveChatOpen(true)}
+                  title="Atendimento ao Vivo (Chat)"
+                  aria-label="Atendimento ao Vivo"
+                  className={`relative min-h-[38px] min-w-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    chatBadgeCount > 0
+                      ? 'bg-rose-500/12 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                      : 'bg-surface border-border text-ink hover:bg-surface-2'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span className="hidden lg:inline">Chat</span>
+                  {chatBadgeCount > 0 && (
+                    <span className="relative flex items-center justify-center">
+                      {hasUrgentChatCall && (
+                        <span className="animate-ping absolute inline-flex h-4 w-4 rounded-full bg-rose-500 opacity-75" />
+                      )}
+                      <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center">
+                        {chatBadgeCount}
+                      </span>
+                    </span>
+                  )}
+                </button>
+              )}
+
               <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
               <PWAInstallButton />
 
@@ -970,10 +1527,7 @@ export default function App() {
               {isAdmin && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSettingsInitialTab('equipe');
-                    setIsSettingsOpen(true);
-                  }}
+                  onClick={() => setIsSettingsOpen(true)}
                   className="md:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-border bg-surface text-xs font-semibold text-ink hover:bg-surface-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   aria-label="Configurações"
                 >
@@ -992,12 +1546,35 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Mobile Activation Strip inside header when notifications aren't granted yet */}
+          {notifPermission !== 'granted' && (
+            <div className="md:hidden px-4 pb-2.5">
+              <button
+                type="button"
+                onClick={() => void handleActivateNotifications()}
+                disabled={requestingNotif}
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {notifPermission === 'denied' ? (
+                  <BellOff className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Bell className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {requestingNotif
+                    ? 'Ativando notificações...'
+                    : '🔔 Ativar Notificações e Som'}
+                </span>
+              </button>
+            </div>
+          )}
         </header>
 
         {/* Main Content */}
         <main
-          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6 ${
-            mobileNavItems.length > 1 || canCreateOrders ? 'pb-24 md:pb-10' : 'pb-8 md:pb-10'
+          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-3 py-3 sm:px-6 lg:px-8 sm:py-5 ${
+            mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
           }`}
         >
           {canSeeDashboard && (
@@ -1051,14 +1628,6 @@ export default function App() {
               onOpenHistory={() => {
                 if (canSeeHistory) setActiveTab('historico');
               }}
-              onOpenWhatsAppConfig={
-                isAdmin
-                  ? () => {
-                      setSettingsInitialTab('whatsapp');
-                      setIsSettingsOpen(true);
-                    }
-                  : undefined
-              }
             />
           )}
 
@@ -1220,12 +1789,22 @@ export default function App() {
 
       <SettingsModal
         isOpen={isSettingsOpen}
-        initialTab={settingsInitialTab}
         currentUser={currentUser}
         onClose={() => setIsSettingsOpen(false)}
         onConfigChanged={triggerRefresh}
         onLogout={() => void handleLogout()}
       />
+
+      {!isDriver && (
+        <LiveChatDrawer
+          isOpen={isLiveChatOpen}
+          onClose={() => setIsLiveChatOpen(false)}
+          onConversationsUpdated={handleDrawerConversationsSync}
+          onSelectedConversationChange={(id) => {
+            activeDrawerConvIdRef.current = id;
+          }}
+        />
+      )}
     </div>
   );
 }

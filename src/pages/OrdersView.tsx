@@ -1,45 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Ban,
-  BellRing,
-  Calendar,
   Car,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
+  Compass,
   History,
-  Layers,
-  MessageCircle,
+  Package,
   Plus,
   Search,
-  Settings,
+  SlidersHorizontal,
   Truck,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
-  buildOrderInRouteWhatsAppUrl,
-  buildWhatsAppUrl,
   formatBRL,
   formatShortDate,
   shiftISO,
   todayISO,
 } from '../lib/format';
+import {
+  DEFAULT_WA_TEMPLATES,
+  fetchWhatsappTemplates,
+  WhatsAppTemplateKey,
+  WhatsAppTemplatesConfig,
+} from '../lib/publicChatApi';
 import { recordAuditLog } from '../lib/auditLog';
-import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { deleteOrderWithReversal, transitionOrderStatus } from '../lib/orderTransitions';
 import {
   fetchFinanceiroResultadoEntregas,
   syncDeliveredOrderDeliveryCost,
 } from '../lib/financeApi';
-import {
-  DEFAULT_WHATSAPP_TEMPLATES,
-  fetchWhatsAppTemplates,
-  renderWhatsAppTemplate,
-  WhatsAppTemplatesConfig,
-} from '../lib/whatsappTemplates';
 import {
   FinanceiroResultadoEntrega,
   OrderStatus,
@@ -61,12 +53,17 @@ import {
   DriverOption,
   OrderAdjustSheet,
 } from '../components/OrderAdjustSheet';
+import { OrderDetailModal } from '../components/OrderDetailModal';
+import {
+  matchesDispatchDate,
+  OrderDispatchModal,
+  ProductDispatchSpec,
+} from '../components/OrderDispatchModal';
 import { OrderQueueCard } from '../components/OrderQueueCard';
-import { GemaCard } from '../components/ui/Card';
+import { RouteOptimizerModal } from '../components/RouteOptimizerModal';
+import { WhatsAppTemplateModal } from '../components/WhatsAppTemplateModal';
 import { Button } from '../components/ui/Button';
-import { Badge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
-import { ModalShell } from '../components/ui/Modal';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
 interface OrdersViewProps {
@@ -77,30 +74,23 @@ interface OrdersViewProps {
   onEditOrder: (order: Pedido) => void;
   onOrderUpdated: () => void;
   onOpenHistory: () => void;
-  onOpenWhatsAppConfig?: () => void;
 }
 
-interface InRouteWhatsAppBanner {
-  orderId: string;
-  clienteNome: string;
-  telefone: string | null;
-  enderecoCompleto: string;
-  valorTotal: number;
-  formaPagamentoLabel: string;
+interface SellerOption {
+  id: string;
+  nome: string;
 }
 
-interface ProximaWhatsAppModalState {
-  order: Pedido;
-  phoneInput: string;
-  message: string;
-}
-
-type QueueViewFilter = 'todos_ativos' | OrderStatus;
+const STATUS_TABS: { key: OrderStatus; label: string }[] = [
+  { key: 'pendente', label: 'Pendentes' },
+  { key: 'em_rota', label: 'Em Rota' },
+  { key: 'entregue', label: 'Finalizados' },
+  { key: 'cancelado', label: 'Cancelados' },
+];
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
-  proxima: 'Próxima',
   entregue: 'Finalizado',
   cancelado: 'Cancelado',
 };
@@ -120,6 +110,33 @@ function sortOrdersByQueue(list: Pedido[]): Pedido[] {
   });
 }
 
+function extractLocationTokens(order: Pedido): string[] {
+  const tokens: string[] = [];
+  const bairro = order.clientes?.bairro?.trim();
+  if (bairro) {
+    tokens.push(bairro);
+  }
+  const addr = order.clientes?.endereco?.trim();
+  if (addr) {
+    // Capture city or neighborhood suffixes after " - " or last comma when bairro is missing/combined
+    const dashParts = addr.split(/\s+-\s+/);
+    if (dashParts.length > 1) {
+      const last = dashParts[dashParts.length - 1].trim();
+      if (last.length >= 2 && last.length <= 40 && !/^\d+$/.test(last)) {
+        tokens.push(last);
+      }
+    }
+    const commaParts = addr.split(',').map((p) => p.trim());
+    if (commaParts.length >= 3) {
+      const tail = commaParts[commaParts.length - 1].split(/\s+-\s+/)[0].trim();
+      if (tail.length >= 2 && tail.length <= 40 && !/^\d+$/.test(tail)) {
+        tokens.push(tail);
+      }
+    }
+  }
+  return tokens;
+}
+
 export const OrdersView: React.FC<OrdersViewProps> = ({
   refreshTrigger,
   currentUser = null,
@@ -128,7 +145,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onEditOrder,
   onOrderUpdated,
   onOpenHistory,
-  onOpenWhatsAppConfig,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
   const isDriver = currentUser?.perfil === 'entregador';
@@ -148,23 +164,31 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     !isDriver && (!currentUser || isSeller || Boolean(currentUser.ver_historico_geral));
 
   const [orders, setOrders] = useState<Pedido[]>([]);
+  const [products, setProducts] = useState<ProductDispatchSpec[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
+  const [sellers, setSellers] = useState<SellerOption[]>([]);
   const [deliveryResultsMap, setDeliveryResultsMap] = useState<
     Record<string, FinanceiroResultadoEntrega>
   >({});
-  const [whatsappTemplates, setWhatsappTemplates] = useState<WhatsAppTemplatesConfig>(
-    DEFAULT_WHATSAPP_TEMPLATES
-  );
   const [loading, setLoading] = useState(true);
+  const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
 
   const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
-  const [showAllActive, setShowAllActive] = useState(false);
-  const [queueFilter, setQueueFilter] = useState<QueueViewFilter>(() =>
-    isDriver ? 'todos_ativos' : 'pendente'
-  );
-  const [calendarDateFilter, setCalendarDateFilter] = useState<string | null>(null);
-  const [calendarPopoverOpen, setCalendarPopoverOpen] = useState(false);
+  const [queueFilter, setQueueFilter] = useState<OrderStatus>('pendente');
   const [search, setSearch] = useState('');
+
+  // Advanced Filters Drawer/Popover
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [sellerFilter, setSellerFilter] = useState<string>('');
+  const [locationFilter, setLocationFilter] = useState<string>('');
+  const [locationSearchFilter, setLocationSearchFilter] = useState<string>('');
+  const [driverFilter, setDriverFilter] = useState<string>('');
+  const [calendarDateFilter, setCalendarDateFilter] = useState<string | null>(null);
+  const [showAllClosedDates, setShowAllClosedDates] = useState<boolean>(false);
+
+  const [openMenuOrderId, setOpenMenuOrderId] = useState<string | null>(null);
+  const [detailOrder, setDetailOrder] = useState<Pedido | null>(null);
 
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [adjustingOrder, setAdjustingOrder] = useState<Pedido | null>(null);
@@ -175,15 +199,21 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [completingSaving, setCompletingSaving] = useState(false);
   const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
-  const [inRouteBanner, setInRouteBanner] = useState<InRouteWhatsAppBanner | null>(null);
-  const [proximaModal, setProximaModal] = useState<ProximaWhatsAppModalState | null>(null);
+  const [waTemplates, setWaTemplates] = useState<WhatsAppTemplatesConfig>(
+    DEFAULT_WA_TEMPLATES
+  );
+  const [waModalState, setWaModalState] = useState<{
+    order: Pedido;
+    templateKey: WhatsAppTemplateKey;
+  } | null>(null);
 
   // Drag-and-drop state & refs
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const calendarPopoverRef = useRef<HTMLDivElement | null>(null);
+  const filterDrawerRef = useRef<HTMLDivElement | null>(null);
   const ordersSnapshotRef = useRef<Pedido[]>([]);
   const ordersRef = useRef<Pedido[]>([]);
+  const hasLoadedOnceRef = useRef(false);
   ordersRef.current = orders;
 
   const registerCardRef = useCallback((id: string, el: HTMLDivElement | null) => {
@@ -194,27 +224,43 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   useEffect(() => {
     if (isDriver) {
       setDriverMode(true);
-      setQueueFilter((prev) => (prev === 'cancelado' ? 'todos_ativos' : prev));
     }
   }, [isDriver]);
 
-  // Close calendar popover on outside click
+  // Close row contextual menu or filter popover on outside click / Escape
   useEffect(() => {
-    if (!calendarPopoverOpen) return;
-    const handleOutside = (e: MouseEvent) => {
+    if (!openMenuOrderId && !filtersOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (openMenuOrderId && !target?.closest('[data-order-menu-root]')) {
+        setOpenMenuOrderId(null);
+      }
       if (
-        calendarPopoverRef.current &&
-        !calendarPopoverRef.current.contains(e.target as Node)
+        filtersOpen &&
+        filterDrawerRef.current &&
+        !filterDrawerRef.current.contains(target as Node)
       ) {
-        setCalendarPopoverOpen(false);
+        setFiltersOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [calendarPopoverOpen]);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenuOrderId(null);
+        setFiltersOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuOrderId, filtersOpen]);
 
   const loadOrders = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
     try {
       const orderSelect = isAdmin
         ? '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
@@ -232,8 +278,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         query = query.eq('vendedor_id', currentUser.id);
       }
 
-      const [ordersRes, deliveryRes, driversRes, templatesRes] = await Promise.all([
+      const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes] = await Promise.all([
         query,
+        supabase
+          .from('produtos')
+          .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit'),
         isAdmin
           ? fetchFinanceiroResultadoEntregas()
           : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
@@ -245,7 +294,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               .eq('ativo', true)
               .order('nome', { ascending: true })
           : Promise.resolve({ data: [], error: null }),
-        fetchWhatsAppTemplates(),
+        isAdmin
+          ? supabase
+              .from('usuarios_equipe')
+              .select('id, nome')
+              .eq('perfil', 'vendedor')
+              .eq('ativo', true)
+              .order('nome', { ascending: true })
+          : Promise.resolve({ data: [], error: null }),
       ]);
 
       if (ordersRes.error) {
@@ -255,7 +311,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
       setSupabaseError(null);
       setOrders(sortOrdersByQueue((ordersRes.data || []) as unknown as Pedido[]));
-      setWhatsappTemplates(templatesRes.data);
+      if (!productsRes.error && productsRes.data) {
+        setProducts(productsRes.data as ProductDispatchSpec[]);
+      }
 
       if (deliveryRes.ok && deliveryRes.data) {
         const nextMap: Record<string, FinanceiroResultadoEntrega> = {};
@@ -272,29 +330,48 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       } else if (!isAdmin) {
         setDrivers([]);
       }
+
+      if (!sellersRes.error && sellersRes.data) {
+        setSellers(sellersRes.data as SellerOption[]);
+      } else if (!isAdmin) {
+        setSellers([]);
+      }
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
+      hasLoadedOnceRef.current = true;
       setLoading(false);
     }
   }, [isAdmin, isDriver, restrictBySeller, currentUser?.id]);
 
   useEffect(() => {
     loadOrders();
+    void fetchWhatsappTemplates().then((res) => {
+      if (res.data) setWaTemplates(res.data);
+    });
   }, [loadOrders, refreshTrigger]);
+
+  const openWhatsAppPreview = useCallback(
+    (order: Pedido, explicitKey?: WhatsAppTemplateKey) => {
+      const key: WhatsAppTemplateKey =
+        explicitKey ||
+        (order.status === 'em_rota'
+          ? 'em_rota'
+          : order.status === 'entregue'
+          ? 'entregue'
+          : 'confirmacao');
+      setWaModalState({ order, templateKey: key });
+      void fetchWhatsappTemplates().then((res) => {
+        if (res.data) setWaTemplates(res.data);
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!orderFocus) return;
-    const today = todayISO();
-    const focusDate = orderFocus.date ? orderFocus.date.slice(0, 10) : null;
     setCalendarDateFilter(null);
-    if (focusDate && focusDate > today) {
-      setShowAllActive(true);
-      setQueueFilter('todos_ativos');
-    } else {
-      setShowAllActive(false);
-      setQueueFilter('pendente');
-    }
+    setQueueFilter('pendente');
   }, [orderFocus?.key, orderFocus?.date]);
 
   const driverNameMap = useMemo(() => {
@@ -305,7 +382,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     return map;
   }, [drivers]);
 
-  // Role isolation guard on client side as well
+  // Role isolation guard on client side
   const roleScopedOrders = useMemo(() => {
     if (isDriver && currentUser) {
       return orders.filter((o) => o.entregador_id === currentUser.id);
@@ -316,182 +393,207 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     return orders;
   }, [orders, isDriver, restrictBySeller, currentUser]);
 
-  const today = todayISO();
-  const referenceCompletedDate = calendarDateFilter || today;
+  // Dynamic Seller options (active sellers + any sellers referenced in existing orders)
+  const sellerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sellers) {
+      map.set(s.id, s.nome);
+    }
+    for (const o of roleScopedOrders) {
+      if (o.vendedor_id && o.vendedor_nome && !map.has(o.vendedor_id)) {
+        map.set(o.vendedor_id, o.vendedor_nome);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([id, nome]) => ({ id, nome }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [sellers, roleScopedOrders]);
 
-  // Orders matching the active queue rule:
-  // - If calendarDateFilter is picked: exact data_entrega === calendarDateFilter
-  // - Else if showAllActive is ON or queueFilter === 'todos_ativos': ALL active orders regardless of date
-  // - Else (Default Fila do Dia): data_entrega === null OR data_entrega <= today (never vanish!)
-  const matchesActiveDateScope = useCallback(
-    (order: Pedido, includeFutureScheduled: boolean): boolean => {
-      const dateStr = (order.data_entrega || '').slice(0, 10);
+  // Dynamic Cidade / Bairro options extracted from orders
+  const locationOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const o of roleScopedOrders) {
+      for (const token of extractLocationTokens(o)) {
+        const key = token.toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, token);
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [roleScopedOrders]);
+
+  const today = todayISO();
+
+  const todayActiveDispatchCount = useMemo(
+    () =>
+      roleScopedOrders.filter(
+        (o) =>
+          (o.status === 'pendente' || o.status === 'em_rota') &&
+          matchesDispatchDate(o, 'hoje', today, today)
+      ).length,
+    [roleScopedOrders, today]
+  );
+
+  const matchesDateForOrder = useCallback(
+    (order: Pedido): boolean => {
       if (calendarDateFilter) {
+        if (order.status === 'entregue') {
+          const doneDate = (
+            order.entregue_em ||
+            order.data_entrega ||
+            order.created_at ||
+            ''
+          ).slice(0, 10);
+          return doneDate === calendarDateFilter;
+        }
+        const dateStr = (order.data_entrega || order.created_at || '').slice(0, 10);
         return dateStr === calendarDateFilter;
       }
-      if (includeFutureScheduled) return true;
-      return !dateStr || dateStr <= today;
+
+      if (order.status === 'pendente' || order.status === 'em_rota') {
+        return true;
+      }
+
+      if (showAllClosedDates) return true;
+
+      if (order.status === 'entregue') {
+        const doneDate = (
+          order.entregue_em ||
+          order.data_entrega ||
+          order.created_at ||
+          ''
+        ).slice(0, 10);
+        return doneDate === today;
+      }
+
+      const cancelDate = (order.data_entrega || order.created_at || '').slice(0, 10);
+      return cancelDate === today;
     },
-    [calendarDateFilter, today]
+    [calendarDateFilter, showAllClosedDates, today]
   );
 
-  const isCompletedOnRefDate = useCallback(
-    (order: Pedido): boolean => {
-      if (order.status !== 'entregue') return false;
-      const doneDate = (
-        order.entregue_em ||
-        order.data_entrega ||
-        order.created_at ||
-        ''
-      ).slice(0, 10);
-      return doneDate === referenceCompletedDate;
+  const searchQuery = search.trim().toLowerCase();
+  const locSearchQuery = locationSearchFilter.trim().toLowerCase();
+
+  const matchesSearchAndAdvancedFilters = useCallback(
+    (o: Pedido): boolean => {
+      if (isAdmin && sellerFilter && o.vendedor_id !== sellerFilter) {
+        return false;
+      }
+      if (isAdmin && driverFilter) {
+        if (driverFilter === '__unassigned__') {
+          if (o.entregador_id) return false;
+        } else if (o.entregador_id !== driverFilter) {
+          return false;
+        }
+      }
+      if (locationFilter) {
+        const target = locationFilter.toLowerCase();
+        const bairro = (o.clientes?.bairro || '').toLowerCase();
+        const endereco = (o.clientes?.endereco || '').toLowerCase();
+        const tokens = extractLocationTokens(o).map((t) => t.toLowerCase());
+        if (
+          !tokens.includes(target) &&
+          !bairro.includes(target) &&
+          !endereco.includes(target)
+        ) {
+          return false;
+        }
+      }
+      if (locSearchQuery) {
+        const bairro = (o.clientes?.bairro || '').toLowerCase();
+        const endereco = (o.clientes?.endereco || '').toLowerCase();
+        if (!bairro.includes(locSearchQuery) && !endereco.includes(locSearchQuery)) {
+          return false;
+        }
+      }
+      if (searchQuery) {
+        const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
+        const matched =
+          o.cliente_nome?.toLowerCase().includes(searchQuery) ||
+          o.clientes?.bairro?.toLowerCase().includes(searchQuery) ||
+          o.clientes?.endereco?.toLowerCase().includes(searchQuery) ||
+          o.vendedor_nome?.toLowerCase().includes(searchQuery) ||
+          o.observacoes?.toLowerCase().includes(searchQuery) ||
+          itemsText.toLowerCase().includes(searchQuery);
+        if (!matched) return false;
+      }
+      return true;
     },
-    [referenceCompletedDate]
+    [
+      isAdmin,
+      sellerFilter,
+      driverFilter,
+      locationFilter,
+      locSearchQuery,
+      searchQuery,
+    ]
   );
 
-  const isCanceledOnRefDate = useCallback(
-    (order: Pedido): boolean => {
-      if (order.status !== 'cancelado') return false;
-      const refDate = (order.data_entrega || order.created_at || '').slice(0, 10);
-      return refDate === referenceCompletedDate;
-    },
-    [referenceCompletedDate]
+  const filteredBaseOrders = useMemo(
+    () =>
+      roleScopedOrders.filter(
+        (o) => matchesDateForOrder(o) && matchesSearchAndAdvancedFilters(o)
+      ),
+    [roleScopedOrders, matchesDateForOrder, matchesSearchAndAdvancedFilters]
   );
 
-  // Live KPI counts
+  // Live Status Tab Counters
   const counts = useMemo(() => {
-    const includeFuture = showAllActive;
-    let pendente = 0;
-    let emRota = 0;
-    let proxima = 0;
-    let finalizadosHoje = 0;
-    let canceladosHoje = 0;
-
-    for (const o of roleScopedOrders) {
-      if (o.status === 'pendente' && matchesActiveDateScope(o, includeFuture)) {
-        pendente += 1;
-      } else if (o.status === 'em_rota' && matchesActiveDateScope(o, includeFuture)) {
-        emRota += 1;
-      } else if (o.status === 'proxima' && matchesActiveDateScope(o, includeFuture)) {
-        proxima += 1;
-      } else if (isCompletedOnRefDate(o)) {
-        finalizadosHoje += 1;
-      } else if (isCanceledOnRefDate(o)) {
-        canceladosHoje += 1;
-      }
-    }
-
-    return {
-      pendente,
-      em_rota: emRota,
-      proxima,
-      entregue: finalizadosHoje,
-      cancelado: canceladosHoje,
+    const map: Record<OrderStatus, number> = {
+      pendente: 0,
+      em_rota: 0,
+      entregue: 0,
+      cancelado: 0,
     };
-  }, [
-    roleScopedOrders,
-    showAllActive,
-    matchesActiveDateScope,
-    isCompletedOnRefDate,
-    isCanceledOnRefDate,
-  ]);
-
-  const searchQuery = driverMode ? '' : search.trim().toLowerCase();
-
-  const matchesSearch = useCallback(
-    (o: Pedido) => {
-      if (!searchQuery) return true;
-      const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
-      return (
-        o.cliente_nome?.toLowerCase().includes(searchQuery) ||
-        o.clientes?.bairro?.toLowerCase().includes(searchQuery) ||
-        o.clientes?.endereco?.toLowerCase().includes(searchQuery) ||
-        o.observacoes?.toLowerCase().includes(searchQuery) ||
-        itemsText.toLowerCase().includes(searchQuery)
-      );
-    },
-    [searchQuery]
-  );
-
-  // Main visible list
-  const primaryOrders = useMemo(() => {
-    if (driverMode) {
-      // Modo Entrega shows Em Rota + Próxima + Pendente (respecting filter chip)
-      return roleScopedOrders.filter((o) => {
-        if (queueFilter === 'pendente') {
-          return o.status === 'pendente' && matchesActiveDateScope(o, showAllActive);
-        }
-        if (queueFilter === 'em_rota') {
-          return o.status === 'em_rota' && matchesActiveDateScope(o, showAllActive);
-        }
-        if (queueFilter === 'proxima') {
-          return o.status === 'proxima' && matchesActiveDateScope(o, showAllActive);
-        }
-        if (queueFilter === 'entregue') {
-          return isCompletedOnRefDate(o);
-        }
-        return (
-          (o.status === 'em_rota' || o.status === 'proxima' || o.status === 'pendente') &&
-          matchesActiveDateScope(o, true)
-        );
-      });
+    for (const o of filteredBaseOrders) {
+      map[o.status] = (map[o.status] || 0) + 1;
     }
+    return map;
+  }, [filteredBaseOrders]);
 
-    return roleScopedOrders.filter((o) => {
-      if (!matchesSearch(o)) return false;
-
-      if (showAllActive || queueFilter === 'todos_ativos') {
-        return (
-          (o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima') &&
-          matchesActiveDateScope(o, true)
-        );
-      }
-
-      if (
-        queueFilter === 'pendente' ||
-        queueFilter === 'em_rota' ||
-        queueFilter === 'proxima'
-      ) {
-        return o.status === queueFilter && matchesActiveDateScope(o, false);
-      }
-      if (queueFilter === 'entregue') {
-        return isCompletedOnRefDate(o);
-      }
-      if (queueFilter === 'cancelado') {
-        return isCanceledOnRefDate(o);
-      }
-      return false;
-    });
-  }, [
-    driverMode,
-    roleScopedOrders,
-    queueFilter,
-    showAllActive,
-    matchesActiveDateScope,
-    isCompletedOnRefDate,
-    isCanceledOnRefDate,
-    matchesSearch,
-  ]);
-
-  // Softer bottom section "Finalizados hoje" shown when "Exibir Todos" is ON
-  const completedTodayOrders = useMemo(() => {
-    if (!showAllActive || driverMode) return [];
-    return roleScopedOrders
-      .filter((o) => isCompletedOnRefDate(o) && matchesSearch(o))
-      .sort((a, b) =>
+  const visibleOrders = useMemo(() => {
+    const list = filteredBaseOrders.filter((o) => o.status === queueFilter);
+    if (queueFilter === 'entregue') {
+      return [...list].sort((a, b) =>
         (b.entregue_em || b.created_at || '').localeCompare(
           a.entregue_em || a.created_at || ''
         )
       );
-  }, [showAllActive, driverMode, roleScopedOrders, isCompletedOnRefDate, matchesSearch]);
+    }
+    if (queueFilter === 'cancelado') {
+      return [...list].sort((a, b) =>
+        (b.created_at || '').localeCompare(a.created_at || '')
+      );
+    }
+    return list;
+  }, [filteredBaseOrders, queueFilter]);
+
+  const activeAdvancedFilterCount =
+    (sellerFilter ? 1 : 0) +
+    (locationFilter ? 1 : 0) +
+    (locationSearchFilter.trim() ? 1 : 0) +
+    (driverFilter ? 1 : 0) +
+    (calendarDateFilter ? 1 : 0) +
+    (showAllClosedDates ? 1 : 0);
+
+  const hasAnyFilter = activeAdvancedFilterCount > 0 || Boolean(search.trim());
+
+  const clearAllFilters = () => {
+    setSellerFilter('');
+    setLocationFilter('');
+    setLocationSearchFilter('');
+    setDriverFilter('');
+    setCalendarDateFilter(null);
+    setShowAllClosedDates(false);
+    setSearch('');
+  };
 
   // Drag-and-drop pointer handling
   const persistQueueOrder = useCallback(async (orderedAllOrders: Pedido[]) => {
     const activeIds = orderedAllOrders
-      .filter(
-        (o) =>
-          o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
-      )
+      .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
       .map((o) => o.id);
 
     if (activeIds.length <= 1) return;
@@ -509,8 +611,71 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     toast.success('Ordem da fila salva', { id: 'queue-reorder-ok' });
   }, []);
 
+  const handleApplyRouteOrder = useCallback(
+    async (orderedIds: string[]): Promise<boolean> => {
+      if (orderedIds.length === 0) return false;
+
+      const snapshot = ordersRef.current;
+      const orderById = new Map<string, Pedido>();
+      for (const o of snapshot) {
+        orderById.set(o.id, o);
+      }
+
+      const routedSet = new Set(orderedIds);
+      const routedActive: Pedido[] = [];
+      for (const id of orderedIds) {
+        const found = orderById.get(id);
+        if (found && (found.status === 'pendente' || found.status === 'em_rota')) {
+          routedActive.push(found);
+        }
+      }
+
+      const remainingActive = snapshot.filter(
+        (o) => (o.status === 'pendente' || o.status === 'em_rota') && !routedSet.has(o.id)
+      );
+      const inactiveOrders = snapshot.filter(
+        (o) => o.status !== 'pendente' && o.status !== 'em_rota'
+      );
+
+      let seq = 1;
+      const sequencedActive = [...routedActive, ...remainingActive].map((o) => ({
+        ...o,
+        ordem_entrega: seq++,
+      }));
+
+      const nextAllOrders = [...sequencedActive, ...inactiveOrders];
+      setOrders(nextAllOrders);
+
+      const activeIds = sequencedActive.map((o) => o.id);
+      if (activeIds.length > 1) {
+        const { error } = await supabase.rpc('reordenar_pedidos_entrega', {
+          p_ids: activeIds,
+        });
+        if (error) {
+          setOrders(snapshot);
+          setSupabaseError(extractSupabaseError(error));
+          return false;
+        }
+      }
+
+      if (routedActive.length > 0) {
+        const hasPending = routedActive.some((o) => o.status === 'pendente');
+        if (queueFilter !== 'pendente' && queueFilter !== 'em_rota') {
+          setQueueFilter(hasPending ? 'pendente' : 'em_rota');
+        } else if (queueFilter === 'em_rota' && hasPending && !routedActive.some((o) => o.status === 'em_rota')) {
+          setQueueFilter('pendente');
+        }
+      }
+
+      toast.success('Sequência da rota aplicada à fila de entregas!');
+      return true;
+    },
+    [queueFilter]
+  );
+
   const handleStartDrag = useCallback((orderId: string, _clientY: number) => {
     ordersSnapshotRef.current = ordersRef.current;
+    setOpenMenuOrderId(null);
     setDraggingId(orderId);
   }, []);
 
@@ -519,11 +684,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
     const handlePointerMove = (e: PointerEvent) => {
       e.preventDefault();
-      const visibleActiveIds = primaryOrders
-        .filter(
-          (o) =>
-            o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
-        )
+      const visibleActiveIds = visibleOrders
+        .filter((o) => o.status === 'pendente' || o.status === 'em_rota')
         .map((o) => o.id);
 
       if (visibleActiveIds.length <= 1) return;
@@ -554,7 +716,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           const adjustedIdx = nextList.findIndex((o) => o.id === targetId);
           nextList.splice(adjustedIdx, 0, moved);
         } else {
-          // Dropped below all visible active cards -> move after last visible active card
           const lastVisibleId = visibleActiveIds[visibleActiveIds.length - 1];
           if (!lastVisibleId || lastVisibleId === draggingId) return prev;
           nextList = [...prev];
@@ -563,12 +724,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           nextList.splice(lastIdx + 1, 0, moved);
         }
 
-        // Keep ordem_entrega indices aligned in local state
         let seq = 1;
         return nextList.map((item) =>
-          item.status === 'pendente' ||
-          item.status === 'em_rota' ||
-          item.status === 'proxima'
+          item.status === 'pendente' || item.status === 'em_rota'
             ? { ...item, ordem_entrega: seq++ }
             : item
         );
@@ -590,52 +748,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       window.removeEventListener('pointerup', handlePointerEnd);
       window.removeEventListener('pointercancel', handlePointerEnd);
     };
-  }, [draggingId, primaryOrders, persistQueueOrder]);
-
-  const handleMarkAsNext = async (order: Pedido) => {
-    if (updatingId === order.id) return;
-
-    if (order.status !== 'proxima') {
-      setUpdatingId(order.id);
-      setSupabaseError(null);
-
-      const res = await transitionOrderStatus(order, 'proxima', currentUser);
-      setUpdatingId(null);
-
-      if (!res.ok) {
-        if (res.error) setSupabaseError(res.error);
-        return;
-      }
-
-      toast.success(`${order.cliente_nome} marcado como Próxima entrega!`);
-    }
-
-    const tplRes = await fetchWhatsAppTemplates();
-    const activeTemplates = tplRes.ok ? tplRes.data : whatsappTemplates;
-    setWhatsappTemplates(activeTemplates);
-
-    const renderedMessage = renderWhatsAppTemplate(
-      activeTemplates.msg_whatsapp_proxima,
-      order
-    );
-
-    setProximaModal({
-      order: { ...order, status: 'proxima' },
-      phoneInput: order.clientes?.telefone || '',
-      message: renderedMessage,
-    });
-
-    await loadOrders();
-    onOrderUpdated();
-  };
+  }, [draggingId, visibleOrders, persistQueueOrder]);
 
   const handleStatusChange = async (order: Pedido, nextStatus: OrderStatus) => {
     if (order.status === nextStatus) return;
-
-    if (nextStatus === 'proxima') {
-      await handleMarkAsNext(order);
-      return;
-    }
 
     if (nextStatus === 'entregue') {
       setCompletionError(null);
@@ -657,21 +773,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
 
     if (nextStatus === 'em_rota') {
-      const addr = [order.clientes?.endereco, order.clientes?.bairro]
-        .filter(Boolean)
-        .join(', ');
-      const payLabel =
-        order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
-          ? 'Fiado (Revenda)'
-          : PAYMENT_METHOD_DISPLAY[order.forma_pagamento] || order.forma_pagamento;
-      setInRouteBanner({
-        orderId: order.id,
-        clienteNome: order.cliente_nome,
-        telefone: order.clientes?.telefone || null,
-        enderecoCompleto: addr,
-        valorTotal: Number(order.valor_total) || 0,
-        formaPagamentoLabel: payLabel,
-      });
+      openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
+    } else if (nextStatus === 'pendente') {
+      openWhatsAppPreview({ ...order, status: 'pendente' }, 'confirmacao');
     }
 
     await loadOrders();
@@ -681,12 +785,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const handleConfirmCompletion = async (submission: OrderCompletionSubmission) => {
     if (!completingOrder || completingSaving) return;
 
+    const targetOrder = completingOrder;
     setCompletingSaving(true);
     setCompletionError(null);
-    setUpdatingId(completingOrder.id);
+    setUpdatingId(targetOrder.id);
 
     const res = await transitionOrderStatus(
-      completingOrder,
+      targetOrder,
       'entregue',
       currentUser,
       submission
@@ -708,6 +813,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         ? 'Pedido já estava concluído e conciliado no financeiro'
         : 'Pedido concluído e integrado ao financeiro'
     );
+
+    const completedSnapshot: Pedido = {
+      ...targetOrder,
+      status: 'entregue',
+      forma_pagamento:
+        submission.modoPagamento === 'fiado'
+          ? 'fiado'
+          : submission.formaPagamento || targetOrder.forma_pagamento,
+      status_pagamento: submission.modoPagamento === 'fiado' ? 'fiado' : 'pago',
+    };
+    openWhatsAppPreview(completedSnapshot, 'entregue');
+
     await loadOrders();
     onOrderUpdated();
   };
@@ -817,450 +934,337 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     onOrderUpdated();
   };
 
-  const handleToggleShowAll = () => {
-    setShowAllActive((prev) => {
-      const next = !prev;
-      setQueueFilter(next ? 'todos_ativos' : 'pendente');
-      if (next) setCalendarDateFilter(null);
-      return next;
-    });
-  };
-
-  const handleSelectKpi = (status: OrderStatus) => {
-    setShowAllActive(false);
-    setQueueFilter(status);
-  };
-
-  const inRouteWaUrl = inRouteBanner
-    ? buildOrderInRouteWhatsAppUrl({
-        telefone: inRouteBanner.telefone,
-        clienteNome: inRouteBanner.clienteNome,
-        enderecoCompleto: inRouteBanner.enderecoCompleto,
-        valorTotal: inRouteBanner.valorTotal,
-        formaPagamentoLabel: inRouteBanner.formaPagamentoLabel,
-      })
-    : null;
-
   const canReorderNow =
     (canChangeStatus || isDriver) &&
-    queueFilter !== 'entregue' &&
-    queueFilter !== 'cancelado';
+    (queueFilter === 'pendente' || queueFilter === 'em_rota');
+
+  const selectedSellerName = sellerOptions.find((s) => s.id === sellerFilter)?.nome;
 
   return (
-    <div className="w-full max-w-full space-y-4 overflow-x-hidden">
-      {/* Header & Top Action Controls */}
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-                {driverMode ? '🚗 Modo Entrega' : isDriver ? 'Minhas Entregas' : 'Pedidos e Entregas'}
-              </h1>
-              <Badge tone="purple">
-                {calendarDateFilter
-                  ? formatShortDate(calendarDateFilter)
-                  : showAllActive
-                  ? 'Fila Completa'
-                  : 'Fila Ativa'}
-              </Badge>
-            </div>
-            <p className="text-xs sm:text-sm text-muted mt-0.5">
-              {driverMode
-                ? 'Cartões ampliados para rota rápida. Segure e arraste para reordenar sua fila.'
-                : 'Fila contínua sem rolagem lateral. Segure e arraste para ordenar as entregas.'}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Prominent Driver Mode Toggle */}
-            <button
-              type="button"
-              aria-pressed={driverMode}
-              onClick={() => {
-                setDriverMode((prev) => {
-                  const next = !prev;
-                  if (next) {
-                    setQueueFilter('todos_ativos');
-                  } else if (isDriver) {
-                    setQueueFilter('todos_ativos');
-                  }
-                  return next;
-                });
-              }}
-              className={`min-h-[42px] px-3.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
-                driverMode
-                  ? 'gema-gradient text-white border-transparent shadow-md shadow-[#4B0BDB]/25'
-                  : 'bg-surface text-ink border-border hover:border-primary/40 gema-card-shadow'
-              }`}
-            >
-              <Car className="w-4 h-4 shrink-0" />
-              <span>🚗 Modo Entrega</span>
-            </button>
-
-            {!driverMode && isAdmin && onOpenWhatsAppConfig && (
-              <Button
-                variant="outline"
-                size="md"
-                onClick={onOpenWhatsAppConfig}
-                leftIcon={<Settings className="w-4 h-4 text-primary" />}
-              >
-                Mensagens
-              </Button>
-            )}
-
-            {!driverMode && canViewHistory && (
-              <Button
-                variant="outline"
-                size="md"
-                onClick={onOpenHistory}
-                leftIcon={<History className="w-4 h-4 text-primary" />}
-              >
-                Histórico
-              </Button>
-            )}
-
-            {!driverMode && canCreateOrder && (
-              <Button
-                variant="gradient"
-                size="md"
-                onClick={onOpenNewOrder}
-                leftIcon={<Plus className="w-4 h-4" />}
-              >
-                Novo Pedido
-              </Button>
-            )}
-          </div>
+    <div className="w-full max-w-full space-y-2.5 overflow-x-clip">
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="min-w-0">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-ink truncate">
+            {driverMode ? '🚗 Modo Entrega' : isDriver ? 'Minhas Entregas' : 'Pedidos'}
+          </h1>
         </div>
 
-        {/* 5 Compact Horizontal Tabs with Live Counters */}
-        <div
-          className={`flex flex-nowrap lg:grid gap-2 overflow-x-auto pb-1 max-w-full min-w-0 ${
-            isDriver ? 'lg:grid-cols-4' : 'lg:grid-cols-5'
-          }`}
-          role="tablist"
-          aria-label="Status dos pedidos"
-        >
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            role="tab"
-            aria-selected={queueFilter === 'pendente' && !showAllActive}
-            onClick={() => handleSelectKpi('pendente')}
-            className={`shrink-0 min-w-[120px] lg:min-w-0 text-left px-3 py-2.5 rounded-2xl border transition-all cursor-pointer ${
-              queueFilter === 'pendente' && !showAllActive
-                ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600 shadow-xs'
-                : 'bg-surface border-border hover:border-amber-300/60 gema-card-shadow'
+            aria-pressed={driverMode}
+            onClick={() => setDriverMode((prev) => !prev)}
+            title="Alternar Modo Entrega"
+            className={`min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+              driverMode
+                ? 'gema-gradient text-white border-transparent shadow-sm'
+                : 'bg-surface text-ink border-border hover:border-primary/40'
             }`}
           >
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] font-bold text-ink tracking-tight whitespace-nowrap">
-                Pendentes ({counts.pendente})
-              </span>
-              <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-            </div>
+            <Car className="w-4 h-4 shrink-0" />
+            <span className="hidden xs:inline sm:inline">Modo Entrega</span>
           </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={queueFilter === 'em_rota' && !showAllActive}
-            onClick={() => handleSelectKpi('em_rota')}
-            className={`shrink-0 min-w-[116px] lg:min-w-0 text-left px-3 py-2.5 rounded-2xl border transition-all cursor-pointer ${
-              queueFilter === 'em_rota' && !showAllActive
-                ? 'bg-primary-soft border-primary shadow-xs'
-                : 'bg-surface border-border hover:border-primary/40 gema-card-shadow'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] font-bold text-ink tracking-tight whitespace-nowrap">
-                Em Rota ({counts.em_rota})
-              </span>
-              <Truck className="w-3.5 h-3.5 text-primary shrink-0" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={queueFilter === 'proxima' && !showAllActive}
-            onClick={() => handleSelectKpi('proxima')}
-            className={`shrink-0 min-w-[116px] lg:min-w-0 text-left px-3 py-2.5 rounded-2xl border transition-all cursor-pointer ${
-              queueFilter === 'proxima' && !showAllActive
-                ? 'bg-amber-100/90 dark:bg-amber-950/60 border-amber-500 dark:border-amber-500 shadow-xs'
-                : counts.proxima > 0
-                ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300/80 dark:border-amber-700/60 hover:border-amber-400 gema-card-shadow'
-                : 'bg-surface border-border hover:border-amber-300/60 gema-card-shadow'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1.5">
-              <span
-                className={`text-[11px] font-bold tracking-tight whitespace-nowrap ${
-                  counts.proxima > 0 || (queueFilter === 'proxima' && !showAllActive)
-                    ? 'text-amber-800 dark:text-amber-300'
-                    : 'text-ink'
-                }`}
-              >
-                Próxima ({counts.proxima})
-              </span>
-              <BellRing
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  counts.proxima > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-amber-500'
-                }`}
-              />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={queueFilter === 'entregue' && !showAllActive}
-            onClick={() => handleSelectKpi('entregue')}
-            className={`shrink-0 min-w-[126px] lg:min-w-0 text-left px-3 py-2.5 rounded-2xl border transition-all cursor-pointer ${
-              queueFilter === 'entregue' && !showAllActive
-                ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600 shadow-xs'
-                : 'bg-surface border-border hover:border-emerald-400/50 gema-card-shadow'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] font-bold text-ink tracking-tight whitespace-nowrap">
-                Finalizados ({counts.entregue})
-              </span>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            </div>
-          </button>
-
-          {!isDriver && (
+          {!driverMode && canViewHistory && (
             <button
               type="button"
-              role="tab"
-              aria-selected={queueFilter === 'cancelado' && !showAllActive}
-              onClick={() => handleSelectKpi('cancelado')}
-              className={`shrink-0 min-w-[124px] lg:min-w-0 text-left px-3 py-2.5 rounded-2xl border transition-all cursor-pointer ${
-                queueFilter === 'cancelado' && !showAllActive
-                  ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-400 dark:border-rose-600 shadow-xs'
-                  : 'bg-surface border-border hover:border-rose-300/60 gema-card-shadow'
-              }`}
+              onClick={onOpenHistory}
+              title="Histórico Geral"
+              aria-label="Histórico Geral"
+              className="min-h-[38px] px-2.5 rounded-xl bg-surface text-ink border border-border hover:border-primary/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[11px] font-bold text-ink tracking-tight whitespace-nowrap">
-                  Cancelados ({counts.cancelado})
-                </span>
-                <Ban className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-              </div>
+              <History className="w-4 h-4 text-primary shrink-0" />
+              <span className="hidden sm:inline">Histórico</span>
             </button>
+          )}
+
+          {!driverMode && canCreateOrder && (
+            <Button
+              variant="gradient"
+              size="sm"
+              onClick={onOpenNewOrder}
+              leftIcon={<Plus className="w-4 h-4" />}
+              className="min-h-[38px] px-3 rounded-xl"
+            >
+              <span>Novo</span>
+            </Button>
           )}
         </div>
       </div>
 
-      <SupabaseErrorAlert
-        error={supabaseError}
-        onDismiss={() => setSupabaseError(null)}
-      />
-
-      {/* Automatic "Em Rota" WhatsApp Action Banner */}
-      {inRouteBanner && (
-        <div className="p-3.5 rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 gema-card-shadow">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
-              <Truck className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 truncate">
-                {inRouteBanner.clienteNome} saiu para entrega!
-              </p>
-              <p className="text-[11px] text-emerald-800 dark:text-emerald-300 truncate">
-                {inRouteBanner.enderecoCompleto || 'Endereço não cadastrado'} ·{' '}
-                {formatBRL(inRouteBanner.valorTotal)} ({inRouteBanner.formaPagamentoLabel})
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {inRouteWaUrl ? (
-              <a
-                href={inRouteWaUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-700 transition-colors whitespace-nowrap"
+      {/* Sticky 1-Line Status Tabs + Compact Search & Advanced Filter Button */}
+      <div
+        ref={filterDrawerRef}
+        className={`sticky top-16 bg-canvas/95 backdrop-blur-xs pt-1 pb-2 space-y-2 border-b border-border/60 ${
+          filtersOpen ? 'z-30' : 'z-10'
+        }`}
+      >
+        {/* 1-line Horizontal Status Tabs */}
+        <div
+          role="tablist"
+          aria-label="Status dos pedidos"
+          className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow"
+        >
+          {STATUS_TABS.map((tab) => {
+            const active = queueFilter === tab.key;
+            const count = counts[tab.key];
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setOpenMenuOrderId(null);
+                  setQueueFilter(tab.key);
+                }}
+                className={`min-h-[36px] px-1 sm:px-2 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 transition-all cursor-pointer min-w-0 ${
+                  active
+                    ? 'gema-gradient text-white shadow-xs'
+                    : 'text-muted hover:text-ink hover:bg-surface-2'
+                }`}
               >
-                <MessageCircle className="w-4 h-4" />
-                Avisar Cliente (Em Rota)
-              </a>
-            ) : (
-              <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                Cliente sem telefone cadastrado
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => setInRouteBanner(null)}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
-              aria-label="Fechar aviso"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+                <span className="truncate">{tab.label}</span>
+                <span
+                  className={`font-mono-num tabular-nums text-[10px] sm:text-[11px] px-1 rounded-md shrink-0 ${
+                    active ? 'bg-white/20 text-white' : 'bg-surface-2 text-ink/80'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
-      )}
 
-      {/* Search + Prominent "Exibir Todos" + Collapsed Calendar Icon Popover */}
-      {driverMode ? (
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setQueueFilter('todos_ativos')}
-              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
-                queueFilter === 'todos_ativos'
-                  ? 'gema-gradient text-white border-transparent shadow-sm'
-                  : 'bg-surface text-ink border-border'
-              }`}
-            >
-              Todos Ativos ({counts.pendente + counts.em_rota + counts.proxima})
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueueFilter('em_rota')}
-              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
-                queueFilter === 'em_rota'
-                  ? 'gema-gradient text-white border-transparent shadow-sm'
-                  : 'bg-surface text-ink border-border'
-              }`}
-            >
-              Em Rota ({counts.em_rota})
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueueFilter('proxima')}
-              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
-                queueFilter === 'proxima'
-                  ? 'bg-amber-500 text-white border-transparent shadow-sm'
-                  : counts.proxima > 0
-                  ? 'bg-amber-50/90 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300'
-                  : 'bg-surface text-ink border-border'
-              }`}
-            >
-              Próxima ({counts.proxima})
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueueFilter('pendente')}
-              className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
-                queueFilter === 'pendente'
-                  ? 'gema-gradient text-white border-transparent shadow-sm'
-                  : 'bg-surface text-ink border-border'
-              }`}
-            >
-              Pendentes ({counts.pendente})
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="relative flex items-center gap-2 w-full max-w-full min-w-0">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar cliente, bairro ou item..."
-              className="w-full min-w-0 min-h-[44px] pl-10 pr-3 py-2 bg-surface border border-border rounded-2xl text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary gema-card-shadow"
-            />
-          </div>
+        {/* Search Input (16px font-size) + Ordem de Saída + Rota Inteligente + Filters */}
+        <div className="relative flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar cliente, bairro ou item..."
+                className="w-full min-w-0 h-10 pl-9 pr-8 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-muted hover:text-ink inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-          <button
-            type="button"
-            aria-pressed={showAllActive}
-            onClick={handleToggleShowAll}
-            className={`min-h-[44px] px-3.5 rounded-2xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              showAllActive
-                ? 'gema-gradient text-white border-transparent shadow-sm shadow-[#4B0BDB]/25'
-                : 'bg-surface text-ink border-border hover:border-primary/40 gema-card-shadow'
-            }`}
-          >
-            <Layers className="w-4 h-4 shrink-0" />
-            <span>Exibir Todos</span>
-          </button>
-
-          {/* Compact Calendar Icon Popover */}
-          <div ref={calendarPopoverRef} className="relative shrink-0">
             <button
               type="button"
-              aria-label="Filtrar por data no calendário"
-              aria-expanded={calendarPopoverOpen}
-              onClick={() => setCalendarPopoverOpen((prev) => !prev)}
-              className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl border inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                calendarDateFilter
-                  ? 'bg-primary text-white border-primary shadow-sm'
-                  : 'bg-surface text-ink border-border hover:border-primary/40 gema-card-shadow'
+              aria-label="Filtros avançados"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`sm:hidden relative h-10 min-w-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                filtersOpen || activeAdvancedFilterCount > 0
+                  ? 'bg-primary text-white border-primary'
+                  : 'bg-surface text-ink border-border hover:border-primary/40'
               }`}
             >
-              <Calendar className="w-4 h-4 shrink-0" />
-              {calendarDateFilter && (
-                <span className="hidden sm:inline text-xs font-bold tabular-nums">
-                  {formatShortDate(calendarDateFilter).slice(0, 5)}
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              {activeAdvancedFilterCount > 0 && (
+                <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-white/25 text-white">
+                  {activeAdvancedFilterCount}
                 </span>
               )}
             </button>
+          </div>
 
-            {calendarPopoverOpen && (
-              <div className="absolute right-0 top-[52px] z-30 w-72 max-w-[calc(100vw-2rem)] p-3.5 rounded-2xl bg-surface border border-border shadow-xl space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-ink">Filtrar Data Específica</span>
-                  <button
-                    type="button"
-                    onClick={() => setCalendarPopoverOpen(false)}
-                    className="p-1 rounded-lg text-muted hover:text-ink cursor-pointer"
-                    aria-label="Fechar calendário"
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersOpen(false);
+                setDispatchModalOpen(true);
+              }}
+              title="Ordem de Saída e Separação de Carga"
+              className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border border-border bg-surface hover:border-primary/40 text-ink inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0"
+            >
+              <Package className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="truncate">Ordem de Saída</span>
+              <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-primary-soft text-primary shrink-0">
+                {todayActiveDispatchCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersOpen(false);
+                setRouteModalOpen(true);
+              }}
+              title="Roteirizador Automático de Entregas (GPS + IA + Google Maps)"
+              className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border border-primary/35 bg-primary-soft/60 hover:bg-primary-soft text-primary inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0"
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Rota Inteligente</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Filtros avançados"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`hidden sm:inline-flex relative h-10 min-w-[40px] px-3 rounded-xl border items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                filtersOpen || activeAdvancedFilterCount > 0
+                  ? 'bg-primary text-white border-primary'
+                  : 'bg-surface text-ink border-border hover:border-primary/40'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span>Filtros</span>
+              {activeAdvancedFilterCount > 0 && (
+                <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-white/25 text-white">
+                  {activeAdvancedFilterCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Advanced Filter Popover / Drawer */}
+          {filtersOpen && (
+            <div className="absolute left-0 right-0 sm:left-auto sm:w-96 top-full mt-1.5 z-40 p-3.5 rounded-2xl bg-surface border border-border shadow-2xl space-y-3">
+              <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+                <span className="text-xs font-bold text-ink uppercase tracking-wide">
+                  Filtros Avançados
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen(false)}
+                  aria-label="Fechar filtros"
+                  className="p-1 rounded-lg text-muted hover:text-ink cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* 1. Filtrar por Vendedor (Admin) */}
+              {isAdmin && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-muted uppercase">
+                    Filtrar por Vendedor
+                  </label>
+                  <select
+                    value={sellerFilter}
+                    onChange={(e) => setSellerFilter(e.target.value)}
+                    className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                   >
-                    <X className="w-4 h-4" />
-                  </button>
+                    <option value="">Todos os Vendedores</option>
+                    {sellerOptions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.nome}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              )}
 
+              {/* 2. Filtrar por Cidade / Bairro */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-muted uppercase">
+                  Filtrar por Cidade / Bairro
+                </label>
+                <select
+                  value={locationFilter}
+                  onChange={(e) => setLocationFilter(e.target.value)}
+                  className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                >
+                  <option value="">Todas as Cidades/Bairros</option>
+                  {locationOptions.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={locationSearchFilter}
+                  onChange={(e) => setLocationSearchFilter(e.target.value)}
+                  placeholder="Ou digite cidade/bairro..."
+                  className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
+                />
+              </div>
+
+              {/* 3. Filtrar por Entregador (Admin) */}
+              {isAdmin && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-muted uppercase">
+                    Filtrar por Entregador
+                  </label>
+                  <select
+                    value={driverFilter}
+                    onChange={(e) => setDriverFilter(e.target.value)}
+                    className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  >
+                    <option value="">Todos os Entregadores</option>
+                    <option value="__unassigned__">Sem entregador atribuído</option>
+                    {drivers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* 4. Filtrar por Data de Entrega */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-muted uppercase">
+                  Filtrar por Data de Entrega
+                </label>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowAllActive(false);
-                      setCalendarDateFilter((prev) => shiftISO(prev || today, -1));
-                    }}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:border-primary/40 cursor-pointer"
+                    onClick={() =>
+                      setCalendarDateFilter((prev) => shiftISO(prev || today, -1))
+                    }
                     aria-label="Dia anterior"
+                    className="h-10 w-10 shrink-0 flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:border-primary/40 cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-
                   <input
                     type="date"
                     value={calendarDateFilter || ''}
-                    onChange={(e) => {
-                      setShowAllActive(false);
-                      setCalendarDateFilter(e.target.value || null);
-                    }}
-                    className="flex-1 min-w-0 min-h-[40px] px-2.5 py-1.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                    onChange={(e) => setCalendarDateFilter(e.target.value || null)}
+                    className="flex-1 min-w-0 h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                   />
-
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowAllActive(false);
-                      setCalendarDateFilter((prev) => shiftISO(prev || today, 1));
-                    }}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:border-primary/40 cursor-pointer"
+                    onClick={() =>
+                      setCalendarDateFilter((prev) => shiftISO(prev || today, 1))
+                    }
                     aria-label="Próximo dia"
+                    className="h-10 w-10 shrink-0 flex items-center justify-center rounded-xl border border-border bg-surface-2 text-ink hover:border-primary/40 cursor-pointer"
                   >
                     <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                   <button
                     type="button"
                     onClick={() => {
-                      setShowAllActive(false);
                       setCalendarDateFilter(today);
-                      setCalendarPopoverOpen(false);
+                      setShowAllClosedDates(false);
                     }}
-                    className="flex-1 min-h-[38px] px-2.5 rounded-xl bg-surface-2 border border-border text-xs font-semibold text-ink hover:border-primary/40 cursor-pointer"
+                    className={`h-9 px-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                      calendarDateFilter === today
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                    }`}
                   >
                     Somente Hoje
                   </button>
@@ -1268,141 +1272,200 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     type="button"
                     onClick={() => {
                       setCalendarDateFilter(null);
-                      setCalendarPopoverOpen(false);
+                      setShowAllClosedDates((prev) => !prev);
                     }}
-                    className="flex-1 min-h-[38px] px-2.5 rounded-xl bg-primary-soft text-primary text-xs font-bold hover:brightness-95 cursor-pointer"
+                    className={`h-9 px-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                      !calendarDateFilter && showAllClosedDates
+                        ? 'bg-primary-soft text-primary border-primary/40'
+                        : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                    }`}
                   >
-                    Fila Contínua
+                    {showAllClosedDates ? 'Histórico Completo' : 'Incluir Datas Antigas'}
                   </button>
                 </div>
               </div>
-            )}
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="h-9 px-3 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                >
+                  Limpar Filtros
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen(false)}
+                  className="h-9 px-4 rounded-xl gema-gradient text-white text-xs font-bold cursor-pointer"
+                >
+                  Aplicar
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Discreet 1-line Active Filter Summary (no heavy pills) */}
+        {activeAdvancedFilterCount > 0 && (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-primary font-semibold px-0.5">
+            <span className="truncate">
+              Filtros:{' '}
+              {[
+                selectedSellerName ? `Vendedor: ${selectedSellerName}` : null,
+                locationFilter || locationSearchFilter.trim()
+                  ? `Local: ${locationFilter || locationSearchFilter.trim()}`
+                  : null,
+                driverFilter
+                  ? `Entregador: ${
+                      driverFilter === '__unassigned__'
+                        ? 'Sem entregador'
+                        : driverNameMap.get(driverFilter) || 'Selecionado'
+                    }`
+                  : null,
+                calendarDateFilter
+                  ? `Data: ${formatShortDate(calendarDateFilter)}`
+                  : null,
+                !calendarDateFilter && showAllClosedDates ? 'Todas as datas' : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="shrink-0 font-bold underline hover:opacity-80 cursor-pointer"
+            >
+              Limpar
+            </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {calendarDateFilter && !driverMode && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-primary-soft border border-primary/20 text-xs">
-          <span className="font-semibold text-primary">
-            Filtro de data ativo: {formatShortDate(calendarDateFilter)}
-          </span>
-          <button
-            type="button"
-            onClick={() => setCalendarDateFilter(null)}
-            className="font-bold text-primary hover:underline cursor-pointer"
-          >
-            Voltar para Fila Contínua
-          </button>
-        </div>
-      )}
+      <SupabaseErrorAlert
+        error={supabaseError}
+        onDismiss={() => setSupabaseError(null)}
+      />
 
-      {/* Primary Cards List (100% Mobile-Framed Vertical Cards) */}
+      {/* Ultra-Compact Operational List */}
       {loading ? (
-        <div className="space-y-3">
-          {[1, 2, 3].map((i) => (
-            <GemaCard key={i} padding="md">
-              <SkeletonBlock className="h-28 w-full rounded-2xl" />
-            </GemaCard>
+        <div className="space-y-1.5">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
+            <SkeletonBlock key={i} className="h-[68px] w-full rounded-xl" />
           ))}
         </div>
-      ) : primaryOrders.length === 0 ? (
+      ) : visibleOrders.length === 0 ? (
         <EmptyState
           icon={<Truck className="w-6 h-6" />}
-          title={
-            showAllActive
-              ? 'Nenhum pedido ativo na fila'
-              : `Nenhum pedido em "${
-                  queueFilter === 'todos_ativos' ? 'Fila Ativa' : STATUS_LABEL[queueFilter]
-                }"`
-          }
+          title={`Nenhum pedido em "${STATUS_LABEL[queueFilter]}"`}
           description={
-            isDriver
-              ? 'Você não possui entregas atribuídas neste filtro no momento.'
-              : showAllActive
-              ? 'Crie um novo pedido ou confira os pedidos finalizados hoje abaixo.'
-              : 'Use os cards no topo ou toque em "Exibir Todos" para ver pedidos agendados e em andamento.'
+            hasAnyFilter
+              ? 'Nenhum pedido encontrado com os filtros atuais.'
+              : queueFilter === 'entregue' || queueFilter === 'cancelado'
+              ? 'Nenhum registro encontrado para hoje. Use Filtros para consultar datas anteriores.'
+              : isDriver
+              ? 'Você não possui entregas atribuídas nesta aba.'
+              : 'Crie um novo pedido ou alterne entre as abas acima.'
+          }
+          action={
+            hasAnyFilter ? (
+              <Button variant="outline" size="sm" onClick={clearAllFilters}>
+                Limpar Filtros
+              </Button>
+            ) : (queueFilter === 'entregue' || queueFilter === 'cancelado') &&
+              !showAllClosedDates ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowAllClosedDates(true)}
+              >
+                Ver Todas as Datas
+              </Button>
+            ) : undefined
           }
         />
       ) : (
-        <div className="space-y-3">
-          {primaryOrders.map((order) => (
-            <OrderQueueCard
-              key={order.id}
-              order={order}
-              driverMode={driverMode}
-              isAdmin={isAdmin}
-              isDriver={isDriver}
-              isSeller={isSeller}
-              canChangeStatus={canChangeStatus}
-              canAdjust={!isDriver && (isAdmin || canEditOrders || canDeleteOrders)}
-              canReorder={
-                canReorderNow &&
-                (order.status === 'pendente' ||
-                  order.status === 'em_rota' ||
-                  order.status === 'proxima')
-              }
-              isDragging={draggingId === order.id}
-              updating={updatingId === order.id}
-              driverName={
-                order.entregador_id ? driverNameMap.get(order.entregador_id) || 'Entregador' : null
-              }
-              deliveryResult={deliveryResultsMap[order.id]}
-              proximaTemplate={whatsappTemplates.msg_whatsapp_proxima}
-              registerCardRef={registerCardRef}
-              onStartDrag={handleStartDrag}
-              onAdvanceStatus={handleStatusChange}
-              onMarkAsNext={handleMarkAsNext}
-              onOpenAdjust={(ord) => setAdjustingOrder(ord)}
-            />
-          ))}
-        </div>
-      )}
+        <div className="space-y-1.5 pb-20">
+          {visibleOrders.map((order, idx) => {
+            const allowOrderEdit =
+              canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id);
+            const allowOrderDelete =
+              canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id);
+            const openUpward = visibleOrders.length >= 4 && idx >= visibleOrders.length - 2;
 
-      {/* Bottom Section: Finalizados Hoje (Shown softly when "Exibir Todos" is ON) */}
-      {showAllActive && !driverMode && completedTodayOrders.length > 0 && (
-        <div className="pt-4 border-t border-border space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              <h2 className="font-display text-sm sm:text-base font-bold text-ink">
-                Finalizados hoje
-              </h2>
-            </div>
-            <Badge tone="success">{completedTodayOrders.length}</Badge>
-          </div>
-
-          <div className="space-y-2.5">
-            {completedTodayOrders.map((order) => (
+            return (
               <OrderQueueCard
                 key={order.id}
                 order={order}
-                driverMode={false}
+                driverMode={driverMode}
                 isAdmin={isAdmin}
                 isDriver={isDriver}
                 isSeller={isSeller}
                 canChangeStatus={canChangeStatus}
-                canAdjust={!isDriver && (isAdmin || canEditOrders || canDeleteOrders)}
-                canReorder={false}
-                isDragging={false}
+                canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
+                canEdit={allowOrderEdit}
+                canDelete={allowOrderDelete}
+                canReorder={
+                  canReorderNow &&
+                  (order.status === 'pendente' || order.status === 'em_rota')
+                }
+                isDragging={draggingId === order.id}
                 updating={updatingId === order.id}
-                softCompleted
+                softCompleted={order.status === 'entregue'}
+                isMenuOpen={openMenuOrderId === order.id}
+                openMenuUpward={openUpward}
                 driverName={
                   order.entregador_id
                     ? driverNameMap.get(order.entregador_id) || 'Entregador'
                     : null
                 }
                 deliveryResult={deliveryResultsMap[order.id]}
-                proximaTemplate={whatsappTemplates.msg_whatsapp_proxima}
                 registerCardRef={registerCardRef}
                 onStartDrag={handleStartDrag}
                 onAdvanceStatus={handleStatusChange}
-                onMarkAsNext={handleMarkAsNext}
+                onOpenDetails={(ord) => setDetailOrder(ord)}
+                onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                 onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+                onEditOrder={onEditOrder}
+                onRequestDelete={(ord) => setDeletingOrder(ord)}
+                onToggleMenu={(id) =>
+                  setOpenMenuOrderId((prev) => (prev === id ? null : id))
+                }
+                onCloseMenu={() => setOpenMenuOrderId(null)}
               />
-            ))}
-          </div>
+            );
+          })}
         </div>
       )}
+
+      {/* Clean Details Modal on Row Tap or "Ver Detalhes Completos" */}
+      <OrderDetailModal
+        order={detailOrder}
+        isAdmin={isAdmin}
+        isDriver={isDriver}
+        canEdit={
+          canEditOrders &&
+          (!isSeller || detailOrder?.vendedor_id === currentUser?.id)
+        }
+        canAdjust={
+          !isDriver &&
+          (isAdmin ||
+            (canEditOrders && (!isSeller || detailOrder?.vendedor_id === currentUser?.id)) ||
+            (canDeleteOrders && (!isSeller || detailOrder?.vendedor_id === currentUser?.id)))
+        }
+        canChangeStatus={canChangeStatus}
+        driverName={
+          detailOrder?.entregador_id
+            ? driverNameMap.get(detailOrder.entregador_id) || 'Entregador'
+            : null
+        }
+        deliveryResult={detailOrder ? deliveryResultsMap[detailOrder.id] : undefined}
+        updating={updatingId === detailOrder?.id}
+        onClose={() => setDetailOrder(null)}
+        onEditOrder={onEditOrder}
+        onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+        onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
+        onAdvanceStatus={handleStatusChange}
+      />
 
       <OrderAdjustSheet
         order={adjustingOrder}
@@ -1446,110 +1509,28 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onConfirm={handleConfirmCompletion}
       />
 
-      {/* Editable WhatsApp Preview Modal when marking an order as "Próxima" */}
-      {proximaModal && (() => {
-        const waTargetUrl = buildWhatsAppUrl(
-          proximaModal.phoneInput,
-          proximaModal.message
-        );
-        return (
-          <ModalShell
-            open={Boolean(proximaModal)}
-            onClose={() => setProximaModal(null)}
-            maxWidth="md"
-            headerTone="default"
-            icon={<BellRing className="w-5 h-5 text-amber-600" />}
-            title="Avisar Próxima Entrega"
-            subtitle={`${proximaModal.order.cliente_nome} · ${formatBRL(
-              proximaModal.order.valor_total
-            )}`}
-            footer={
-              <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setProximaModal(null)}
-                >
-                  Fechar
-                </Button>
-                {waTargetUrl ? (
-                  <a
-                    href={waTargetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setProximaModal(null)}
-                    className="min-h-[44px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>📤 Enviar no WhatsApp</span>
-                  </a>
-                ) : (
-                  <span className="min-h-[44px] px-4 rounded-2xl bg-surface-2 border border-border text-xs font-semibold text-muted inline-flex items-center justify-center">
-                    Informe o telefone acima para enviar
-                  </span>
-                )}
-              </div>
-            }
-          >
-            <div className="p-4 sm:p-5 space-y-3.5 overflow-x-hidden min-w-0">
-              <div className="p-3 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-200">
-                Status atualizado para <strong>Próxima</strong>! Revise ou edite a mensagem antes de enviar no WhatsApp.
-              </div>
+      <OrderDispatchModal
+        open={dispatchModalOpen}
+        onClose={() => setDispatchModalOpen(false)}
+        orders={roleScopedOrders}
+        products={products}
+      />
 
-              {!proximaModal.order.clientes?.telefone && (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="proxima-phone-input"
-                    className="block text-xs font-semibold text-muted"
-                  >
-                    Telefone / WhatsApp do Cliente
-                  </label>
-                  <input
-                    id="proxima-phone-input"
-                    type="tel"
-                    inputMode="tel"
-                    value={proximaModal.phoneInput}
-                    onChange={(e) =>
-                      setProximaModal((prev) =>
-                        prev ? { ...prev, phoneInput: e.target.value } : null
-                      )
-                    }
-                    placeholder="Ex: (11) 99999-9999"
-                    className="w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-surface-2 border border-border rounded-2xl text-base text-ink outline-none focus:border-primary"
-                  />
-                </div>
-              )}
+      <RouteOptimizerModal
+        open={routeModalOpen}
+        onClose={() => setRouteModalOpen(false)}
+        orders={roleScopedOrders}
+        onApplyRouteOrder={handleApplyRouteOrder}
+      />
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="proxima-wa-message"
-                    className="text-xs font-semibold text-muted"
-                  >
-                    Mensagem para WhatsApp
-                  </label>
-                  {proximaModal.phoneInput && (
-                    <span className="text-[11px] font-medium text-muted tabular-nums">
-                      {proximaModal.phoneInput}
-                    </span>
-                  )}
-                </div>
-                <textarea
-                  id="proxima-wa-message"
-                  rows={5}
-                  value={proximaModal.message}
-                  onChange={(e) =>
-                    setProximaModal((prev) =>
-                      prev ? { ...prev, message: e.target.value } : null
-                    )
-                  }
-                  className="w-full min-w-0 px-3.5 py-2.5 bg-surface-2 border border-border rounded-2xl text-base sm:text-sm text-ink outline-none focus:border-primary resize-y leading-relaxed"
-                />
-              </div>
-            </div>
-          </ModalShell>
-        );
-      })()}
+      <WhatsAppTemplateModal
+        open={Boolean(waModalState)}
+        order={waModalState?.order || null}
+        initialTemplateKey={waModalState?.templateKey || 'confirmacao'}
+        templates={waTemplates}
+        onClose={() => setWaModalState(null)}
+        onTemplatesUpdated={(next) => setWaTemplates(next)}
+      />
     </div>
   );
 };

@@ -1,0 +1,360 @@
+import React from 'react';
+import {
+  Bike,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  Edit2,
+  MapPin,
+  MessageCircle,
+  Navigation,
+  Package,
+  Phone,
+  SlidersHorizontal,
+  Truck,
+  User,
+} from 'lucide-react';
+import {
+  buildMapsUrl,
+  buildWhatsAppUrl,
+  formatBRL,
+  formatScheduleLabel,
+} from '../lib/format';
+import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
+import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
+import { ModalShell } from './ui/Modal';
+import { Button } from './ui/Button';
+
+interface OrderDetailModalProps {
+  order: Pedido | null;
+  isAdmin: boolean;
+  isDriver: boolean;
+  canEdit: boolean;
+  canAdjust: boolean;
+  canChangeStatus: boolean;
+  driverName?: string | null;
+  deliveryResult?: FinanceiroResultadoEntrega;
+  updating: boolean;
+  onClose: () => void;
+  onEditOrder: (order: Pedido) => void;
+  onOpenAdjust: (order: Pedido) => void;
+  onOpenWhatsApp?: (order: Pedido) => void;
+  onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
+}
+
+const STATUS_LABELS: Record<OrderStatus, string> = {
+  pendente: 'Pendente',
+  em_rota: 'Em Rota',
+  entregue: 'Finalizado',
+  cancelado: 'Cancelado',
+};
+
+export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
+  order,
+  isAdmin,
+  isDriver,
+  canEdit,
+  canAdjust,
+  canChangeStatus,
+  driverName = null,
+  deliveryResult,
+  updating,
+  onClose,
+  onEditOrder,
+  onOpenAdjust,
+  onOpenWhatsApp,
+  onAdvanceStatus,
+}) => {
+  if (!order) return null;
+
+  const phone = order.clientes?.telefone || null;
+  const addr = order.clientes?.endereco || null;
+  const bairro = order.clientes?.bairro || null;
+  const fullAddr = [addr, bairro].filter(Boolean).join(', ') || 'Endereço não informado';
+
+  const mapsUrl = buildMapsUrl(addr, bairro);
+  const waMessage =
+    order.status === 'em_rota'
+      ? `Olá ${order.cliente_nome}! Seu pedido de ${formatBRL(order.valor_total)} saiu para entrega!`
+      : `Olá ${order.cliente_nome}, sobre seu pedido no valor de ${formatBRL(order.valor_total)}.`;
+  const waUrl = buildWhatsAppUrl(phone, waMessage);
+
+  const isFiado =
+    order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
+  const payLabel = isFiado
+    ? 'Fiado (Revenda)'
+    : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] || 'Pgto a definir';
+
+  const motoUberCost = Math.max(
+    Number(order.custo_entrega) || 0,
+    deliveryResult?.custo_real_entrega || 0
+  );
+  const taxaEntrega = Number(order.taxa_entrega) || 0;
+  const resultadoEntrega = Number((taxaEntrega - motoUberCost).toFixed(2));
+
+  return (
+    <ModalShell
+      open={Boolean(order)}
+      onClose={onClose}
+      maxWidth="md"
+      headerTone="gradient"
+      icon={<Package className="w-5 h-5" />}
+      title={order.cliente_nome}
+      subtitle={`${STATUS_LABELS[order.status]} · ${formatBRL(order.valor_total)}`}
+    >
+      <div className="p-4 sm:p-5 space-y-4 text-sm text-ink overflow-x-hidden">
+        {/* Quick GPS & WhatsApp Row */}
+        <div className="grid grid-cols-2 gap-2.5">
+          {mapsUrl ? (
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <Navigation className="w-4 h-4 shrink-0" />
+              <span>Abrir GPS</span>
+            </a>
+          ) : (
+            <span className="min-h-[44px] px-3 rounded-xl bg-surface-2 border border-border text-muted text-xs font-semibold inline-flex items-center justify-center gap-1.5 opacity-60">
+              <MapPin className="w-4 h-4 shrink-0" />
+              <span>Sem endereço</span>
+            </span>
+          )}
+
+          {onOpenWhatsApp ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenWhatsApp(order);
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>WhatsApp</span>
+            </button>
+          ) : waUrl ? (
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>WhatsApp</span>
+            </a>
+          ) : (
+            <span className="min-h-[44px] px-3 rounded-xl bg-surface-2 border border-border text-muted text-xs font-semibold inline-flex items-center justify-center gap-1.5 opacity-60">
+              <Phone className="w-4 h-4 shrink-0" />
+              <span>Sem telefone</span>
+            </span>
+          )}
+        </div>
+
+        {/* Client & Delivery Metadata */}
+        <div className="space-y-2.5 text-xs sm:text-sm border-t border-border pt-3">
+          <div className="flex items-start gap-2">
+            <MapPin className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-muted">Endereço</p>
+              <p className="font-medium text-ink break-words">{fullAddr}</p>
+            </div>
+          </div>
+
+          {phone && (
+            <div className="flex items-start gap-2">
+              <Phone className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-muted">Telefone</p>
+                <p className="font-mono-num font-medium text-ink">{phone}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="flex items-start gap-2 min-w-0">
+              <Calendar className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-muted">Previsão</p>
+                <p className="text-xs font-semibold text-ink truncate">
+                  {formatScheduleLabel(order.data_entrega)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2 min-w-0">
+              <CreditCard className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-muted">Pagamento</p>
+                <p className="text-xs font-semibold text-ink truncate">{payLabel}</p>
+              </div>
+            </div>
+
+            {isAdmin && order.vendedor_nome && (
+              <div className="flex items-start gap-2 min-w-0">
+                <User className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-muted">Vendedor</p>
+                  <p className="text-xs font-semibold text-ink truncate">
+                    {order.vendedor_nome}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {driverName && !isDriver && (
+              <div className="flex items-start gap-2 min-w-0">
+                <Bike className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-muted">Entregador</p>
+                  <p className="text-xs font-semibold text-ink truncate">{driverName}</p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Items */}
+        <div className="border-t border-border pt-3 space-y-2">
+          <p className="text-xs font-bold text-muted uppercase tracking-wide">
+            Itens do Pedido
+          </p>
+          {order.pedido_itens && order.pedido_itens.length > 0 ? (
+            <div className="divide-y divide-border rounded-xl border border-border bg-surface-2/60 overflow-hidden">
+              {order.pedido_itens.map((it) => (
+                <div
+                  key={it.id}
+                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                >
+                  <span className="font-semibold text-ink min-w-0 truncate">
+                    {it.quantidade}x {it.produto_nome}
+                  </span>
+                  <span className="font-mono-num font-bold text-ink shrink-0">
+                    {formatBRL(
+                      (Number(it.preco_unitario_venda) || 0) * (Number(it.quantidade) || 1)
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted">Sem itens detalhados.</p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted">
+            <span>
+              Produtos:{' '}
+              <strong className="font-mono-num text-ink">
+                {formatBRL(order.valor_produtos)}
+              </strong>{' '}
+              · Taxa:{' '}
+              <strong className="font-mono-num text-ink">
+                {formatBRL(taxaEntrega)}
+              </strong>
+            </span>
+            <span className="font-mono-num text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+              Total: {formatBRL(order.valor_total)}
+            </span>
+          </div>
+
+          {isAdmin && motoUberCost > 0 && (
+            <p className="text-[11px] font-mono-num text-muted">
+              MotoUber: {formatBRL(motoUberCost)} · Saldo entrega:{' '}
+              <span
+                className={
+                  resultadoEntrega >= 0
+                    ? 'text-emerald-600 font-semibold'
+                    : 'text-rose-600 font-semibold'
+                }
+              >
+                {formatBRL(resultadoEntrega)}
+              </span>
+            </p>
+          )}
+        </div>
+
+        {/* Observações */}
+        {order.observacoes && (
+          <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-200 break-words">
+            <strong>Observações:</strong> {order.observacoes}
+          </div>
+        )}
+
+        {/* Primary Status & Edit Actions */}
+        <div className="pt-2 border-t border-border space-y-2">
+          {canChangeStatus &&
+            (order.status === 'pendente' || order.status === 'em_rota') && (
+              <div className="flex gap-2">
+                {order.status === 'pendente' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    disabled={updating}
+                    onClick={() => {
+                      onClose();
+                      onAdvanceStatus(order, 'em_rota');
+                    }}
+                    leftIcon={<Truck className="w-4 h-4 text-primary" />}
+                    className="flex-1 min-h-[44px]"
+                  >
+                    Iniciar Rota
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="gradient"
+                  size="md"
+                  disabled={updating}
+                  onClick={() => {
+                    onClose();
+                    onAdvanceStatus(order, 'entregue');
+                  }}
+                  leftIcon={<CheckCircle2 className="w-4 h-4" />}
+                  className="flex-1 min-h-[44px]"
+                >
+                  Marcar Entregue
+                </Button>
+              </div>
+            )}
+
+          <div className="grid grid-cols-2 gap-2">
+            {canEdit && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={updating}
+                onClick={() => {
+                  onClose();
+                  onEditOrder(order);
+                }}
+                leftIcon={<Edit2 className="w-4 h-4 text-primary" />}
+                className="min-h-[42px]"
+              >
+                Editar Pedido
+              </Button>
+            )}
+            {canAdjust && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={updating}
+                onClick={() => {
+                  onClose();
+                  onOpenAdjust(order);
+                }}
+                leftIcon={<SlidersHorizontal className="w-4 h-4 text-muted" />}
+                className={canEdit ? 'min-h-[42px]' : 'col-span-2 min-h-[42px]'}
+              >
+                Ajustes / Entregador
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </ModalShell>
+  );
+};

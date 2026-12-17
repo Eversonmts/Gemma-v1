@@ -4,9 +4,12 @@ import {
   Award,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   FileText,
   KeyRound,
+  ListChecks,
   RefreshCw,
   Save,
   TrendingUp,
@@ -37,7 +40,6 @@ import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseEr
 import { GemaCard, StatCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
-import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
 interface SellerEarningsViewProps {
@@ -62,12 +64,12 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SupabaseErrorState | null>(null);
 
-  // Pix form state
   const [tipoChavePix, setTipoChavePix] = useState<string>(
     currentUser.tipo_chave_pix || 'CPF'
   );
   const [chavePix, setChavePix] = useState<string>(currentUser.chave_pix || '');
   const [savingPix, setSavingPix] = useState(false);
+  const [showCountedOrders, setShowCountedOrders] = useState(false);
 
   useEffect(() => {
     setTipoChavePix(currentUser.tipo_chave_pix || 'CPF');
@@ -80,7 +82,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
     setError(null);
 
     const [cyclesRes, paymentsRes, faixasRes] = await Promise.all([
-      fetchSellerWeeklyCommissions(currentUser.id),
+      fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome),
       fetchSellerCommissionPayments(currentUser.id),
       fetchComissaoFaixas(),
     ]);
@@ -105,7 +107,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
     setPayments(paymentsRes.data || []);
     setFaixas(faixasRes.data || []);
     setLoading(false);
-  }, [currentUser.id]);
+  }, [currentUser.id, currentUser.nome]);
 
   useEffect(() => {
     loadData();
@@ -218,92 +220,76 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
       return;
     }
 
-    toast.success('Chave Pix salva! Ela já está visível para o pagamento de sexta-feira.');
+    toast.success('Chave Pix salva! Visível para o pagamento de sexta-feira.');
     onProfileUpdated();
     await loadData();
   };
 
   return (
-    <div className="w-full max-w-full min-w-0 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-3">
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-2 mb-1">
-            <Badge tone="purple">Meus Ganhos &amp; Pix</Badge>
-          </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-ink">
-            Comissões Semanais
+          <h1 className="font-display text-sm sm:text-base font-bold text-ink truncate">
+            Meus Ganhos &amp; Pix
           </h1>
-          <p className="text-sm text-muted mt-0.5">
-            Acompanhe seu saldo a receber, previsibilidade do ciclo e comprovantes via Pix.
+          <p className="text-[11px] text-muted truncate">
+            Ciclo Qui → Qua · Pix toda Sexta-feira
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {onOpenOrders && (
             <Button
               variant="outline"
+              size="sm"
               onClick={onOpenOrders}
-              leftIcon={<Truck className="w-4 h-4 text-primary" />}
-              className="min-h-[44px]"
+              leftIcon={<Truck className="w-3.5 h-3.5 text-primary" />}
+              className="h-8 px-2.5 text-xs rounded-lg"
             >
-              Ver Pedidos
+              Pedidos
             </Button>
           )}
-          <Button
-            variant="secondary"
+          <button
+            type="button"
             onClick={loadData}
-            leftIcon={<RefreshCw className="w-4 h-4" />}
-            className="min-h-[44px]"
+            title="Atualizar"
+            aria-label="Atualizar ganhos"
+            className="w-8 h-8 rounded-lg border border-border bg-surface text-ink inline-flex items-center justify-center cursor-pointer hover:border-primary/40"
           >
-            Atualizar
-          </Button>
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* Weekly Schedule Explanation Banner */}
-      <GemaCard
-        padding="sm"
-        className="w-full max-w-full border-primary/25 bg-gradient-to-br from-surface via-surface to-primary-soft/35 space-y-3"
-      >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl gema-gradient text-white flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-display text-sm sm:text-base font-bold text-ink">
-                  {activeCycle.ciclo_label ||
-                    formatWeeklyCycleRange(
-                      activeCycle.ciclo_inicio,
-                      activeCycle.ciclo_fim,
-                      activeCycle.ciclo_chave
-                    )}
-                </span>
-                <Badge
-                  tone={
-                    isCurrentSelected
-                      ? 'purple'
-                      : isClosedSelected && activeCycle.saldo_a_receber > 0.009
-                        ? 'warning'
-                        : 'success'
-                  }
-                >
-                  {isCurrentSelected
-                    ? 'Ciclo Atual'
-                    : isClosedSelected && activeCycle.saldo_a_receber > 0.009
-                      ? 'Fechado · Pagamento Sexta'
-                      : 'Ciclo Quitado'}
-                </Badge>
-              </div>
-              <p className="text-xs text-muted mt-0.5 leading-relaxed">
-                <strong className="text-ink">
-                  Ciclo semanal: Quinta-feira (00:00) até Quarta-feira (23:59)
-                </strong>{' '}
-                • Conferência na Quinta • Pagamento toda Sexta-feira via Pix
-              </p>
-            </div>
+      {/* Compact Cycle Selector Banner */}
+      <GemaCard padding="sm" className="w-full max-w-full space-y-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Calendar className="w-4 h-4 text-primary shrink-0" />
+            <span className="text-xs font-bold text-ink truncate">
+              {activeCycle.ciclo_label ||
+                formatWeeklyCycleRange(
+                  activeCycle.ciclo_inicio,
+                  activeCycle.ciclo_fim,
+                  activeCycle.ciclo_chave
+                )}
+            </span>
+            <Badge
+              tone={
+                isCurrentSelected
+                  ? 'purple'
+                  : isClosedSelected && activeCycle.saldo_a_receber > 0.009
+                    ? 'warning'
+                    : 'success'
+              }
+            >
+              {isCurrentSelected
+                ? 'Atual'
+                : isClosedSelected && activeCycle.saldo_a_receber > 0.009
+                  ? 'Pgto Sexta'
+                  : 'Quitado'}
+            </Badge>
           </div>
 
           {cycles.length > 1 && (
@@ -311,7 +297,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
               value={activeCycle.ciclo_chave}
               onChange={(e) => setSelectedCicloChave(e.target.value)}
               aria-label="Selecionar ciclo semanal"
-              className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm font-semibold text-ink outline-none focus:border-primary"
+              className="w-full sm:w-auto max-w-full min-w-0 h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
             >
               {cycles.map((c) => {
                 const current = isCurrentWeeklyCycle(c.ciclo_inicio, c.ciclo_fim);
@@ -321,7 +307,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
                     {current
                       ? ' (Atual)'
                       : c.saldo_a_receber > 0.009
-                        ? ` (A receber: ${formatBRL(c.saldo_a_receber)})`
+                        ? ` (${formatBRL(c.saldo_a_receber)})`
                         : ''}
                   </option>
                 );
@@ -331,24 +317,20 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
         </div>
 
         {closedCycleWithPending && (
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-start sm:items-center gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5 sm:mt-0" />
-              <p className="text-xs font-medium text-amber-950 dark:text-amber-200">
-                Você possui{' '}
-                <strong className="font-mono-num">
-                  {formatBRL(closedCycleWithPending.saldo_a_receber)}
-                </strong>{' '}
-                a receber do ciclo fechado{' '}
-                <strong className="font-bold">{closedCycleWithPending.ciclo_label}</strong>.
+          <div className="py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
+              <p className="text-[11px] font-semibold text-amber-950 dark:text-amber-200 truncate">
+                A receber ({closedCycleWithPending.ciclo_label}):{' '}
+                {formatBRL(closedCycleWithPending.saldo_a_receber)}
               </p>
             </div>
             <button
               type="button"
               onClick={() => setSelectedCicloChave(closedCycleWithPending.ciclo_chave)}
-              className="min-h-[38px] px-3.5 rounded-xl bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+              className="h-7 px-2 rounded-md bg-amber-900 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer shrink-0"
             >
-              Ver Ciclo Fechado
+              Ver
             </button>
           </div>
         )}
@@ -356,118 +338,85 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
 
       <SupabaseErrorAlert error={error} onDismiss={() => setError(null)} />
 
-      {/* 4 KPI Cards */}
+      {/* 2x2 Compact KPI Cards */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((i) => (
-            <GemaCard key={i} padding="md">
-              <SkeletonBlock className="h-24 w-full rounded-2xl" />
-            </GemaCard>
+            <SkeletonBlock key={i} className="h-24 w-full rounded-xl" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
           <StatCard
             gradient
-            label="Saldo a Receber (Entregues)"
+            label="Saldo a Receber"
             value={formatBRL(activeCycle.saldo_a_receber)}
-            helper={`Gerado: ${formatBRL(
-              activeCycle.valor_comissao_total
-            )} · Já pago: ${formatBRL(activeCycle.valor_ja_pago)}`}
-            icon={<Wallet className="w-5 h-5" />}
+            helper={`Ger: ${formatBRL(activeCycle.valor_comissao_total)} · Pago: ${formatBRL(
+              activeCycle.valor_ja_pago
+            )}`}
+            icon={<Wallet />}
             actionHint={`${formatBRL(activeCycle.valor_por_pedido)}/ped`}
           />
 
           <StatCard
-            label="Previsibilidade do Ciclo"
+            label="Previsibilidade"
             value={formatBRL(activeCycle.ganho_projetado_total)}
             helper={
               tierInfo.nextTier
-                ? `Faltam ${tierInfo.pedidosFaltantesProximaFaixa} entrega(s) para ${formatBRL(
+                ? `Faltam ${tierInfo.pedidosFaltantesProximaFaixa} p/ ${formatBRL(
                     tierInfo.nextTier.valor_por_pedido
-                  )}/ped`
-                : tierInfo.currentTier
-                  ? 'Faixa máxima atingida neste ciclo!'
-                  : 'Inclui entregas + pendentes/em rota'
+                  )}`
+                : 'Faixa máxima'
             }
-            icon={<TrendingUp className="w-5 h-5" />}
+            icon={<TrendingUp />}
             tone="purple"
           />
 
           <StatCard
-            label="Saldo Já Recebido"
+            label="Já Recebido"
             value={formatBRL(totalRecebidoHistorico)}
-            helper={`${payments.length} ${
-              payments.length === 1 ? 'pagamento via Pix' : 'pagamentos via Pix'
-            } · Ciclo: ${formatBRL(activeCycle.valor_ja_pago)}`}
-            icon={<CheckCircle2 className="w-5 h-5" />}
+            helper={`${payments.length} pgto(s) Pix`}
+            icon={<CheckCircle2 />}
             tone="success"
           />
 
           <StatCard
-            label="Pedidos do Ciclo"
-            value={`${activeCycle.pedidos_entregues} entregues`}
+            label="Pedidos Ciclo"
+            value={`${activeCycle.pedidos_entregues} entr.`}
             helper={`${
               activeCycle.pedidos_pendentes + activeCycle.pedidos_em_rota
-            } pendentes/em rota · ${activeCycle.pedidos_cancelados} cancelados`}
-            icon={<Truck className="w-5 h-5" />}
+            } ativos · ${activeCycle.pedidos_cancelados} canc`}
+            icon={<Truck />}
             tone="warning"
             onClick={onOpenOrders}
           />
         </div>
       )}
 
-      {/* Row: Tier Progress + Pix Form */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Tier Progress & Weekly Rules */}
-        <GemaCard className="w-full max-w-full min-w-0 flex flex-col justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Badge tone="purple">Meta Semanal</Badge>
-              <span className="text-xs font-semibold text-muted">
-                Faixa atual: <strong className="text-ink">{tierInfo.rangeLabel}</strong>
-              </span>
-            </div>
-
-            <h2 className="font-display text-lg font-bold text-ink">
+      {/* Tier Progress + Pix Form */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+        <GemaCard padding="sm" className="w-full max-w-full min-w-0 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-ink truncate">
               {tierInfo.nextTier
-                ? `Faltam ${tierInfo.pedidosFaltantesProximaFaixa} ${
-                    tierInfo.pedidosFaltantesProximaFaixa === 1 ? 'entrega' : 'entregas'
-                  } para subir de faixa!`
-                : tierInfo.currentTier
-                  ? 'Você atingiu a faixa máxima da semana!'
-                  : 'Progresso das suas entregas na semana'}
+                ? `Faltam ${tierInfo.pedidosFaltantesProximaFaixa} entrega(s) p/ próxima faixa`
+                : 'Meta Semanal'}
             </h2>
-
-            <p className="text-xs text-muted leading-relaxed">
-              {tierInfo.nextTier ? (
-                <>
-                  Ao atingir{' '}
-                  <strong className="text-ink">
-                    {tierInfo.nextTier.qtd_min} pedidos entregues
-                  </strong>{' '}
-                  neste ciclo semanal, sua comissão sobe para{' '}
-                  <strong className="text-emerald-600 dark:text-emerald-400">
-                    {formatBRL(tierInfo.nextTier.valor_por_pedido)} por pedido
-                  </strong>
-                  .
-                </>
-              ) : (
-                'Cada pedido confirmado como Entregue dentro do ciclo Qui → Qua soma automaticamente no seu pagamento de sexta-feira.'
-              )}
-            </p>
+            <span className="text-[11px] font-semibold text-primary shrink-0">
+              {tierInfo.rangeLabel}
+            </span>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-semibold">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold">
               <span className="text-muted">Progresso no ciclo</span>
               <span className="font-mono-num text-primary">
                 {tierInfo.nextTier
-                  ? `${activeCycle.pedidos_entregues} / ${tierInfo.nextTier.qtd_min}`
+                  ? `${activeCycle.pedidos_entregues}/${tierInfo.nextTier.qtd_min}`
                   : `${activeCycle.pedidos_entregues} entregues`}
               </span>
             </div>
-            <div className="w-full h-2.5 rounded-full bg-surface-2 overflow-hidden border border-border">
+            <div className="w-full h-2 rounded-full bg-surface-2 overflow-hidden border border-border">
               <div
                 className="h-full rounded-full gema-gradient transition-all duration-500"
                 style={{ width: `${progressPercent}%` }}
@@ -476,20 +425,18 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
           </div>
 
           {faixas.length > 0 && (
-            <div className="pt-2 border-t border-border space-y-2">
-              <div className="flex items-center gap-1.5">
-                <Award className="w-4 h-4 text-primary" />
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Faixas de Remuneração Semanal
-                </p>
-              </div>
-              <ul className="space-y-1.5">
+            <div className="pt-2 border-t border-border space-y-1">
+              <p className="text-[11px] font-semibold text-muted flex items-center gap-1">
+                <Award className="w-3.5 h-3.5 text-primary" />
+                Faixas Semanais
+              </p>
+              <ul className="space-y-1">
                 {faixas.map((f) => {
                   const isCurrent = tierInfo.currentTier?.id === f.id;
                   return (
                     <li
                       key={f.id}
-                      className={`px-3 py-2.5 rounded-xl text-xs flex items-center justify-between gap-2 border ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 border ${
                         isCurrent
                           ? 'bg-primary-soft border-primary/40 text-primary font-bold'
                           : 'bg-surface-2/60 border-border text-ink'
@@ -497,7 +444,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
                     >
                       <span>{formatTierRangeLabel(f)}</span>
                       <span className="font-mono-num font-bold">
-                        {formatBRL(f.valor_por_pedido)}/ped.
+                        {formatBRL(f.valor_por_pedido)}/ped
                       </span>
                     </li>
                   );
@@ -505,36 +452,91 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
               </ul>
             </div>
           )}
+
+          {/* Lista de Auditoria Rápida do Vendedor */}
+          <div className="pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setShowCountedOrders((v) => !v)}
+              className="w-full h-8 px-2.5 rounded-lg bg-surface-2 hover:bg-primary-soft/60 border border-border text-xs font-semibold text-ink flex items-center justify-between gap-2 cursor-pointer transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                <ListChecks className="w-3.5 h-3.5 text-primary shrink-0" />
+                <span className="truncate">
+                  Ver pedidos contabilizados ({(activeCycle.pedidos_contabilizados || []).length})
+                </span>
+              </span>
+              {showCountedOrders ? (
+                <ChevronUp className="w-3.5 h-3.5 text-muted shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
+              )}
+            </button>
+
+            {showCountedOrders && (
+              <div className="mt-1.5 rounded-lg border border-border bg-surface-2/60 overflow-hidden">
+                {(activeCycle.pedidos_contabilizados || []).length === 0 ? (
+                  <p className="px-2.5 py-2 text-[11px] text-muted text-center">
+                    Nenhum pedido entregue contabilizado neste ciclo ainda.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-border/70 max-h-56 overflow-y-auto">
+                    {(activeCycle.pedidos_contabilizados || []).map((ord) => (
+                      <li
+                        key={ord.id}
+                        className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="font-semibold text-ink truncate">
+                              {ord.cliente_nome}
+                            </span>
+                            {ord.status_pagamento === 'fiado' && (
+                              <span className="px-1 rounded text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
+                                Fiado
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-muted font-mono-num truncate">
+                            {formatShortDate(ord.data_referencia)} · Entregue
+                          </p>
+                        </div>
+                        <strong className="font-mono-num text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                          {formatBRL(ord.valor_total)}
+                        </strong>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
         </GemaCard>
 
-        {/* Minha Chave Pix para Recebimento */}
-        <GemaCard className="w-full max-w-full min-w-0 flex flex-col justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <div className="w-9 h-9 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                <KeyRound className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="font-display text-lg font-bold text-ink">
-                  Minha Chave Pix para Recebimento
-                </h2>
-                <p className="text-xs text-muted">
-                  Utilizada pelo administrador para o pagamento toda sexta-feira.
-                </p>
-              </div>
+        {/* Minha Chave Pix */}
+        <GemaCard padding="sm" className="w-full max-w-full min-w-0 space-y-2.5">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-primary shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-ink truncate">
+                Minha Chave Pix
+              </h2>
+              <p className="text-[11px] text-muted truncate">
+                Usada para pagamento toda sexta-feira
+              </p>
             </div>
           </div>
 
-          <form onSubmit={handleSavePix} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1.5 min-w-0">
-                <label className="block text-xs font-semibold text-muted">
-                  Tipo da Chave *
+          <form onSubmit={handleSavePix} className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="space-y-1 min-w-0">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Tipo *
                 </label>
                 <select
                   value={tipoChavePix}
                   onChange={(e) => setTipoChavePix(e.target.value)}
-                  className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-medium text-ink outline-none focus:border-primary"
+                  className="w-full min-w-0 h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-base sm:text-xs font-medium text-ink outline-none focus:border-primary"
                 >
                   {PIX_TYPES.map((t) => (
                     <option key={t} value={t}>
@@ -544,8 +546,8 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
                 </select>
               </div>
 
-              <div className="sm:col-span-2 space-y-1.5 min-w-0">
-                <label className="block text-xs font-semibold text-muted">
+              <div className="sm:col-span-2 space-y-1 min-w-0">
+                <label className="block text-[11px] font-semibold text-muted">
                   Chave Pix *
                 </label>
                 <input
@@ -554,38 +556,29 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
                   placeholder="Digite sua chave Pix..."
                   value={chavePix}
                   onChange={(e) => setChavePix(e.target.value)}
-                  className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
+                  className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
                 />
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-surface-2 border border-border text-xs text-muted">
-              {currentUser.chave_pix ? (
-                <span>
-                  Chave cadastrada atualmente:{' '}
-                  <strong className="font-mono-num text-ink">
-                    {currentUser.tipo_chave_pix
-                      ? `${currentUser.tipo_chave_pix}: `
-                      : ''}
-                    {currentUser.chave_pix}
-                  </strong>
-                </span>
-              ) : (
-                <span className="text-amber-700 dark:text-amber-300 font-medium">
-                  Nenhuma chave Pix cadastrada ainda. Preencha acima e salve para receber
-                  na sexta-feira.
-                </span>
-              )}
-            </div>
+            {currentUser.chave_pix && (
+              <p className="text-[11px] text-muted truncate">
+                Atual:{' '}
+                <strong className="font-mono-num text-ink">
+                  {currentUser.tipo_chave_pix ? `${currentUser.tipo_chave_pix}: ` : ''}
+                  {currentUser.chave_pix}
+                </strong>
+              </p>
+            )}
 
             <Button
               type="submit"
               variant="gradient"
               loading={savingPix}
-              leftIcon={<Save className="w-4 h-4" />}
-              className="w-full min-h-[44px]"
+              leftIcon={<Save className="w-3.5 h-3.5" />}
+              className="w-full h-9 text-xs rounded-lg"
             >
-              {savingPix ? 'Salvando Chave Pix...' : 'Salvar Chave Pix'}
+              {savingPix ? 'Salvando...' : 'Salvar Chave Pix'}
             </Button>
           </form>
         </GemaCard>
@@ -593,37 +586,24 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
 
       {/* Histórico de Pagamentos & Comprovantes */}
       <GemaCard padding="none" className="w-full max-w-full overflow-hidden">
-        <div className="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
             <FileText className="w-4 h-4 text-primary shrink-0" />
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-bold text-ink">
-                Histórico de Pagamentos &amp; Comprovantes
-              </h2>
-              <p className="text-xs text-muted">
-                Todos os repasses via Pix registrados e comprovantes anexados.
-              </p>
-            </div>
+            <h2 className="text-sm font-bold text-ink truncate">
+              Pagamentos &amp; Comprovantes ({payments.length})
+            </h2>
           </div>
-          <Badge tone="success">
-            {payments.length}{' '}
-            {payments.length === 1 ? 'pagamento' : 'pagamentos'}
-          </Badge>
         </div>
 
         {loading ? (
-          <div className="p-4 space-y-2">
+          <div className="p-2.5 space-y-1.5">
             {[1, 2].map((i) => (
-              <SkeletonBlock key={i} className="h-16 w-full rounded-xl" />
+              <SkeletonBlock key={i} className="h-10 w-full rounded-lg" />
             ))}
           </div>
         ) : payments.length === 0 ? (
-          <div className="p-6">
-            <EmptyState
-              icon={<Wallet className="w-6 h-6" />}
-              title="Nenhum pagamento registrado ainda"
-              description="Assim que seus ciclos forem pagos via Pix na sexta-feira, o valor e o comprovante aparecerão aqui."
-            />
+          <div className="p-3 text-xs text-muted text-center">
+            Nenhum pagamento registrado ainda.
           </div>
         ) : (
           <ul className="divide-y divide-border">
@@ -632,29 +612,23 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
               return (
                 <li
                   key={p.id}
-                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-2/40 transition-colors"
+                  className="py-1.5 px-2.5 flex items-center justify-between gap-2 hover:bg-surface-2/40 transition-colors"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-display text-sm font-bold text-ink">
-                        {p.ciclo_label || p.ciclo_chave || 'Pagamento de Comissão'}
-                      </span>
-                      {p.qtd_pedidos_pagos !== null &&
-                        p.qtd_pedidos_pagos !== undefined && (
-                          <Badge tone="purple">
-                            {p.qtd_pedidos_pagos}{' '}
-                            {p.qtd_pedidos_pagos === 1 ? 'pedido' : 'pedidos'}
-                          </Badge>
-                        )}
-                    </div>
-                    <p className="text-xs text-muted tabular-nums">
-                      Pago em {dateIso ? formatShortDate(dateIso) : '—'}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-ink truncate">
+                      {p.ciclo_label || p.ciclo_chave || 'Pagamento de Comissão'}
+                      {p.qtd_pedidos_pagos !== null && p.qtd_pedidos_pagos !== undefined
+                        ? ` · ${p.qtd_pedidos_pagos} ped`
+                        : ''}
+                    </p>
+                    <p className="text-[11px] text-muted truncate tabular-nums">
+                      {dateIso ? formatShortDate(dateIso) : '—'}
                       {p.observacao ? ` · ${p.observacao}` : ''}
                     </p>
                   </div>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                    <strong className="font-mono-num text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+                  <div className="flex items-center gap-2 shrink-0">
+                    <strong className="font-mono-num text-xs font-bold text-emerald-600 dark:text-emerald-400">
                       {formatBRL(p.valor_pago)}
                     </strong>
 
@@ -663,10 +637,10 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
                         href={p.comprovante_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[40px] px-3.5 rounded-xl border border-primary/35 bg-primary-soft text-primary text-xs font-bold inline-flex items-center gap-1.5 hover:bg-primary/15 transition-colors whitespace-nowrap"
+                        className="h-7 px-2 rounded-md border border-primary/35 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
                       >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Ver Comprovante
+                        <ExternalLink className="w-3 h-3" />
+                        Recibo
                       </a>
                     )}
                   </div>

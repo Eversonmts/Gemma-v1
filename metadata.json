@@ -1,6 +1,8 @@
 {
   "name": "GEMA - Sistema de Gestão",
   "description": "Sistema completo de gestão comercial com CRUD de clientes, produtos, controle de estoque, vendas, financeiro, entregadores e vendedores.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

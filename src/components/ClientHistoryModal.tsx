@@ -26,7 +26,6 @@ interface ClientHistoryModalProps {
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
-  proxima: 'Próxima',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
@@ -34,7 +33,6 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 const STATUS_TONE: Record<OrderStatus, BadgeTone> = {
   pendente: 'warning',
   em_rota: 'info',
-  proxima: 'warning',
   entregue: 'success',
   cancelado: 'danger',
 };
@@ -45,6 +43,7 @@ const PAYMENT_LABEL: Record<string, string> = {
   cartao: 'Cartão',
   fiado: 'Fiado',
   nao_informado: 'Pgto a definir',
+  '': 'Pgto a definir',
 };
 
 export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
@@ -200,7 +199,7 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
                     : 'Itens não detalhados'}
                 </p>
                 <p className="text-[11px] text-muted">
-                  Pagamento: {PAYMENT_LABEL[o.forma_pagamento] || o.forma_pagamento}
+                  Pagamento: {PAYMENT_LABEL[o.forma_pagamento || 'nao_informado'] || 'Pgto a definir'}
                   {o.observacoes ? ` · Obs: ${o.observacoes}` : ''}
                 </p>
               </li>

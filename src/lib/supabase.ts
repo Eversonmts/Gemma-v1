@@ -65,6 +65,15 @@ function createUnconfiguredClient(): SupabaseClient {
     functions: {
       invoke: async () => ({ data: null, error: errObj }),
     },
+    channel: () => {
+      const ch: any = {
+        on: () => ch,
+        subscribe: () => ch,
+        unsubscribe: async () => 'ok',
+      };
+      return ch;
+    },
+    removeChannel: async () => 'ok',
   } as unknown as SupabaseClient;
 }
 
@@ -74,6 +83,16 @@ export const supabase: SupabaseClient = isSupabaseConfigured
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+      },
+    })
+  : createUnconfiguredClient();
+
+export const supabasePublic: SupabaseClient = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
       },
     })
   : createUnconfiguredClient();
