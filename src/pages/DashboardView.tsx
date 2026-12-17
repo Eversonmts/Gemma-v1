@@ -27,6 +27,8 @@ import {
   formatTierRangeLabel,
   getThursdayCycleRange,
   isCurrentWeeklyCycle,
+  matchOrderSeller,
+  resolveCommissionOrderDateISO,
   resolveSellerTier,
 } from '../lib/commissionApi';
 import {
@@ -138,11 +140,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         const [ordersRes, cyclesRes, paymentsRes, faixasRes] = await Promise.all([
           supabase
             .from('pedidos')
-            .select('id, cliente_nome, status, valor_total, data_entrega, created_at, vendedor_id')
-            .eq('vendedor_id', currentUser.id)
-            .order('data_entrega', { ascending: false }),
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(1500),
           isSeller
-            ? fetchSellerWeeklyCommissions(currentUser.id)
+            ? fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome)
             : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
           isSeller
             ? fetchSellerCommissionPayments(currentUser.id)
@@ -219,7 +221,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, isSeller, canSeeFinance, canOpenClientsOrFiado, currentUser?.id]);
+  }, [isAdmin, isSeller, canSeeFinance, canOpenClientsOrFiado, currentUser?.id, currentUser?.nome]);
 
   useEffect(() => {
     loadData();
@@ -228,23 +230,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const sellerMetrics = useMemo(() => {
     const monthRange = getPeriodRange('mes');
 
-    const ownOrders = currentUser?.id
-      ? orders.filter((o) => o.vendedor_id === currentUser.id)
-      : [];
+    const ownOrders =
+      currentUser?.id && currentUser?.nome
+        ? orders.filter((o) =>
+            Boolean(
+              matchOrderSeller(o, [
+                { id: currentUser.id, nome: currentUser.nome },
+              ])
+            )
+          )
+        : currentUser?.id
+          ? orders.filter((o) => o.vendedor_id === currentUser.id)
+          : [];
 
     const pendentes = ownOrders.filter((o) => o.status === 'pendente').length;
     const emRota = ownOrders.filter((o) => o.status === 'em_rota').length;
 
     const entreguesMes = ownOrders.filter((o) => {
       if (o.status !== 'entregue') return false;
-      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+      const d = resolveCommissionOrderDateISO(o);
       return d >= monthRange.start && d <= monthRange.end;
     }).length;
 
     const entreguesTotal = ownOrders.filter((o) => o.status === 'entregue').length;
     const pedidosMes = ownOrders.filter((o) => {
       if (o.status === 'cancelado') return false;
-      const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+      const d = resolveCommissionOrderDateISO(o);
       return d >= monthRange.start && d <= monthRange.end;
     }).length;
 
@@ -261,7 +272,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       pedidosMes,
       deliveryRate,
     };
-  }, [orders, currentUser?.id]);
+  }, [orders, currentUser?.id, currentUser?.nome]);
 
   const sellerCommissionSummary = useMemo(() => {
     const fallbackCycle = getThursdayCycleRange();
@@ -274,7 +285,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ? activeCycle.pedidos_entregues
       : sellerMetrics.ownOrders.filter((o) => {
           if (o.status !== 'entregue') return false;
-          const d = (o.data_entrega || o.created_at || '').slice(0, 10);
+          const d = resolveCommissionOrderDateISO(o);
           return d >= fallbackCycle.inicio && d <= fallbackCycle.fim;
         }).length;
 

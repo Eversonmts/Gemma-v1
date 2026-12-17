@@ -4,9 +4,12 @@ import {
   Award,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   FileText,
   KeyRound,
+  ListChecks,
   RefreshCw,
   Save,
   TrendingUp,
@@ -66,6 +69,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
   );
   const [chavePix, setChavePix] = useState<string>(currentUser.chave_pix || '');
   const [savingPix, setSavingPix] = useState(false);
+  const [showCountedOrders, setShowCountedOrders] = useState(false);
 
   useEffect(() => {
     setTipoChavePix(currentUser.tipo_chave_pix || 'CPF');
@@ -78,7 +82,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
     setError(null);
 
     const [cyclesRes, paymentsRes, faixasRes] = await Promise.all([
-      fetchSellerWeeklyCommissions(currentUser.id),
+      fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome),
       fetchSellerCommissionPayments(currentUser.id),
       fetchComissaoFaixas(),
     ]);
@@ -103,7 +107,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
     setPayments(paymentsRes.data || []);
     setFaixas(faixasRes.data || []);
     setLoading(false);
-  }, [currentUser.id]);
+  }, [currentUser.id, currentUser.nome]);
 
   useEffect(() => {
     loadData();
@@ -448,6 +452,65 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
               </ul>
             </div>
           )}
+
+          {/* Lista de Auditoria Rápida do Vendedor */}
+          <div className="pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setShowCountedOrders((v) => !v)}
+              className="w-full h-8 px-2.5 rounded-lg bg-surface-2 hover:bg-primary-soft/60 border border-border text-xs font-semibold text-ink flex items-center justify-between gap-2 cursor-pointer transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                <ListChecks className="w-3.5 h-3.5 text-primary shrink-0" />
+                <span className="truncate">
+                  Ver pedidos contabilizados ({(activeCycle.pedidos_contabilizados || []).length})
+                </span>
+              </span>
+              {showCountedOrders ? (
+                <ChevronUp className="w-3.5 h-3.5 text-muted shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
+              )}
+            </button>
+
+            {showCountedOrders && (
+              <div className="mt-1.5 rounded-lg border border-border bg-surface-2/60 overflow-hidden">
+                {(activeCycle.pedidos_contabilizados || []).length === 0 ? (
+                  <p className="px-2.5 py-2 text-[11px] text-muted text-center">
+                    Nenhum pedido entregue contabilizado neste ciclo ainda.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-border/70 max-h-56 overflow-y-auto">
+                    {(activeCycle.pedidos_contabilizados || []).map((ord) => (
+                      <li
+                        key={ord.id}
+                        className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="font-semibold text-ink truncate">
+                              {ord.cliente_nome}
+                            </span>
+                            {ord.status_pagamento === 'fiado' && (
+                              <span className="px-1 rounded text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
+                                Fiado
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-muted font-mono-num truncate">
+                            {formatShortDate(ord.data_referencia)} · Entregue
+                          </p>
+                        </div>
+                        <strong className="font-mono-num text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                          {formatBRL(ord.valor_total)}
+                        </strong>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
         </GemaCard>
 
         {/* Minha Chave Pix */}

@@ -5,9 +5,12 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit2,
   FileText,
+  ListChecks,
   Megaphone,
   Plus,
   RefreshCw,
@@ -80,6 +83,7 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const [copiedPixId, setCopiedPixId] = useState<string | null>(null);
+  const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({});
 
   // Add / Edit Tier Modal
   const [isTierModalOpen, setIsTierModalOpen] = useState(false);
@@ -755,10 +759,13 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               const cpa = roi?.custo_por_pedido_anuncio ?? 0;
               const lucroLiquido = roi?.lucro_liquido_vendedor ?? 0;
               const isViable = lucroLiquido >= 0;
+              const countedOrders = s.pedidos_contabilizados || [];
+              const auditKey = `${s.vendedor_id}-${s.ciclo_chave}`;
+              const isAuditExpanded = Boolean(expandedAuditIds[auditKey]);
 
               return (
                 <div
-                  key={`${s.vendedor_id}-${s.ciclo_chave}`}
+                  key={auditKey}
                   className="p-2.5 rounded-xl border border-border bg-surface gema-card-shadow space-y-2 min-w-0"
                 >
                   {/* Compact Header: Name + Copyable Pix + Action Buttons */}
@@ -896,6 +903,79 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                         Ads: {formatBRL(investido)} · CPA: {formatBRL(cpa)}
                       </span>
                     </div>
+                  </div>
+
+                  {/* Quick Audit Toggle: Ver pedidos contabilizados (X) */}
+                  <div className="pt-1 border-t border-border/70">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedAuditIds((prev) => ({
+                          ...prev,
+                          [auditKey]: !prev[auditKey],
+                        }))
+                      }
+                      className="w-full h-7 px-2 rounded-lg bg-surface-2 hover:bg-primary-soft/60 border border-border/80 text-[11px] font-semibold text-ink flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                        <ListChecks className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span className="truncate">
+                          Ver pedidos contabilizados ({countedOrders.length})
+                        </span>
+                      </span>
+                      {isAuditExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-muted shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
+                      )}
+                    </button>
+
+                    {isAuditExpanded && (
+                      <div className="mt-1.5 rounded-lg border border-border bg-surface-2/60 overflow-hidden">
+                        {countedOrders.length === 0 ? (
+                          <p className="px-2.5 py-2 text-[11px] text-muted text-center">
+                            Nenhum pedido entregue contabilizado neste ciclo.
+                          </p>
+                        ) : (
+                          <ul className="divide-y divide-border/70 max-h-56 overflow-y-auto">
+                            {countedOrders.map((ord) => (
+                              <li
+                                key={ord.id}
+                                className="px-2 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span className="font-semibold text-ink truncate">
+                                      {ord.cliente_nome}
+                                    </span>
+                                    {ord.matched_by === 'nome' && (
+                                      <span
+                                        title="Vinculado por nome do vendedor"
+                                        className="px-1 rounded text-[9px] font-semibold bg-primary-soft text-primary shrink-0"
+                                      >
+                                        Nome
+                                      </span>
+                                    )}
+                                    {ord.status_pagamento === 'fiado' && (
+                                      <span className="px-1 rounded text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
+                                        Fiado
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-muted font-mono-num truncate">
+                                    {formatShortDate(ord.data_referencia)} · Entregue
+                                  </p>
+                                </div>
+
+                                <strong className="font-mono-num text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                  {formatBRL(ord.valor_total)}
+                                </strong>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

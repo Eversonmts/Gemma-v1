@@ -124,6 +124,7 @@ export interface Pedido {
   custo_entrega?: number | null;
   ordem_entrega?: number | null;
   entregue_em?: string | null;
+  updated_at?: string | null;
   status: OrderStatus;
   forma_pagamento: PaymentMethod;
   status_pagamento?: PaymentStatus | null;
@@ -255,6 +256,19 @@ export interface ComissaoFaixa {
   created_at?: string;
 }
 
+export interface CommissionCountedOrder {
+  id: string;
+  cliente_nome: string;
+  data_referencia: string;
+  valor_total: number;
+  status: OrderStatus;
+  status_pagamento?: PaymentStatus | null;
+  forma_pagamento?: PaymentMethod | null;
+  vendedor_id?: string | null;
+  vendedor_nome?: string | null;
+  matched_by?: 'id' | 'nome';
+}
+
 export interface FinanceiroComissaoVendedor {
   vendedor_id: string;
   vendedor_nome: string;
@@ -273,6 +287,7 @@ export interface FinanceiroComissaoVendedor {
   qtd_max?: number | null;
   valor_por_pedido: number;
   valor_comissao_total: number;
+  pedidos_contabilizados?: CommissionCountedOrder[];
 }
 
 export interface FinanceiroComissaoSemanal {
@@ -302,6 +317,7 @@ export interface FinanceiroComissaoSemanal {
   valor_ja_pago: number;
   saldo_a_receber: number;
   ganho_projetado_total: number;
+  pedidos_contabilizados?: CommissionCountedOrder[];
 }
 
 export interface ComissaoPagamento {
