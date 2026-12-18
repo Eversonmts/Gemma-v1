@@ -27,6 +27,7 @@ import {
   UsuarioEquipe,
 } from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { ModalShell } from './ui/Modal';
@@ -57,6 +58,7 @@ export const FechamentoRevisaoChatModal: React.FC<FechamentoRevisaoChatModalProp
   const [sending, setSending] = useState(false);
   const [recalculating, setRecalculating] = useState(false);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  useBodyScrollLock(Boolean(zoomedImageUrl));
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const listBottomRef = useRef<HTMLDivElement | null>(null);
 

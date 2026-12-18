@@ -40,6 +40,7 @@ import {
   syncDeliveredOrderDeliveryCost,
 } from '../lib/financeApi';
 import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import {
   FinanceiroResultadoEntrega,
   OrderStatus,
@@ -94,18 +95,18 @@ interface SellerOption {
 }
 
 const STATUS_TABS: { key: OrderStatus; label: string; shortLabel: string }[] = [
-  { key: 'pendente', label: 'Pendentes', shortLabel: 'Pend' },
-  { key: 'em_rota', label: 'Em Rota', shortLabel: 'Rota' },
-  { key: 'proxima', label: 'Próxima', shortLabel: 'Próx' },
-  { key: 'entregue', label: 'Finalizados', shortLabel: 'Entr' },
-  { key: 'cancelado', label: 'Cancelados', shortLabel: 'Canc' },
+  { key: 'pendente', label: 'Pendentes', shortLabel: 'Pendentes' },
+  { key: 'em_rota', label: 'Em Rota', shortLabel: 'Em Rota' },
+  { key: 'proxima', label: 'Próxima', shortLabel: 'Próxima' },
+  { key: 'entregue', label: 'Entregues', shortLabel: 'Entregues' },
+  { key: 'cancelado', label: 'Cancelados', shortLabel: 'Cancelados' },
 ];
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima',
-  entregue: 'Finalizado',
+  entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
 
@@ -313,6 +314,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       setDriverMode(true);
     }
   }, [isDriver]);
+
+  useBodyScrollLock(filtersOpen || Boolean(openMenuOrderId));
 
   // Close row contextual menu or filter popover on outside click / Escape
   useEffect(() => {
@@ -996,7 +999,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');
     } else if (nextStatus === 'em_rota' && prevStatus !== 'proxima') {
       openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
-    } else if (nextStatus === 'pendente') {
+    } else if (
+      nextStatus === 'pendente' &&
+      (prevStatus === 'entregue' || prevStatus === 'cancelado')
+    ) {
       openWhatsAppPreview({ ...order, status: 'pendente' }, 'confirmacao');
     }
 
@@ -1243,7 +1249,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       {/* Sticky 1-Line Status Tabs + Compact Search & Advanced Filter Button */}
       <div
         ref={filterDrawerRef}
-        className={`sticky top-16 bg-canvas/95 backdrop-blur-xs pt-1 pb-2 space-y-2 border-b border-border/60 ${
+        className={`sticky top-14 md:top-16 bg-canvas/95 backdrop-blur-xs pt-1 pb-2 space-y-2 border-b border-border/60 ${
           filtersOpen ? 'z-30' : 'z-10'
         }`}
       >
@@ -1251,7 +1257,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         <div
           role="tablist"
           aria-label="Status dos pedidos"
-          className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow"
+          className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar sm:grid sm:grid-cols-5"
         >
           {STATUS_TABS.map((tab) => {
             const active = queueFilter === tab.key;
@@ -1281,12 +1287,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   setExpandedOrderId(null);
                   setQueueFilter(tab.key);
                 }}
-                className={`min-h-[36px] px-0.5 sm:px-2 rounded-lg text-[10px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 transition-all cursor-pointer min-w-0 ${tabClass}`}
+                className={`min-h-[36px] px-2.5 sm:px-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap sm:min-w-0 ${tabClass}`}
               >
-                <span className="sm:hidden truncate">{tab.shortLabel}</span>
-                <span className="hidden sm:inline truncate">{tab.label}</span>
+                <span>{tab.label}</span>
                 <span
-                  className={`font-mono-num tabular-nums text-[9px] sm:text-[11px] px-1 rounded-md shrink-0 ${badgeClass}`}
+                  className={`font-mono-num tabular-nums text-[10px] sm:text-[11px] px-1.5 py-0.2 rounded-md shrink-0 ${badgeClass}`}
                 >
                   {count}
                 </span>

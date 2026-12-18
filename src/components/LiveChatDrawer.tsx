@@ -23,6 +23,7 @@ import {
   sendHumanAttendantMessage,
 } from '../lib/liveChatApi';
 import { supabase } from '../lib/supabase';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 
 interface LiveChatDrawerProps {
@@ -119,6 +120,8 @@ export const LiveChatDrawer: React.FC<LiveChatDrawerProps> = ({
   onConversationsUpdated,
   onSelectedConversationChange,
 }) => {
+  useBodyScrollLock(isOpen);
+
   const [conversations, setConversations] = useState<ChatConversa[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<SupabaseErrorState | null>(null);

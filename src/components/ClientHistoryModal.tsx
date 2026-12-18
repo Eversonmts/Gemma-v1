@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { History, ShoppingBag, Wallet } from 'lucide-react';
-import { supabase } from '../lib/supabase';
 import { formatBRL, formatScheduleLabel } from '../lib/format';
+import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import { Cliente, OrderStatus, Pedido, UsuarioEquipe } from '../types/gema';
 import { ModalShell } from './ui/Modal';
 import { Button } from './ui/Button';
@@ -64,35 +64,26 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
   useEffect(() => {
     if (!client) return;
     let active = true;
-    const isAdmin = currentUser?.perfil === 'admin';
     const isSeller = currentUser?.perfil === 'vendedor';
     const load = async () => {
       setLoading(true);
       setError(null);
       try {
-        const selectCols = isAdmin
-          ? '*, pedido_itens(*)'
-          : 'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes, vendedor_id, pedido_itens(id, pedido_id, produto_id, produto_nome, quantidade, preco_unitario_venda)';
-
-        let query = supabase
-          .from('pedidos')
-          .select(selectCols)
-          .eq('cliente_id', client.id)
-          .order('data_entrega', { ascending: false })
-          .order('created_at', { ascending: false });
-
-        if (isSeller && currentUser?.id) {
-          query = query.eq('vendedor_id', currentUser.id);
-        }
-
-        const { data, error: fetchErr } = await query;
+        const res = await fetchPedidosCompletos({
+          vendedorId: isSeller && currentUser?.id ? currentUser.id : null,
+          orderBy: 'delivery_desc',
+          limit: 1500,
+        });
 
         if (!active) return;
-        if (fetchErr) {
-          setError(extractSupabaseError(fetchErr));
+        if (res.error) {
+          setError(extractSupabaseError(res.error));
           return;
         }
-        setOrders((data || []) as unknown as Pedido[]);
+        const clientOrders = (res.data || []).filter(
+          (o) => o.cliente_id === client.id
+        );
+        setOrders(clientOrders);
       } catch (err: any) {
         if (active) setError(extractSupabaseError(err, 'Erro ao carregar histórico'));
       } finally {

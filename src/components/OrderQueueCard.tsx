@@ -1,5 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Ban,
   BellRing,
   Bike,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   buildMapsUrl,
+  buildWazeUrl,
   buildWhatsAppUrl,
   extractLocalISODate,
   formatarDataBR,
@@ -26,6 +28,7 @@ import {
   getOrderEffectiveDateISO,
   isFutureScheduledDate,
 } from '../lib/format';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
 
 interface OrderQueueCardProps {
@@ -234,6 +237,34 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const holdTimerRef = useRef<number | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const [gpsMenuOpen, setGpsMenuOpen] = useState(false);
+
+  useBodyScrollLock(gpsMenuOpen);
+
+  useEffect(() => {
+    if (!isExpanded && gpsMenuOpen) {
+      setGpsMenuOpen(false);
+    }
+  }, [isExpanded, gpsMenuOpen]);
+
+  useEffect(() => {
+    if (!gpsMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-order-gps-root]')) {
+        setGpsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGpsMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [gpsMenuOpen]);
 
   const clearHoldTimer = () => {
     if (holdTimerRef.current !== null) {
@@ -246,7 +277,11 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const handleCardPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canReorder) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, select, input, textarea, [data-order-menu-root]')) {
+    if (
+      target?.closest(
+        'button, a, select, input, textarea, [data-order-menu-root], [data-order-gps-root]'
+      )
+    ) {
       return;
     }
 
@@ -279,7 +314,11 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
       return;
     }
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, select, input, textarea, [data-order-menu-root]')) {
+    if (
+      target?.closest(
+        'button, a, select, input, textarea, [data-order-menu-root], [data-order-gps-root]'
+      )
+    ) {
       return;
     }
     onToggleExpand(order.id);
@@ -289,6 +328,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const clientAddr = order.clientes?.endereco || null;
   const clientBairro = order.clientes?.bairro || null;
   const mapsUrl = buildMapsUrl(clientAddr, clientBairro);
+  const wazeUrl = buildWazeUrl(clientAddr, clientBairro);
 
   const waMessage =
     order.status === 'proxima'
@@ -349,7 +389,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
       onClick={handleRowClick}
       className={`relative w-full max-w-full rounded-xl border px-2.5 transition-all duration-150 select-none sm:select-text cursor-pointer hover:border-primary/40 ${
         driverMode ? 'py-2.5' : 'py-2'
-      } ${isMenuOpen ? 'z-30' : isExpanded ? 'z-20' : ''} ${rowSurfaceClass}`}
+      } ${isMenuOpen || gpsMenuOpen ? 'z-30' : isExpanded ? 'z-20' : ''} ${rowSurfaceClass}`}
     >
       <div className="flex items-start gap-1.5 min-w-0">
         {canReorder && (
@@ -425,15 +465,15 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             </div>
           </div>
 
-          {/* Linha 2 (endereço): 📍 Bairro — Cidade (e rua/número truncado em 1 linha) */}
-          <div className="flex items-center gap-1 mt-1 min-w-0">
+          {/* Linha 2 (endereço): 📍 Bairro — Cidade (e rua) */}
+          <div className="flex items-start gap-1 mt-1 min-w-0">
             <MapPin
-              className={`w-3.5 h-3.5 shrink-0 ${
+              className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
                 addressInfo.hasAddress ? 'text-primary/80' : 'text-muted/50'
               }`}
             />
             <p
-              className={`flex-1 min-w-0 truncate text-xs leading-tight ${
+              className={`flex-1 min-w-0 text-xs leading-snug break-words whitespace-normal ${
                 addressInfo.hasAddress ? 'text-muted font-medium' : 'text-muted/60 italic'
               }`}
             >
@@ -441,26 +481,26 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             </p>
           </div>
 
-          {/* Linha 3 (mercadoria): Quantidade real e resumo dos itens em largura total */}
-          <div className="flex items-center justify-between gap-2 mt-1 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <span className="truncate text-xs font-medium text-ink/90 leading-tight">
+          {/* Linha 3 (mercadoria): Quantidade e nome completo do item sem cortar com ... */}
+          <div className="flex items-start justify-between gap-2 mt-1 min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0 flex-1">
+              <span className="text-xs font-medium text-ink/90 leading-snug break-words whitespace-normal">
                 {itemsText}
               </span>
               {unitsLabel && (
-                <span className="shrink-0 text-[11px] font-semibold font-mono-num text-muted leading-tight">
+                <span className="shrink-0 text-[11px] font-semibold font-mono-num text-muted leading-snug">
                   • {unitsLabel}
                 </span>
               )}
             </div>
             <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+              className={`w-3.5 h-3.5 shrink-0 mt-0.5 transition-transform duration-200 ${
                 isExpanded ? 'rotate-180 text-primary' : 'text-muted/55'
               }`}
             />
           </div>
 
-          {/* Estado Aberto: barra horizontal compacta de ações rápidas */}
+          {/* Estado Aberto: barra compacta de ações rápidas */}
           <div
             className={`grid transition-all duration-200 ease-out ${
               isExpanded
@@ -470,22 +510,60 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className={isExpanded ? 'overflow-visible' : 'overflow-hidden'}>
-              <div className="pt-2 border-t border-border/75 grid grid-flow-col auto-cols-fr gap-1">
-                {/* 1. GPS */}
+              <div className="pt-2 border-t border-border/75 grid grid-cols-3 sm:grid-flow-col sm:auto-cols-fr gap-1.5">
+                {/* 1. GPS (Google Maps / Waze) */}
                 {mapsUrl ? (
-                  <a
-                    href={mapsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Abrir GPS / Rota"
-                    aria-label={`Abrir GPS para ${order.cliente_nome}`}
-                    className={`${actionBtnBase} bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white border-blue-200/80 dark:border-blue-800/60`}
-                  >
-                    <Navigation className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
-                      GPS
-                    </span>
-                  </a>
+                  <div className="relative flex" data-order-gps-root>
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={gpsMenuOpen}
+                      onClick={() => {
+                        onCloseMenu();
+                        setGpsMenuOpen((prev) => !prev);
+                      }}
+                      title="Abrir GPS (Google Maps ou Waze)"
+                      aria-label={`Abrir GPS para ${order.cliente_nome}`}
+                      className={`${actionBtnBase} w-full bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white border-blue-200/80 dark:border-blue-800/60`}
+                    >
+                      <Navigation className="w-4 h-4 shrink-0" />
+                      <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
+                        GPS
+                      </span>
+                    </button>
+
+                    {gpsMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute left-0 bottom-full mb-1.5 z-40 w-44 py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink"
+                      >
+                        <a
+                          href={mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          role="menuitem"
+                          onClick={() => setGpsMenuOpen(false)}
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors"
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>Google Maps</span>
+                        </a>
+                        {wazeUrl && (
+                          <a
+                            href={wazeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            role="menuitem"
+                            onClick={() => setGpsMenuOpen(false)}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-surface-2 transition-colors"
+                          >
+                            <Navigation className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                            <span>Waze</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -495,7 +573,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     className={`${actionBtnBase} bg-surface-2 text-muted/45 border-border/60 cursor-not-allowed`}
                   >
                     <MapPin className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                    <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                       GPS
                     </span>
                   </button>
@@ -519,7 +597,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     }`}
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                    <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                       WhatsApp
                     </span>
                   </button>
@@ -533,7 +611,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     className={`${actionBtnBase} bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white border-emerald-200/80 dark:border-emerald-800/60`}
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                    <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                       WhatsApp
                     </span>
                   </a>
@@ -546,46 +624,53 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     className={`${actionBtnBase} bg-surface-2 text-muted/45 border-border/60 cursor-not-allowed`}
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                    <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                       WhatsApp
                     </span>
                   </button>
                 )}
 
-                {/* 3. Em Rota (em Pendente) / Voltar p/ Rota (em Próxima) */}
-                {canChangeStatus && order.status === 'pendente' && (
-                  <button
-                    type="button"
-                    disabled={updating}
-                    onClick={() => onAdvanceStatus(order, 'em_rota')}
-                    title="Mover para Em Rota"
-                    aria-label={`Iniciar rota para ${order.cliente_nome}`}
-                    className={`${actionBtnBase} bg-primary-soft text-primary hover:bg-primary hover:text-white border-primary/25`}
-                  >
-                    <Truck className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
-                      Em Rota
-                    </span>
-                  </button>
-                )}
+                {/* 3. ← Pendente (obrigatório em Em Rota e Próxima) */}
+                {canChangeStatus &&
+                  (order.status === 'em_rota' || order.status === 'proxima') && (
+                    <button
+                      type="button"
+                      disabled={updating}
+                      onClick={() => onAdvanceStatus(order, 'pendente')}
+                      title="Voltar para Pendente"
+                      aria-label={`Voltar pedido de ${order.cliente_nome} para Pendente`}
+                      className={`${actionBtnBase} bg-surface-2 text-ink hover:bg-amber-500/15 hover:text-amber-700 dark:hover:text-amber-300 border-border hover:border-amber-500/40`}
+                    >
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
+                      <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
+                        ← Pendente
+                      </span>
+                    </button>
+                  )}
 
-                {canChangeStatus && order.status === 'proxima' && (
-                  <button
-                    type="button"
-                    disabled={updating}
-                    onClick={() => onAdvanceStatus(order, 'em_rota')}
-                    title="Voltar para Em Rota"
-                    aria-label={`Voltar pedido de ${order.cliente_nome} para Em Rota`}
-                    className={`${actionBtnBase} bg-primary-soft text-primary hover:bg-primary hover:text-white border-primary/25`}
-                  >
-                    <RotateCcw className="w-4 h-4 shrink-0" />
-                    <span className="text-[9.5px] sm:text-[10px] font-bold leading-tight truncate max-w-full">
-                      Voltar p/ Rota
-                    </span>
-                  </button>
-                )}
+                {/* 4. Em Rota (Pendente -> Em Rota, ou Próxima -> Em Rota) */}
+                {canChangeStatus &&
+                  (order.status === 'pendente' || order.status === 'proxima') && (
+                    <button
+                      type="button"
+                      disabled={updating}
+                      onClick={() => onAdvanceStatus(order, 'em_rota')}
+                      title={
+                        order.status === 'proxima'
+                          ? 'Mover para Em Rota'
+                          : 'Mover para Em Rota'
+                      }
+                      aria-label={`Mover pedido de ${order.cliente_nome} para Em Rota`}
+                      className={`${actionBtnBase} bg-primary-soft text-primary hover:bg-primary hover:text-white border-primary/25`}
+                    >
+                      <Truck className="w-4 h-4 shrink-0" />
+                      <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
+                        Em Rota
+                      </span>
+                    </button>
+                  )}
 
-                {/* 4. Próxima (destaque âmbar/laranja — em Pendente ou Em Rota) */}
+                {/* 5. Próxima (destaque âmbar — em Pendente ou Em Rota) */}
                 {canChangeStatus &&
                   (order.status === 'pendente' || order.status === 'em_rota') && (
                     <button
@@ -597,13 +682,13 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                       className={`${actionBtnBase} bg-amber-500 hover:bg-amber-600 text-white border-amber-500 shadow-xs`}
                     >
                       <BellRing className="w-4 h-4 shrink-0" />
-                      <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                         Próxima
                       </span>
                     </button>
                   )}
 
-                {/* 5. Entregue (Pendente, Em Rota ou Próxima) */}
+                {/* 6. Entregue (Pendente, Em Rota ou Próxima) */}
                 {canChangeStatus &&
                   (order.status === 'pendente' ||
                     order.status === 'em_rota' ||
@@ -617,21 +702,23 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                       className={`${actionBtnBase} bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs`}
                     >
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                      <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                         Entregue
                       </span>
                     </button>
                   )}
 
-                {/* 6. ⋮ Mais */}
-                <div className="relative flex" data-order-menu-root>
+                    <div className="relative flex" data-order-menu-root>
                   <button
                     type="button"
                     aria-haspopup="menu"
                     aria-expanded={isMenuOpen}
                     title="Mais opções"
                     aria-label={`Mais opções para ${order.cliente_nome}`}
-                    onClick={() => onToggleMenu(order.id)}
+                    onClick={() => {
+                      setGpsMenuOpen(false);
+                      onToggleMenu(order.id);
+                    }}
                     className={`${actionBtnBase} w-full ${
                       isMenuOpen
                         ? 'bg-primary text-white border-primary'
@@ -639,7 +726,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     }`}
                   >
                     <MoreVertical className="w-4 h-4 shrink-0" />
-                    <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                    <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                       Mais
                     </span>
                   </button>

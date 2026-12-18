@@ -653,11 +653,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-3">
-      {/* Compact Header */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-ink truncate">
-            Financeiro — Caixa &amp; Comissões
+      {/* Stacked Header: Full-width title + action buttons row below */}
+      <div className="flex flex-col gap-2.5">
+        <div className="w-full min-w-0">
+          <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-ink">
+            Financeiro
           </h1>
           <p className="text-[11px] text-muted truncate">
             Contas Mercadorias/Entregas, Fiado e Comissões
@@ -665,14 +665,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </div>
 
         {(canOperate || canCreateOrder) && (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            className={`w-full grid gap-2 sm:flex sm:flex-wrap sm:items-center ${
+              canOperate && canCreateOrder
+                ? 'grid-cols-3'
+                : canOperate
+                  ? 'grid-cols-2'
+                  : 'grid-cols-1'
+            }`}
+          >
             {canOperate && (
               <>
                 <Button
                   size="sm"
                   variant="outline"
                   onClick={() => openMovementModal('entrada', 'mercadorias')}
-                  className="h-8 px-2.5 text-xs"
+                  className="h-9 px-2.5 text-xs w-full sm:w-auto justify-center whitespace-nowrap"
                   leftIcon={<Plus className="w-3.5 h-3.5 text-emerald-500" />}
                 >
                   Entrada
@@ -681,7 +689,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   size="sm"
                   variant="secondary"
                   onClick={() => openMovementModal('saida', 'entregas')}
-                  className="h-8 px-2.5 text-xs"
+                  className="h-9 px-2.5 text-xs w-full sm:w-auto justify-center whitespace-nowrap"
                   leftIcon={<Plus className="w-3.5 h-3.5 text-danger" />}
                 >
                   Despesa
@@ -693,7 +701,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 size="sm"
                 variant="gradient"
                 onClick={onOpenNewOrder}
-                className="hidden sm:inline-flex h-8 px-2.5 text-xs"
+                className="h-9 px-2.5 text-xs w-full sm:w-auto justify-center whitespace-nowrap"
                 leftIcon={<Plus className="w-3.5 h-3.5" />}
               >
                 Pedido

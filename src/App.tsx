@@ -54,6 +54,7 @@ import {
   toggleSoundEnabled,
   unlockNotificationAudio,
 } from './lib/notifications';
+import { useBodyScrollLock } from './lib/scrollLock';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceSubTab, FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
@@ -295,6 +296,8 @@ export default function App() {
   const [globalOrderDateFilter, setGlobalOrderDateFilter] = useState<string | null>(null);
   const [isHeaderDatePopoverOpen, setIsHeaderDatePopoverOpen] = useState(false);
   const headerDatePopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
     getNotificationPermissionState()
@@ -1615,19 +1618,17 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
         <header className="sticky top-0 z-20 w-full max-w-full bg-surface/85 backdrop-blur-md border-b border-border">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 min-w-0">
-            {/* Mobile Brand */}
-            <div className="flex md:hidden items-center gap-2.5 min-w-0">
+          <div className="max-w-7xl mx-auto px-3 md:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-3 min-w-0">
+            {/* Mobile Brand: Only clean GEMA logo */}
+            <div className="flex md:hidden items-center shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
-                className="cursor-pointer shrink-0"
+                aria-label="Início GEMA"
+                className="cursor-pointer shrink-0 flex items-center"
               >
                 <GemaLogo size="sm" />
               </button>
-              <span className="px-2.5 py-1 rounded-xl bg-surface-2 border border-border text-[11px] font-semibold text-ink truncate max-w-[130px]">
-                {currentUser.nome}
-              </span>
             </div>
 
             {/* Desktop Context Title + Clickable Date Card */}
@@ -1775,7 +1776,7 @@ export default function App() {
 
             {/* Right Controls */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Alertas / Notificações e Som (Desktop + Mobile quando ativo) */}
+              {/* Alertas / Notificações e Som (Desktop) */}
               {notifPermission !== 'granted' ? (
                 <button
                   type="button"
@@ -1797,7 +1798,7 @@ export default function App() {
                       ? 'Alertas ativos — toque para silenciar o som'
                       : 'Som silenciado — toque para reativar o som'
                   }
-                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`hidden md:inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     soundEnabled
                       ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
                       : 'bg-surface-2 border-border text-muted hover:text-ink'
@@ -1806,21 +1807,19 @@ export default function App() {
                   {soundEnabled ? (
                     <>
                       <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">🔔 Alertas Ativos</span>
-                      <span className="sm:hidden">🔔 Ativos</span>
+                      <span>🔔 Alertas Ativos</span>
                     </>
                   ) : (
                     <>
                       <VolumeX className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">🔕 Som Mutado</span>
-                      <span className="sm:hidden">🔕 Mudo</span>
+                      <span>🔕 Som Mutado</span>
                     </>
                   )}
                 </button>
               )}
 
               {isAdmin && (
-                <div className="relative" ref={closingAlertsMenuRef}>
+                <div className="relative hidden md:block" ref={closingAlertsMenuRef}>
                   <button
                     type="button"
                     onClick={() => setIsClosingAlertsOpen((v) => !v)}
@@ -1926,7 +1925,7 @@ export default function App() {
                   onClick={() => setIsLiveChatOpen(true)}
                   title="Atendimento ao Vivo (Chat)"
                   aria-label="Atendimento ao Vivo"
-                  className={`relative min-h-[38px] min-w-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  className={`relative h-9 md:min-h-[38px] min-w-[36px] md:min-w-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     chatBadgeCount > 0
                       ? 'bg-rose-500/12 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
                       : 'bg-surface border-border text-ink hover:bg-surface-2'
@@ -1947,8 +1946,10 @@ export default function App() {
                 </button>
               )}
 
-              <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
-              <PWAInstallButton />
+              <div className="hidden md:flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
+                <PWAInstallButton />
+              </div>
 
               {/* Desktop User Pill */}
               <div className="hidden lg:flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-2xl bg-surface-2 border border-border">
@@ -1963,27 +1964,11 @@ export default function App() {
                 </div>
               </div>
 
-              {canSeeFinance && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('financeiro')}
-                  className={`md:hidden min-h-[38px] min-w-[38px] px-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTab === 'financeiro'
-                      ? 'gema-gradient text-white border-transparent'
-                      : 'bg-surface border-border text-ink hover:bg-surface-2'
-                  }`}
-                  aria-label="Financeiro"
-                  title="Financeiro"
-                >
-                  <DollarSign className="w-4 h-4" />
-                </button>
-              )}
-
               {isAdmin && (
                 <button
                   type="button"
                   onClick={() => openSettingsTab('loja')}
-                  className={`md:hidden min-h-[38px] min-w-[38px] px-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`md:hidden h-9 w-9 rounded-xl border text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === 'configuracoes'
                       ? 'gema-gradient text-white border-transparent'
                       : 'bg-surface border-border text-ink hover:bg-surface-2'
@@ -2000,16 +1985,23 @@ export default function App() {
                 onClick={() => void handleLogout()}
                 title="Sair / Trocar Conta"
                 aria-label="Sair / Trocar Conta"
-                className="md:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-border bg-surface text-xs font-semibold text-muted hover:text-ink hover:bg-surface-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="md:hidden h-9 w-9 rounded-xl border border-border bg-surface text-xs font-semibold text-muted hover:text-ink hover:bg-surface-2 inline-flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
               </button>
             </div>
           </div>
+        </header>
 
-          {/* Mobile Activation Strip inside header when notifications aren't granted yet */}
+        {/* Main Content */}
+        <main
+          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-3 py-3 sm:px-6 lg:px-8 sm:py-5 ${
+            mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
+          }`}
+        >
+          {/* Mobile Notification Activation Banner inside main so mobile header stays fixed height h-14 */}
           {notifPermission !== 'granted' && (
-            <div className="md:hidden px-4 pb-2.5">
+            <div className="md:hidden mb-2.5">
               <button
                 type="button"
                 onClick={() => void handleActivateNotifications()}
@@ -2029,14 +2021,6 @@ export default function App() {
               </button>
             </div>
           )}
-        </header>
-
-        {/* Main Content */}
-        <main
-          className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-3 py-3 sm:px-6 lg:px-8 sm:py-5 ${
-            mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
-          }`}
-        >
           {canSeeDashboard && (
             <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
               <DashboardView

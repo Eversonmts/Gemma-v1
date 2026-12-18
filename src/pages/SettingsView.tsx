@@ -595,7 +595,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div
         role="tablist"
         aria-label="Central de Configurações"
-        className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto no-scrollbar"
+        className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar"
       >
         {SETTINGS_TABS.map((tab) => {
           const active = activeTab === tab.key;
@@ -606,7 +606,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.key)}
-              className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 flex-1 ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 sm:flex-1 ${
                 active
                   ? 'gema-gradient text-white shadow-xs'
                   : 'text-muted hover:text-ink hover:bg-surface-2'

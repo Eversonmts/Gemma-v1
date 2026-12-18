@@ -225,6 +225,12 @@ export function buildMapsUrl(endereco?: string | null, bairro?: string | null): 
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(parts)}`;
 }
 
+export function buildWazeUrl(endereco?: string | null, bairro?: string | null): string | null {
+  const parts = [endereco, bairro].filter(Boolean).join(', ').trim();
+  if (!parts) return null;
+  return `https://waze.com/ul?q=${encodeURIComponent(parts)}&navigate=yes`;
+}
+
 /**
  * Returns the virtual stock for a Kit (Math.floor(rootStock / qtyPerKit))
  * or physical estoque_atual for a Root product.

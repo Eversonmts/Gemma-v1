@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
+import { useBodyScrollLock } from '../../lib/scrollLock';
 
 interface ModalShellProps {
   open?: boolean;
@@ -35,6 +36,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   footer,
   zIndexClass = 'z-50',
 }) => {
+  useBodyScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
     const handleEsc = (e: KeyboardEvent) => {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { LogOut, Users, X } from 'lucide-react';
 import { UsuarioEquipe } from '../types/gema';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { PWAInstallButton } from './PWAHelpers';
 import { Button } from './ui/Button';
 import { TeamManagementPanel } from './TeamManagementPanel';
@@ -21,6 +22,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLogout,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
+  useBodyScrollLock(isOpen && isAdmin);
   if (!isOpen || !isAdmin) return null;
 
   return (

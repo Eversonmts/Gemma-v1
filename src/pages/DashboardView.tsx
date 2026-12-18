@@ -206,7 +206,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const [ordersRes, productsRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
         fetchPedidosCompletos({
           orderBy: 'queue',
-          limit: 600,
+          limit: 1500,
         }),
         supabase
           .from('produtos')
@@ -225,7 +225,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               data: [],
             }),
         canSeeFinance
-          ? fetchFinanceiroExtrato({ limit: 500 })
+          ? fetchFinanceiroExtrato({ limit: 1500 })
           : Promise.resolve<FinanceApiResult<FinanceiroExtratoItem[]>>({
               ok: true,
               data: [],
@@ -453,19 +453,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const today = getHojeLocalISO();
     const range = getPeriodRange(period);
 
-    const periodOrders = orders.filter((o) => {
-      if (o.status === 'cancelado') return false;
+    const periodDeliveredOrders = orders.filter((o) => {
+      if (o.status !== 'entregue') return false;
       const refDate = getOrderEffectiveDateISO(o);
       return refDate >= range.start && refDate <= range.end;
     });
 
-    const faturamentoPeriodo = periodOrders.reduce(
+    const faturamentoPeriodo = periodDeliveredOrders.reduce(
       (sum, o) => sum + (Number(o.valor_total) || 0),
       0
     );
 
+    const orderStatusById = new Map<string, OrderStatus>();
+    for (const o of orders) {
+      orderStatusById.set(o.id, o.status);
+    }
+
     const periodExtrato = extrato.filter((item) => {
       if (item.ja_estornado || item.eh_estorno) return false;
+      if (item.pedido_id) {
+        const linkedStatus = orderStatusById.get(item.pedido_id);
+        if (linkedStatus && linkedStatus !== 'entregue') {
+          return false;
+        }
+      }
       const d = extractLocalISODate(item.data_movimentacao || item.created_at);
       return d >= range.start && d <= range.end;
     });
@@ -478,7 +489,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     const hasCashEntries = periodExtrato.length > 0;
-    const estimatedProfitPeriodo = periodOrders.reduce(
+    const estimatedProfitPeriodo = periodDeliveredOrders.reduce(
       (sum, o) => sum + (Number(o.lucro_estimado) || 0),
       0
     );
@@ -522,7 +533,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     return {
       faturamentoPeriodo,
-      periodOrdersCount: periodOrders.length,
+      periodOrdersCount: periodDeliveredOrders.length,
       lucroLiquidoPeriodo,
       entradasPeriodo,
       saidasPeriodo,
@@ -699,7 +710,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {formatBRL(adminSummary.faturamentoPeriodo)}
               </p>
               <p className="text-[10px] text-white/75 truncate">
-                {adminSummary.periodOrdersCount} pedido(s) no período
+                {adminSummary.periodOrdersCount} entregue(s) no período
               </p>
             </button>
 
@@ -735,7 +746,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ? `+${formatBRL(adminSummary.entradasPeriodo)} / -${formatBRL(
                       adminSummary.saidasPeriodo
                     )}`
-                  : 'Margem estimada dos pedidos'}
+                  : 'Margem dos pedidos entregues'}
               </p>
             </button>
 
@@ -784,13 +795,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          {/* Compact "Resumo de Hoje" Block */}
+          {/* Compact "Resumo da Fila" Block (synchronized 1:1 with OrdersView counters) */}
           <GemaCard padding="none" className="overflow-hidden">
             <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-ink truncate">Resumo de Hoje</h2>
+                <h2 className="text-sm font-bold text-ink truncate">
+                  Pedidos Ativos e Entregas
+                </h2>
                 <p className="text-[10px] text-muted truncate">
-                  Toque em um status para ir direto à fila em Pedidos
+                  Contagem sincronizada com a tela de Pedidos (Entregues de hoje)
                 </p>
               </div>
               {onOpenOrders && (
@@ -812,7 +825,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="p-2 rounded-lg bg-surface border border-border hover:border-amber-400/60 text-center cursor-pointer transition-colors min-w-0"
               >
                 <span className="block font-mono-num text-sm font-bold text-amber-600 dark:text-amber-400">
-                  {adminSummary.pendentesHoje}
+                  {adminSummary.pendentesCount}
                 </span>
                 <span className="block text-[10px] font-semibold text-muted truncate">
                   Pendentes
@@ -825,7 +838,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="p-2 rounded-lg bg-surface border border-border hover:border-primary/50 text-center cursor-pointer transition-colors min-w-0"
               >
                 <span className="block font-mono-num text-sm font-bold text-primary">
-                  {adminSummary.emRotaHoje}
+                  {adminSummary.emRotaCount}
                 </span>
                 <span className="block text-[10px] font-semibold text-muted truncate">
                   Em Rota
@@ -838,7 +851,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="p-2 rounded-lg bg-surface border border-border hover:border-fuchsia-500/60 text-center cursor-pointer transition-colors min-w-0"
               >
                 <span className="block font-mono-num text-sm font-bold text-fuchsia-600 dark:text-fuchsia-400">
-                  {adminSummary.proximaHoje}
+                  {adminSummary.proximaCount}
                 </span>
                 <span className="block text-[10px] font-semibold text-muted truncate">
                   Próxima
