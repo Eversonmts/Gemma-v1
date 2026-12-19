@@ -166,7 +166,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     DEFAULT_CHAT_CONFIG.mensagem_boas_vindas
   );
   const [promptInstrucoes, setPromptInstrucoes] = useState(DEFAULT_SALES_PROMPT);
-  const [taxaFallbackInput, setTaxaFallbackInput] = useState('10');
+  const [taxaFallbackInput, setTaxaFallbackInput] = useState('15');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const bannerInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -787,7 +787,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     inputMode="decimal"
                     value={taxaFallbackInput}
                     onChange={(e) => setTaxaFallbackInput(e.target.value)}
-                    placeholder="10,00"
+                    placeholder="15,00"
                     className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
@@ -814,7 +814,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   rows={2}
                   value={regrasEntrega}
                   onChange={(e) => setRegrasEntrega(e.target.value)}
-                  placeholder="Ex: Entregas em até 3 dias úteis em Pinhais, Curitiba e Região. Sem pagamento antecipado."
+                  placeholder="Ex: Entrega via motoboy ou Uber Moto, conforme a localização. Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp). Taxa padrão: R$ 15,00. Não trabalhamos com retirada no local."
                   className="w-full p-2.5 rounded-xl bg-surface-2 border border-border text-sm text-ink outline-none focus:border-primary resize-none"
                 />
               </div>
@@ -975,7 +975,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {slogan.trim() || 'Sítio & Produção Colonial • Direto do Produtor'}
                       </p>
                       <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#166534] text-[10px] font-bold">
-                        <span>✓ Entrega em até 3 dias • Sem pagamento antecipado</span>
+                        <span>✓ Entrega em até 2 dias • Taxa padrão R$ 15,00</span>
                       </div>
                     </div>
                   </div>
@@ -1532,7 +1532,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   inputMode="decimal"
                   value={taxaFallbackInput}
                   onChange={(e) => setTaxaFallbackInput(e.target.value)}
-                  placeholder="10,00"
+                  placeholder="15,00"
                   className="w-28 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
                 />
                 <Button

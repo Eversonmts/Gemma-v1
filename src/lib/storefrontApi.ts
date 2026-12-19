@@ -36,9 +36,9 @@ export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   logo_url: '',
   chave_pix: '',
   whatsapp_contato: '',
-  taxa_entrega_padrao: 10,
+  taxa_entrega_padrao: 15,
   regras_entrega:
-    'Entregas em até 3 dias úteis em Pinhais, Curitiba e Região Metropolitana. Sem pagamento antecipado — você paga somente ao receber.',
+    'Entrega via motoboy ou Uber Moto, conforme a localização. Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp). Taxa padrão: R$ 15,00 (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega). Não trabalhamos com retirada no local.',
 };
 
 export interface StorefrontSellerLink {
@@ -543,7 +543,6 @@ export interface SubmitStorefrontOrderInput {
   numero: string;
   cidade: string;
   bairro: string;
-  formaEntrega?: 'rota' | 'retirada';
   formaPagamento: 'dinheiro' | 'cartao' | 'pix';
   vendedorId?: string | null;
   vendedorNome?: string | null;
@@ -562,7 +561,6 @@ export async function submitPublicStorefrontOrder(
   const cleanNumero = input.numero.trim();
   const cleanCidade = input.cidade.trim();
   const cleanBairro = input.bairro.trim();
-  const isRetirada = input.formaEntrega === 'retirada';
 
   if (!cleanName || !cleanDigits) {
     return {
@@ -570,7 +568,7 @@ export async function submitPublicStorefrontOrder(
       error: { message: 'Preencha seu nome e telefone/WhatsApp.' },
     };
   }
-  if (!isRetirada && (!cleanRua || !cleanCidade || !cleanBairro)) {
+  if (!cleanRua || !cleanCidade || !cleanBairro) {
     return {
       ok: false,
       error: { message: 'Preencha Rua/Av., Cidade e Bairro para a entrega.' },
@@ -694,7 +692,7 @@ export async function submitPublicStorefrontOrder(
         }, 0)
         .toFixed(2)
     );
-    const taxaEntrega = isRetirada ? 0 : Math.max(0, Number(input.taxaEntrega) || 0);
+    const taxaEntrega = Math.max(0, Number(input.taxaEntrega) || 0);
     const valorTotal = Number((valorProdutos + taxaEntrega).toFixed(2));
     const lucroEstimado = Number((valorProdutos - custoTotal).toFixed(2));
 
@@ -707,7 +705,8 @@ export async function submitPublicStorefrontOrder(
 
     const obsParts = [
       `Pedido via Loja Virtual (${input.isResellerMode ? 'Revenda' : 'Consumidor Final'})`,
-      isRetirada ? 'Entrega: Retirada / A combinar' : 'Entrega: Rota da empresa (até 3 dias)',
+      'Entrega: Motoboy ou Uber Moto (até 2 dias, sem retirada)',
+      'Taxa padrão ref.: R$ 15,00',
       `Pagamento na entrega: ${payLabel}`,
       input.vendedorNome ? `Link vendedor: ${input.vendedorNome}` : null,
     ].filter(Boolean);

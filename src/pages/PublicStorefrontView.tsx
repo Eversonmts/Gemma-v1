@@ -44,7 +44,6 @@ interface PublicStorefrontViewProps {
 }
 
 type InformativePayment = 'dinheiro' | 'cartao' | 'pix';
-type DeliveryOption = 'rota' | 'retirada';
 type CatalogFilter = 'inicio' | 'kits' | 'avulsos';
 type InfoModalKind = null | 'entregas' | 'informacoes';
 
@@ -86,7 +85,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   // Formulário da etapa 2
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
-  const [formaEntrega, setFormaEntrega] = useState<DeliveryOption>('rota');
   const [endereco, setEndereco] = useState('');
   const [numero, setNumero] = useState('');
   const [cidade, setCidade] = useState('Pinhais');
@@ -99,7 +97,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     pedidoId: string;
     total: number;
     itensCount: number;
-    formaEntrega: DeliveryOption;
   } | null>(null);
 
   useEffect(() => {
@@ -251,10 +248,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setSubmitError('Informe seu telefone / WhatsApp.');
       return;
     }
-    if (
-      formaEntrega === 'rota' &&
-      (!endereco.trim() || !cidade.trim() || !bairro.trim())
-    ) {
+    if (!endereco.trim() || !cidade.trim() || !bairro.trim()) {
       setSubmitError('Preencha Rua/Av., Cidade e Bairro para entregarmos seu pedido.');
       return;
     }
@@ -264,11 +258,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       const res = await submitPublicStorefrontOrder({
         nome,
         telefone,
-        endereco: formaEntrega === 'retirada' ? '' : endereco,
-        numero: formaEntrega === 'retirada' ? '' : numero,
-        cidade: formaEntrega === 'retirada' ? '' : cidade,
-        bairro: formaEntrega === 'retirada' ? '' : bairro,
-        formaEntrega,
+        endereco,
+        numero,
+        cidade,
+        bairro,
         formaPagamento,
         vendedorId: seller?.id || null,
         vendedorNome: seller?.nome || null,
@@ -289,7 +282,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         pedidoId: res.data.pedidoId,
         total: res.data.total,
         itensCount: totalItemsCount,
-        formaEntrega,
       });
       setQuantities({});
       setIsCheckoutOpen(false);
@@ -345,9 +337,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   Pedido enviado!
                 </h1>
                 <p className="text-sm text-[#5C645E] leading-relaxed max-w-sm mx-auto">
-                  {confirmation.formaEntrega === 'retirada'
-                    ? 'Recebemos seu pedido para retirada / combinar. Nossa equipe entrará em contato pelo WhatsApp.'
-                    : 'Recebemos seu pedido! Nossa equipe vai confirmar o melhor dia da rota pelo WhatsApp (prazo de até 3 dias).'}
+                  Recebemos seu pedido! A entrega é feita via motoboy ou Uber Moto em até 2 dias. Confirmaremos o melhor dia e horário pelo WhatsApp (taxa padrão: R$ 15,00).
                 </p>
               </div>
 
@@ -456,7 +446,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
                 <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#DCFCE7] text-[#166534] text-xs font-bold">
                   <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>Entrega em até 3 dias • Sem pagamento antecipado</span>
+                  <span>Entrega em até 2 dias • Taxa padrão R$ 15,00</span>
                 </div>
               </div>
 
@@ -681,12 +671,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             {/* Barra fixa inferior do carrinho (visível quando há >= 1 item) */}
             {totalItemsCount > 0 && (
               <div className="fixed inset-x-0 bottom-0 z-30">
-                <div className="max-w-xl mx-auto bg-[#3B184B] text-white px-4 pt-2.5 pb-4 rounded-t-3xl shadow-[0_-8px_24px_rgba(59,24,75,0.28)] space-y-2.5">
+                <div className="max-w-xl mx-auto bg-[#3B184B] text-white px-4 pt-2.5 pb-4 rounded-t-3xl shadow-[0_-8px_24px_rgba(59,24,75,0.28)] space-y-2">
                   <p className="text-[11px] sm:text-xs text-center text-white/95 leading-snug flex items-center justify-center gap-1.5">
                     <Lock className="w-3.5 h-3.5 text-[#FDE68A] shrink-0" />
                     <span>
-                      <strong>Sem pagamento antecipado!</strong> Pague apenas na entrega (Dinheiro, Cartão ou Pix)
+                      <strong>Sem pagamento antecipado!</strong> Você só paga na entrega (Dinheiro, Cartão ou Pix).
                     </span>
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] text-center text-white/80 leading-tight">
+                    Entrega em até 2 dias (motoboy ou Uber Moto) • Taxa padrão: R$ 15,00
                   </p>
 
                   <button
@@ -743,28 +736,38 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   <div className="p-5 space-y-4 overflow-y-auto text-sm text-[#1F2421]">
                     {infoModal === 'entregas' ? (
                       <>
-                        <div className="p-3.5 rounded-2xl bg-[#DCFCE7]/75 border border-[#BBF7D0] flex items-start gap-2.5 text-xs text-[#166534]">
-                          <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div className="p-3.5 rounded-2xl bg-[#DCFCE7]/75 border border-[#BBF7D0] space-y-2 text-xs text-[#166534]">
+                          <p className="flex items-start gap-2 leading-relaxed">
+                            <Truck className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>
+                              <strong>Modalidade:</strong> Entrega via motoboy ou Uber Moto, conforme a localização.
+                            </span>
+                          </p>
+                          <p className="flex items-start gap-2 leading-relaxed">
+                            <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>
+                              <strong>Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
+                            </span>
+                          </p>
                           <p className="leading-relaxed">
-                            <strong>Prazo estimado: até 3 dias úteis.</strong> Nossa equipe confirma o melhor dia da rota pelo WhatsApp antes de sair para entrega.
+                            <strong>Taxa de entrega:</strong> Taxa padrão: <strong>R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                          </p>
+                          <p className="leading-relaxed font-semibold">
+                            <strong>Observação:</strong> Não trabalhamos com retirada no local.
                           </p>
                         </div>
-
-                        <p className="text-xs text-[#5C645E] leading-relaxed">
-                          {settings.regras_entrega}
-                        </p>
 
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-[#5C645E]">
                             <span>Taxas por Bairro</span>
                             <span className="text-[#15803D] font-mono">
-                              Padrão: {formatBRL(settings.taxa_entrega_padrao)}
+                              Padrão: R$ 15,00
                             </span>
                           </div>
 
                           {deliveryFees.length === 0 ? (
                             <p className="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] text-xs text-[#5C645E]">
-                              Taxa padrão informada na confirmação do pedido (referência: {formatBRL(settings.taxa_entrega_padrao)}).
+                              Taxa padrão: <strong>R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
                             </p>
                           ) : (
                             <div className="rounded-2xl border border-[#EAE5DC] divide-y divide-[#EAE5DC] max-h-60 overflow-y-auto">
@@ -814,14 +817,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </span>
                           </div>
                           <p className="text-[#5C645E] pt-0.5">
-                            Sem cobrança antecipada no site. Você paga apenas na entrega ou retirada.
+                            Sem pagamento antecipado! Você só paga na entrega (Dinheiro, Cartão ou Pix).
                           </p>
                         </div>
 
-                        <div className="p-3.5 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] space-y-1 text-xs">
-                          <p className="font-bold text-[#1F2421]">Entrega & Atendimento</p>
-                          <p className="text-[#5C645E] leading-relaxed">
-                            {settings.regras_entrega}
+                        <div className="p-3.5 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] space-y-1.5 text-xs text-[#5C645E]">
+                          <p className="font-bold text-[#1F2421]">Entrega & Taxa</p>
+                          <p className="leading-relaxed">
+                            <strong className="text-[#1F2421]">Modalidade:</strong> Entrega via motoboy ou Uber Moto, conforme a localização.
+                          </p>
+                          <p className="leading-relaxed">
+                            <strong className="text-[#1F2421]">Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
+                          </p>
+                          <p className="leading-relaxed">
+                            <strong className="text-[#1F2421]">Taxa de entrega:</strong> Taxa padrão: <strong className="text-[#1F2421]">R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                          </p>
+                          <p className="leading-relaxed font-semibold text-[#1F2421]">
+                            Não trabalhamos com retirada no local.
                           </p>
                         </div>
 
@@ -933,13 +945,18 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </div>
                           );
                         })}
-                        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white rounded-b-2xl">
-                          <span className="text-xs font-bold text-[#1F2421]">
-                            Subtotal dos produtos
-                          </span>
-                          <span className="text-base font-mono font-extrabold text-[#15803D]">
-                            {formatBRL(subtotal)}
-                          </span>
+                        <div className="px-3.5 py-2.5 space-y-1 bg-white rounded-b-2xl">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#1F2421]">
+                              Subtotal dos produtos
+                            </span>
+                            <span className="text-base font-mono font-extrabold text-[#15803D]">
+                              {formatBRL(subtotal)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#5C645E] leading-snug">
+                            Taxa padrão de entrega: <strong className="text-[#1F2421]">R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                          </p>
                         </div>
                       </div>
                     </section>
@@ -979,134 +996,110 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </div>
                     </section>
 
-                    {/* 3. Forma de Entrega */}
+                    {/* 3. Entrega (sem opção de retirada) */}
                     <section className="space-y-2.5">
-                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        3. Forma de Entrega
+                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E] inline-flex items-center gap-1.5">
+                        <Truck className="w-3.5 h-3.5 text-[#166534]" />
+                        <span>3. Entrega</span>
                       </h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFormaEntrega('rota')}
-                          className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                            formaEntrega === 'rota'
-                              ? 'border-[#166534] bg-[#DCFCE7]/50 ring-1 ring-[#166534]/20'
-                              : 'border-[#EAE5DC] bg-[#FAF8F5] hover:border-[#166534]/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 text-xs font-extrabold text-[#1F2421]">
-                            <Truck className="w-4 h-4 text-[#166534] shrink-0" />
-                            <span>Rota da empresa — até 3 dias</span>
-                          </div>
-                          <p className="text-[11px] text-[#5C645E] mt-1">
-                            Entregamos no seu endereço com aviso no WhatsApp.
-                          </p>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setFormaEntrega('retirada')}
-                          className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                            formaEntrega === 'retirada'
-                              ? 'border-[#166534] bg-[#DCFCE7]/50 ring-1 ring-[#166534]/20'
-                              : 'border-[#EAE5DC] bg-[#FAF8F5] hover:border-[#166534]/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 text-xs font-extrabold text-[#1F2421]">
-                            <Store className="w-4 h-4 text-[#166534] shrink-0" />
-                            <span>Retirada / A combinar</span>
-                          </div>
-                          <p className="text-[11px] text-[#5C645E] mt-1">
-                            Combinamos horário e local diretamente com você.
-                          </p>
-                        </button>
+                      <div className="p-3.5 rounded-2xl border border-[#BBF7D0] bg-[#DCFCE7]/50 space-y-1.5 text-xs text-[#166534]">
+                        <p className="leading-relaxed">
+                          <strong>Modalidade:</strong> Entrega via motoboy ou Uber Moto, conforme a localização.
+                        </p>
+                        <p className="leading-relaxed">
+                          <strong>Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
+                        </p>
+                        <p className="leading-relaxed">
+                          <strong>Taxa de entrega:</strong> Taxa padrão: <strong>R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                        </p>
+                        <p className="leading-relaxed font-semibold">
+                          <strong>Observação:</strong> Não trabalhamos com retirada no local.
+                        </p>
                       </div>
                     </section>
 
-                    {/* 4. Endereço de Entrega (quando rota) */}
-                    {formaEntrega === 'rota' && (
-                      <section className="space-y-2.5">
-                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E] inline-flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-[#166534]" />
-                          <span>4. Endereço de Entrega</span>
-                        </h3>
-                        <div className="grid grid-cols-10 gap-2">
-                          <div className="col-span-7 space-y-1">
-                            <label className="block text-[11px] font-bold text-[#5C645E]">
-                              Rua / Av. *
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              value={endereco}
-                              onChange={(e) => setEndereco(e.target.value)}
-                              placeholder="Ex.: Rua das Flores"
-                              className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                            />
-                          </div>
-                          <div className="col-span-3 space-y-1">
-                            <label className="block text-[11px] font-bold text-[#5C645E]">
-                              Número
-                            </label>
-                            <input
-                              type="text"
-                              value={numero}
-                              onChange={(e) => setNumero(e.target.value)}
-                              placeholder="120"
-                              className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                            />
-                          </div>
+                    {/* 4. Endereço de Entrega */}
+                    <section className="space-y-2.5">
+                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E] inline-flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[#166534]" />
+                        <span>4. Endereço de Entrega</span>
+                      </h3>
+                      <div className="grid grid-cols-10 gap-2">
+                        <div className="col-span-7 space-y-1">
+                          <label className="block text-[11px] font-bold text-[#5C645E]">
+                            Rua / Av. *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={endereco}
+                            onChange={(e) => setEndereco(e.target.value)}
+                            placeholder="Ex.: Rua das Flores"
+                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                          />
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-bold text-[#5C645E]">
-                              Cidade *
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              list="gema-store-cities"
-                              value={cidade}
-                              onChange={(e) => setCidade(e.target.value)}
-                              placeholder="Pinhais"
-                              className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                            />
-                            <datalist id="gema-store-cities">
-                              {COMMON_CITIES.map((city) => (
-                                <option key={city} value={city} />
-                              ))}
-                            </datalist>
-                          </div>
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-bold text-[#5C645E]">
-                              Bairro *
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              value={bairro}
-                              onChange={(e) => setBairro(e.target.value)}
-                              placeholder="Centro"
-                              className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                            />
-                          </div>
+                        <div className="col-span-3 space-y-1">
+                          <label className="block text-[11px] font-bold text-[#5C645E]">
+                            Número
+                          </label>
+                          <input
+                            type="text"
+                            value={numero}
+                            onChange={(e) => setNumero(e.target.value)}
+                            placeholder="120"
+                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                          />
                         </div>
-                        {matchedFee && (
-                          <p className="text-[11px] text-[#166534] font-semibold">
-                            Referência de frete para {matchedFee.bairro_ou_regiao}:{' '}
-                            {matchedFee.valor_taxa === 0
-                              ? 'Grátis'
-                              : formatBRL(matchedFee.valor_taxa)}{' '}
-                            (confirmado pela equipe)
-                          </p>
-                        )}
-                      </section>
-                    )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-bold text-[#5C645E]">
+                            Cidade *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            list="gema-store-cities"
+                            value={cidade}
+                            onChange={(e) => setCidade(e.target.value)}
+                            placeholder="Pinhais"
+                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                          />
+                          <datalist id="gema-store-cities">
+                            {COMMON_CITIES.map((city) => (
+                              <option key={city} value={city} />
+                            ))}
+                          </datalist>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-bold text-[#5C645E]">
+                            Bairro *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={bairro}
+                            onChange={(e) => setBairro(e.target.value)}
+                            placeholder="Centro"
+                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                          />
+                        </div>
+                      </div>
+                      {matchedFee && (
+                        <p className="text-[11px] text-[#166534] font-semibold">
+                          Referência de frete para {matchedFee.bairro_ou_regiao}:{' '}
+                          {matchedFee.valor_taxa === 0
+                            ? 'Grátis'
+                            : formatBRL(matchedFee.valor_taxa)}{' '}
+                          (confirmado antes da entrega)
+                        </p>
+                      )}
+                    </section>
 
                     {/* 5. Forma de Pagamento (informativa) */}
                     <section className="space-y-2">
                       <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        {formaEntrega === 'rota' ? '5.' : '4.'} Forma de Pagamento (informativa)
+                        5. Forma de Pagamento (informativa)
                       </h3>
                       <div className="grid grid-cols-3 gap-2">
                         {(
@@ -1166,7 +1159,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     <div className="p-3.5 rounded-2xl bg-[#F4EEF8] border border-[#DFD2EA] flex items-start gap-2.5 text-xs text-[#3B184B]">
                       <Lock className="w-4 h-4 shrink-0 mt-0.5" />
                       <p className="leading-relaxed">
-                        <strong>Você não precisa pagar nada agora!</strong> O pagamento só é feito no momento da entrega (ou após confirmarmos o pedido com você).
+                        <strong>Sem pagamento antecipado!</strong> Você só paga na entrega (Dinheiro, Cartão ou Pix).
                       </p>
                     </div>
 
