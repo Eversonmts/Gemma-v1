@@ -33,14 +33,14 @@ function formatDDMM(iso: string): string {
 }
 
 function getCurrentMonthBoundsISO(): { start: string; end: string } {
-  const now = new Date();
-  const year = now.getFullYear();
-  const monthIdx = now.getMonth();
-  const monthStr = String(monthIdx + 1).padStart(2, '0');
-  const lastDay = new Date(year, monthIdx + 1, 0).getDate();
+  const today = getHojeLocalISO();
+  const [yStr, mStr] = today.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const lastDay = new Date(Date.UTC(year, month, 0, 15, 0, 0)).getUTCDate();
   return {
-    start: `${year}-${monthStr}-01`,
-    end: `${year}-${monthStr}-${String(lastDay).padStart(2, '0')}`,
+    start: `${yStr}-${mStr}-01`,
+    end: `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`,
   };
 }
 

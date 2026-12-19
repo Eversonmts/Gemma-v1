@@ -1,4 +1,10 @@
 import { Produto } from '../types/gema';
+import {
+  formatDateToServerISO,
+  getAgoraServidor,
+  getHojeServidorISO,
+  SERVER_TIME_TIMEZONE,
+} from './serverTime';
 
 export function formatBRL(value: number | null | undefined): string {
   const num = Number(value) || 0;
@@ -18,11 +24,7 @@ export function formatMoneyNumber(value: number | null | undefined): string {
 }
 
 export function getHojeLocalISO(): string {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return getHojeServidorISO();
 }
 
 export function getOntemLocalISO(): string {
@@ -37,10 +39,7 @@ export function extractLocalISODate(raw: string | null | undefined): string {
   }
   const d = new Date(trimmed);
   if (!Number.isNaN(d.getTime())) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    return formatDateToServerISO(d);
   }
   const prefixMatch = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
   return prefixMatch ? prefixMatch[1] : '';
@@ -62,9 +61,8 @@ export function formatarDataBR(dataStr: string | null | undefined): string {
     }
     return trimmed;
   }
-  const dia = String(d.getDate()).padStart(2, '0');
-  const mes = String(d.getMonth() + 1).padStart(2, '0');
-  const ano = d.getFullYear();
+  const iso = formatDateToServerISO(d);
+  const [ano, mes, dia] = iso.split('-');
   return `${dia}/${mes}/${ano}`;
 }
 
@@ -121,43 +119,46 @@ export function todayISO(): string {
 }
 
 export function shiftISO(dateISO: string, deltaDays: number): string {
-  const clean = extractLocalISODate(dateISO);
+  const clean = extractLocalISODate(dateISO) || getHojeServidorISO();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
   const base = match
-    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-    : new Date();
-  base.setDate(base.getDate() + deltaDays);
-  const y = base.getFullYear();
-  const m = String(base.getMonth() + 1).padStart(2, '0');
-  const day = String(base.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 15, 0, 0))
+    : getAgoraServidor();
+  base.setUTCDate(base.getUTCDate() + deltaDays);
+  return formatDateToServerISO(base);
 }
 
 export function getPeriodRange(period: 'hoje' | 'semana' | 'mes'): { start: string; end: string } {
-  const now = new Date();
-  const toISO = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  };
-
-  const end = toISO(now);
+  const end = getHojeServidorISO();
 
   if (period === 'hoje') {
     return { start: end, end };
   }
 
+  const [yStr, mStr, dStr] = end.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+
   if (period === 'semana') {
-    const d = new Date(now);
-    const dayOfWeek = d.getDay();
-    const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-    d.setDate(d.getDate() - diffToMonday);
-    return { start: toISO(d), end };
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: SERVER_TIME_TIMEZONE,
+      weekday: 'short',
+    }).format(new Date(Date.UTC(y, m - 1, d, 15, 0, 0)));
+    const map: Record<string, number> = {
+      Mon: 0,
+      Tue: 1,
+      Wed: 2,
+      Thu: 3,
+      Fri: 4,
+      Sat: 5,
+      Sun: 6,
+    };
+    const diffToMonday = map[weekday] ?? 0;
+    return { start: shiftISO(end, -diffToMonday), end };
   }
 
-  const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  return { start: toISO(firstOfMonth), end };
+  return { start: `${yStr}-${mStr}-01`, end };
 }
 
 export function cleanPhoneDigits(phone: string | null | undefined): string {

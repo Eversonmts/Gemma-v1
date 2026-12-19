@@ -21,6 +21,7 @@ import {
   getOrderEffectiveDateISO,
 } from './format';
 import { supabase } from './supabase';
+import { getAgoraServidor } from './serverTime';
 
 export interface FechamentoApiResult<T> {
   ok: boolean;
@@ -169,7 +170,7 @@ export function normalizeFechamentoMensagem(raw: Record<string, any>): Fechament
 
   return {
     id: String(raw.id || ''),
-    created_at: String(raw.created_at || new Date().toISOString()),
+    created_at: String(raw.created_at || getAgoraServidor().toISOString()),
     fechamento_id: String(raw.fechamento_id || ''),
     autor_id: raw.autor_id ? String(raw.autor_id) : raw.remetente_id ? String(raw.remetente_id) : null,
     autor_nome: String(raw.autor_nome || raw.remetente_nome || 'Equipe').trim() || 'Equipe',
@@ -471,7 +472,7 @@ export async function aprovarAssinarFechamento(params: {
       };
     }
 
-    const nowISO = new Date().toISOString();
+    const nowISO = getAgoraServidor().toISOString();
     const { data, error } = await supabase
       .from('fechamentos_semanais_vendedor')
       .update({

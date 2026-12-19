@@ -42,9 +42,14 @@ import {
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
-  getHojeLocalISO,
   shiftISO,
 } from './lib/format';
+import {
+  getDataFormatadaHeader,
+  getHojeServidorISO,
+  iniciarSincronizacaoHoraServidor,
+  subscribeServerTimeSync,
+} from './lib/serverTime';
 import {
   getNotificationPermissionState,
   isSoundEnabled,
@@ -305,6 +310,7 @@ export default function App() {
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [equipeMenuExpanded, setEquipeMenuExpanded] = useState(true);
   const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
+  const [serverTimeTick, setServerTimeTick] = useState(0);
 
   useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen || isMobileDrawerOpen);
 
@@ -1122,6 +1128,17 @@ export default function App() {
   }, [currentUser?.perfil, loadAdminClosingAlerts]);
 
   useEffect(() => {
+    const unsubscribe = subscribeServerTimeSync(() => {
+      setServerTimeTick((n) => n + 1);
+    });
+    const stopSync = iniciarSincronizacaoHoraServidor();
+    return () => {
+      unsubscribe();
+      stopSync();
+    };
+  }, []);
+
+  useEffect(() => {
     if (currentUser?.perfil === 'admin') {
       void loadAdminClosingAlerts();
     }
@@ -1200,28 +1217,14 @@ export default function App() {
     };
   }, []);
 
-  const todayLocalISO = getHojeLocalISO();
+  const todayLocalISO = useMemo(() => getHojeServidorISO(), [serverTimeTick]);
 
   const headerDateCardLabel = useMemo(() => {
-    if (!globalOrderDateFilter) {
-      return 'Todas as datas';
+    if (!globalOrderDateFilter || globalOrderDateFilter === todayLocalISO) {
+      return getDataFormatadaHeader();
     }
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(globalOrderDateFilter);
-    if (!match) return formatarDataBR(globalOrderDateFilter);
-    const localMidday = new Date(
-      Number(match[1]),
-      Number(match[2]) - 1,
-      Number(match[3]),
-      12,
-      0,
-      0
-    );
-    const rawWeekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(
-      localMidday
-    );
-    const weekday = rawWeekday.charAt(0).toUpperCase() + rawWeekday.slice(1);
-    return `${weekday}, ${formatarDataBR(globalOrderDateFilter)}`;
-  }, [globalOrderDateFilter]);
+    return getDataFormatadaHeader(globalOrderDateFilter);
+  }, [globalOrderDateFilter, todayLocalISO, serverTimeTick]);
 
   if (publicChatRoute && recoveryMode === 'none') {
     return (

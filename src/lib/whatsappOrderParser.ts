@@ -90,7 +90,7 @@ function resolveRelativeDateISO(text: string): string | null {
   if (dmy) {
     const day = Number(dmy[1]);
     const month = Number(dmy[2]);
-    let year = dmy[3] ? Number(dmy[3]) : new Date().getFullYear();
+    let year = dmy[3] ? Number(dmy[3]) : Number(today.slice(0, 4));
     if (year < 100) year += 2000;
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;

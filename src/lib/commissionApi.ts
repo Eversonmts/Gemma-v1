@@ -19,6 +19,7 @@ import {
   getOrderEffectiveDateISO,
 } from './format';
 import { supabase } from './supabase';
+import { getAgoraServidor } from './serverTime';
 
 export interface CommissionApiResult<T> {
   ok: boolean;
@@ -59,7 +60,7 @@ export function getThursdayCycleRange(refDateISO?: string): {
   const baseStr = extractLocalISODate(refDateISO) || getHojeLocalISO();
   const [y, m, d] = baseStr.split('-').map(Number);
   const base =
-    y && m && d ? new Date(y, m - 1, d, 12, 0, 0) : new Date();
+    y && m && d ? new Date(y, m - 1, d, 12, 0, 0) : getAgoraServidor();
   const dayOfWeek = base.getDay(); // 0=Dom ... 4=Qui ... 6=Sab
   const daysSinceThursday = (dayOfWeek - 4 + 7) % 7;
 

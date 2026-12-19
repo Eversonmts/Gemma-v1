@@ -20,7 +20,9 @@ import {
   getHojeLocalISO,
   getOrderEffectiveDateISO,
   getPeriodRange,
+  shiftISO,
 } from '../lib/format';
+import { SERVER_TIME_TIMEZONE } from '../lib/serverTime';
 import {
   EMPTY_FINANCEIRO_SALDOS,
   fetchFinanceiroExtrato,
@@ -87,16 +89,21 @@ function getLastNDays(
   n: number
 ): Array<{ iso: string; shortLabel: string; fullLabel: string }> {
   const days: Array<{ iso: string; shortLabel: string; fullLabel: string }> = [];
-  const weekdayFmt = new Intl.DateTimeFormat('pt-BR', { weekday: 'short' });
-  const fullFmt = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short' });
+  const weekdayFmt = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: SERVER_TIME_TIMEZONE,
+    weekday: 'short',
+  });
+  const fullFmt = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: SERVER_TIME_TIMEZONE,
+    day: '2-digit',
+    month: 'short',
+  });
 
-  const now = new Date();
+  const todayISO = getHojeLocalISO();
   for (let i = n - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const iso = `${yyyy}-${mm}-${dd}`;
+    const iso = shiftISO(todayISO, -i);
+    const [yyyy, mm, dd] = iso.split('-').map(Number);
+    const d = new Date(Date.UTC(yyyy, mm - 1, dd, 15, 0, 0));
     const wk = weekdayFmt.format(d).replace('.', '');
     days.push({
       iso,
