@@ -10,6 +10,19 @@ export interface FetchPedidosCompletosOptions {
 }
 
 /**
+ * Executa a RPC `limpar_datas_pedidos_atrasados` no Supabase antes da leitura
+ * da lista de pedidos para que pendentes com data anterior ao dia atual
+ * retornem imediatamente para a Fila Imediata (hoje).
+ */
+export async function limparDatasPedidosAtrasados(): Promise<void> {
+  try {
+    await supabase.rpc('limpar_datas_pedidos_atrasados');
+  } catch {
+    // Fallback silencioso: não bloqueia carregamento se a RPC estiver indisponível
+  }
+}
+
+/**
  * Fetches orders exclusively from the `vw_pedidos_completos` view (with
  * automatic enrichment of `pedido_itens` / `clientes` if the view exposes
  * flat columns rather than nested JSON arrays, and a graceful fallback to

@@ -28,6 +28,7 @@ import {
   formatOrderMacroAddress,
   getOrderAddressParts,
   getOrderEffectiveDateISO,
+  getOrderQuantitySummary,
   isFutureScheduledDate,
 } from '../lib/format';
 import { useBodyScrollLock } from '../lib/scrollLock';
@@ -132,27 +133,7 @@ function buildItemsAndUnits(
     .map((it) => `${it.quantidade}x ${it.produto_nome}`)
     .join(' + ');
 
-  let totalRealUnits = 0;
-  for (const it of items) {
-    const qty = Math.max(0, Number(it.quantidade) || 0);
-    let multiplier = 1;
-    if (it.produto_id && productUnitsById?.has(it.produto_id)) {
-      multiplier = Math.max(1, productUnitsById.get(it.produto_id) || 1);
-    } else {
-      const kitMatch = /\bkit\b(?:\s+com)?\s+0*(\d+)/i.exec(it.produto_nome || '');
-      if (kitMatch) {
-        multiplier = Math.max(1, Number(kitMatch[1]) || 1);
-      }
-    }
-    totalRealUnits += qty * multiplier;
-  }
-
-  const unitsLabel =
-    totalRealUnits > 0
-      ? totalRealUnits === 1
-        ? '1 unid.'
-        : `${totalRealUnits} unid.`
-      : null;
+  const { label: unitsLabel } = getOrderQuantitySummary(order, productUnitsById);
 
   return { itemsText, unitsLabel };
 }

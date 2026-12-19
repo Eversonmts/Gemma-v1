@@ -15,10 +15,11 @@ import {
 import { supabase } from '../lib/supabase';
 import {
   extractLocalISODate,
+  formatActiveScheduleLabel,
   formatBRL,
-  formatScheduleLabel,
   getHojeLocalISO,
   getOrderEffectiveDateISO,
+  getOrderQuantitySummary,
   getPeriodRange,
   shiftISO,
 } from '../lib/format';
@@ -41,7 +42,10 @@ import {
   resolveCommissionOrderDateISO,
   resolveSellerTier,
 } from '../lib/commissionApi';
-import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
+import {
+  fetchPedidosCompletos,
+  limparDatasPedidosAtrasados,
+} from '../lib/pedidosViewApi';
 import {
   ComissaoFaixa,
   ComissaoPagamento,
@@ -183,6 +187,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           setCommissionFaixas([]);
           return;
         }
+        await limparDatasPedidosAtrasados();
         const [ordersRes, cyclesRes, paymentsRes, faixasRes] = await Promise.all([
           fetchPedidosCompletos({
             orderBy: 'created_desc',
@@ -216,6 +221,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         return;
       }
 
+      await limparDatasPedidosAtrasados();
       const [ordersRes, productsRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
         fetchPedidosCompletos({
           orderBy: 'queue',
@@ -422,6 +428,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       (sum, o) => sum + (Number(o.valor_total) || 0),
       0
     );
+    const faturamentoFiadoPeriodo = periodDeliveredOrders.reduce((sum, o) => {
+      const isFiado = o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
+      return isFiado ? sum + (Number(o.valor_total) || 0) : sum;
+    }, 0);
+    const faturamentoRecebidoPeriodo = Math.max(
+      0,
+      faturamentoPeriodo - faturamentoFiadoPeriodo
+    );
 
     const orderStatusById = new Map<string, OrderStatus>();
     for (const o of orders) {
@@ -448,13 +462,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     const hasCashEntries = periodExtrato.length > 0;
-    const estimatedProfitPeriodo = periodDeliveredOrders.reduce(
-      (sum, o) => sum + (Number(o.lucro_estimado) || 0),
-      0
-    );
-    const lucroLiquidoPeriodo = hasCashEntries
-      ? entradasPeriodo - saidasPeriodo
-      : estimatedProfitPeriodo;
+    const saldoCaixaPeriodo = entradasPeriodo - saidasPeriodo;
 
     // Active orders across queue (Pendente + Em Rota + Próxima)
     const pendentesAll = orders.filter((o) => o.status === 'pendente');
@@ -482,24 +490,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
     const todayActiveDispatchCount = todayActiveDispatchOrders.length;
 
-    const productMap = new Map<string, ProductDispatchSpec>();
+    const productUnitsById = new Map<string, number>();
     for (const prod of products) {
-      productMap.set(prod.id, prod);
+      const mult =
+        prod.tipo_produto === 'kit'
+          ? Math.max(1, Number(prod.quantidade_por_kit) || 1)
+          : 1;
+      productUnitsById.set(prod.id, mult);
     }
     const todayUnitsCount = todayActiveDispatchOrders.reduce((sum, o) => {
-      const items = o.pedido_itens || [];
-      return (
-        sum +
-        items.reduce((itemSum, it) => {
-          const qty = Number(it.quantidade) || 0;
-          const spec = it.produto_id ? productMap.get(it.produto_id) : undefined;
-          const mult =
-            spec?.tipo_produto === 'kit'
-              ? Math.max(1, Number(spec.quantidade_por_kit) || 1)
-              : 1;
-          return itemSum + qty * mult;
-        }, 0)
-      );
+      return sum + getOrderQuantitySummary(o, productUnitsById).totalUnidadesFisicas;
     }, 0);
 
     // Ranking rápido dos vendedores no período selecionado
@@ -536,8 +536,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     return {
       faturamentoPeriodo,
+      faturamentoRecebidoPeriodo,
+      faturamentoFiadoPeriodo,
       periodOrdersCount: periodDeliveredOrders.length,
-      lucroLiquidoPeriodo,
+      saldoCaixaPeriodo,
       entradasPeriodo,
       saidasPeriodo,
       hasCashEntries,
@@ -551,6 +553,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       entreguesHoje,
       todayActiveDispatchCount,
       todayUnitsCount,
+      productUnitsById,
       upcomingQueue,
       sellerRanking,
       resellersWithDebt,
@@ -759,23 +762,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Resumo Financeiro (desligado por padrão) */}
           {dashboardPrefs.resumo_financeiro && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => onOpenOrders?.('entregue')}
                 className="p-3 rounded-xl gema-gradient text-white text-left space-y-1 gema-card-shadow cursor-pointer transition-transform active:scale-[0.99] min-w-0"
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-semibold text-white/85 truncate">
-                    Faturamento ({PERIOD_LABELS[period]})
+                  <span className="text-[11px] font-semibold text-white/90 truncate">
+                    Faturamento (Entregues · {PERIOD_LABELS[period]})
                   </span>
                   <DollarSign className="w-4 h-4 text-white/80 shrink-0" />
                 </div>
                 <p className="font-mono-num text-base font-bold text-white truncate">
                   {formatBRL(adminSummary.faturamentoPeriodo)}
                 </p>
-                <p className="text-[10px] text-white/75 truncate">
-                  {adminSummary.periodOrdersCount} entregue(s) no período
+                <p className="text-[10px] text-white/85 leading-snug">
+                  {formatBRL(adminSummary.faturamentoRecebidoPeriodo)} recebido •{' '}
+                  {formatBRL(adminSummary.faturamentoFiadoPeriodo)} em fiado
                 </p>
               </button>
 
@@ -786,11 +790,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="text-[11px] font-semibold text-muted truncate">
-                    Lucro Líquido ({PERIOD_LABELS[period]})
+                    Saldo de Caixa ({PERIOD_LABELS[period]})
                   </span>
                   <TrendingUp
                     className={`w-4 h-4 shrink-0 ${
-                      adminSummary.lucroLiquidoPeriodo >= 0
+                      adminSummary.saldoCaixaPeriodo >= 0
                         ? 'text-emerald-600 dark:text-emerald-400'
                         : 'text-rose-600 dark:text-rose-400'
                     }`}
@@ -798,19 +802,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
                 <p
                   className={`font-mono-num text-base font-bold truncate ${
-                    adminSummary.lucroLiquidoPeriodo >= 0
+                    adminSummary.saldoCaixaPeriodo >= 0
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-rose-600 dark:text-rose-400'
                   }`}
                 >
-                  {formatBRL(adminSummary.lucroLiquidoPeriodo)}
+                  {formatBRL(adminSummary.saldoCaixaPeriodo)}
                 </p>
-                <p className="text-[10px] text-muted truncate font-mono-num">
+                <p className="text-[10px] text-muted leading-snug font-mono-num">
                   {adminSummary.hasCashEntries
-                    ? `+${formatBRL(adminSummary.entradasPeriodo)} / -${formatBRL(
+                    ? `+${formatBRL(adminSummary.entradasPeriodo)} recebidas − ${formatBRL(
                         adminSummary.saidasPeriodo
-                      )}`
-                    : 'Margem dos pedidos entregues'}
+                      )} pagas`
+                    : 'Sem entradas/saídas no caixa neste período'}
                 </p>
               </button>
             </div>
@@ -824,7 +828,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 if (canOpenClientsOrFiado) onOpenResellers();
                 else if (canSeeFinance) onOpenFinance?.();
               }}
-              className="w-full p-3 rounded-xl bg-surface border border-border hover:border-amber-400/60 flex items-center justify-between gap-2 gema-card-shadow cursor-pointer transition-colors min-w-0"
+              className="w-full p-3 rounded-xl bg-surface border border-amber-500/40 hover:border-amber-400 flex items-center justify-between gap-2 gema-card-shadow cursor-pointer transition-colors min-w-0"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
@@ -832,8 +836,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <p className="text-xs font-bold text-ink truncate">
                     Total a Receber (Fiado)
                   </p>
-                  <p className="text-[10px] text-muted truncate">
-                    {adminSummary.resellersWithDebt} cliente(s) em aberto
+                  <p className="text-[10px] text-muted leading-snug">
+                    {adminSummary.resellersWithDebt} cliente(s) em aberto • Incluído no faturamento entregue, mas ainda fora do caixa
                   </p>
                 </div>
               </div>
@@ -926,10 +930,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         : o.status === 'em_rota'
                           ? 'Em Rota'
                           : 'Pendente';
-                    const itemCount = (o.pedido_itens || []).reduce(
-                      (acc, it) => acc + (Number(it.quantidade) || 0),
-                      0
+                    const qtySummary = getOrderQuantitySummary(
+                      o,
+                      adminSummary.productUnitsById
                     );
+                    const bairroLabel = o.cliente_bairro || o.clientes?.bairro || 'Sem bairro';
 
                     return (
                       <li
@@ -950,9 +955,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             )}
                           </div>
                           <p className="text-[10px] text-muted truncate pl-3.5">
-                            {o.clientes?.bairro || 'Sem bairro'}
-                            {itemCount > 0 ? ` · ${itemCount} unid.` : ''} ·{' '}
-                            {formatScheduleLabel(o.data_entrega)}
+                            {bairroLabel}
+                            {qtySummary.label ? ` · ${qtySummary.label}` : ''} ·{' '}
+                            {formatActiveScheduleLabel(o.data_entrega)}
                           </p>
                         </div>
                         <div className="flex flex-col items-end gap-0.5 shrink-0">

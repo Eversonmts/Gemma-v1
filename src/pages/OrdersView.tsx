@@ -41,7 +41,10 @@ import {
   fetchFinanceiroResultadoEntregas,
   syncDeliveredOrderDeliveryCost,
 } from '../lib/financeApi';
-import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
+import {
+  fetchPedidosCompletos,
+  limparDatasPedidosAtrasados,
+} from '../lib/pedidosViewApi';
 import { useBodyScrollLock } from '../lib/scrollLock';
 import {
   FinanceiroResultadoEntrega,
@@ -365,6 +368,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       setLoading(true);
     }
     try {
+      await limparDatasPedidosAtrasados();
       const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes] = await Promise.all([
         fetchPedidosCompletos({
           entregadorId: isDriver && currentUser?.id ? currentUser.id : null,

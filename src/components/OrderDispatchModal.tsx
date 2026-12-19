@@ -97,12 +97,16 @@ export function matchesDispatchDate(
     return getOrderEffectiveDateISO(order) === targetDate;
   }
 
-  // Pedidos ativos sem data_entrega agendada pertencem à fila imediata de Hoje
-  if (!order.data_entrega) {
+  // Pedidos ativos sem data_entrega agendada ou com data atrasada pertencem à fila imediata de Hoje
+  const iso = extractLocalISODate(order.data_entrega);
+  if (!iso) {
     return isTargetToday;
   }
+  if (isTargetToday && order.status !== 'cancelado' && iso < today) {
+    return true;
+  }
 
-  return extractLocalISODate(order.data_entrega) === targetDate;
+  return iso === targetDate;
 }
 
 function resolveCityAndBairro(order: Pedido): {

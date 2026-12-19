@@ -98,6 +98,16 @@ export function formatScheduleLabel(dateStr: string | null | undefined): string 
   return formatarDataBR(dateStr);
 }
 
+/**
+ * Para pedidos ativos (pendente/em_rota/proxima), datas ausentes ou anteriores
+ * à data oficial de hoje são exibidas como "Fila imediata (hoje)".
+ */
+export function formatActiveScheduleLabel(dateStr: string | null | undefined): string {
+  const iso = extractLocalISODate(dateStr);
+  if (!iso || iso < getHojeLocalISO()) return 'Fila imediata (hoje)';
+  return formatarDataBR(iso);
+}
+
 export function isFutureScheduledDate(dateStr: string | null | undefined): boolean {
   const iso = extractLocalISODate(dateStr);
   if (!iso) return false;
@@ -429,5 +439,89 @@ export function resolveRootProductSpec(
     rootId: product.id,
     rootProduct: product,
     multiplier: 1,
+  };
+}
+
+export interface OrderQuantitySummary {
+  totalVolumes: number;
+  totalUnidadesFisicas: number;
+  hasKit: boolean;
+  label: string | null;
+}
+
+/**
+ * Padroniza a exibição de volumes/kits vs unidades físicas de um pedido,
+ * priorizando `total_volumes` e `total_unidades_fisicas` vindos da view
+ * `vw_pedidos_completos` e usando `pedido_itens` + catálogo como fallback.
+ */
+export function getOrderQuantitySummary(
+  order: {
+    total_volumes?: number | null;
+    total_unidades_fisicas?: number | null;
+    pedido_itens?: Array<{
+      produto_id?: string | null;
+      produto_nome?: string | null;
+      quantidade?: number | null;
+    }> | null;
+  },
+  productUnitsById?: Map<string, number>
+): OrderQuantitySummary {
+  const items = order.pedido_itens || [];
+  let computedVolumes = 0;
+  let computedPhysical = 0;
+
+  for (const it of items) {
+    const qty = Math.max(0, Number(it.quantidade) || 0);
+    if (qty <= 0) continue;
+    computedVolumes += qty;
+
+    let multiplier = 1;
+    if (it.produto_id && productUnitsById?.has(it.produto_id)) {
+      multiplier = Math.max(1, productUnitsById.get(it.produto_id) || 1);
+    } else {
+      const kitMatch = /\bkit\b(?:\s+com)?\s+0*(\d+)/i.exec(it.produto_nome || '');
+      if (kitMatch) {
+        multiplier = Math.max(1, Number(kitMatch[1]) || 1);
+      }
+    }
+    computedPhysical += qty * multiplier;
+  }
+
+  const hasViewVolumes =
+    order.total_volumes !== null &&
+    order.total_volumes !== undefined &&
+    Number.isFinite(Number(order.total_volumes)) &&
+    Number(order.total_volumes) >= 0;
+  const hasViewPhysical =
+    order.total_unidades_fisicas !== null &&
+    order.total_unidades_fisicas !== undefined &&
+    Number.isFinite(Number(order.total_unidades_fisicas)) &&
+    Number(order.total_unidades_fisicas) >= 0;
+
+  const totalVolumes = hasViewVolumes
+    ? Math.max(0, Math.round(Number(order.total_volumes)))
+    : computedVolumes;
+  const totalUnidadesFisicas = hasViewPhysical
+    ? Math.max(0, Math.round(Number(order.total_unidades_fisicas)))
+    : computedPhysical;
+
+  const hasKit = totalVolumes > 0 && totalUnidadesFisicas > totalVolumes;
+
+  let label: string | null = null;
+  if (hasKit) {
+    const kitWord = totalVolumes === 1 ? 'kit' : 'kits';
+    label = `${totalVolumes} ${kitWord} (${totalUnidadesFisicas} unid.)`;
+  } else if (totalUnidadesFisicas > 0) {
+    label = `${totalUnidadesFisicas} unid.`;
+  } else if (totalVolumes > 0) {
+    const kitWord = totalVolumes === 1 ? 'kit' : 'kits';
+    label = `${totalVolumes} ${kitWord}`;
+  }
+
+  return {
+    totalVolumes,
+    totalUnidadesFisicas,
+    hasKit,
+    label,
   };
 }

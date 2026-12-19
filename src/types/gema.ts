@@ -166,6 +166,8 @@ export interface Pedido {
   lucro_estimado: number;
   data_entrega: string | null;
   observacoes: string | null;
+  total_volumes?: number | null;
+  total_unidades_fisicas?: number | null;
   pedido_itens?: PedidoItem[];
   clientes?: Pick<
     Cliente,
