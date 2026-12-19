@@ -322,7 +322,8 @@ export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
       taxa_entrega_padrao: Math.max(
         0,
         Number(
-          row.taxa_entrega_padrao_fallback ??
+          row.taxa_entrega_padrao ??
+            row.taxa_entrega_padrao_fallback ??
             local.taxa_entrega_padrao ??
             DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
         ) || 0
@@ -352,16 +353,22 @@ export async function saveStorefrontSettings(
   writeLocalSettings(next);
 
   try {
+    const safeTaxaPadrao = Math.max(
+      0,
+      Number(Number(next.taxa_entrega_padrao ?? DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao).toFixed(2))
+    );
+
     const corePayload: Record<string, any> = {
       id: 1,
       nome_atendente: next.nome_loja.trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
       foto_perfil_url: next.logo_url.trim() || null,
       telefone_contato: next.whatsapp_contato.trim() || null,
-      taxa_entrega_padrao_fallback: Math.max(0, Number(next.taxa_entrega_padrao) || 0),
+      taxa_entrega_padrao_fallback: safeTaxaPadrao,
     };
 
     const fullPayload: Record<string, any> = {
       ...corePayload,
+      taxa_entrega_padrao: safeTaxaPadrao,
       slogan: next.slogan.trim() || null,
       banner_url: next.banner_url.trim() || null,
       loja_ativa: next.loja_ativa,
@@ -375,6 +382,12 @@ export async function saveStorefrontSettings(
 
     if (error) {
       if (isMissingColumnOrSchemaError(error)) {
+        const retryWithPadrao = await supabase
+          .from('configuracao_atendimento_ia')
+          .upsert({ ...corePayload, taxa_entrega_padrao: safeTaxaPadrao }, { onConflict: 'id' });
+        if (!retryWithPadrao.error) {
+          return { ok: true, data: next };
+        }
         const retry = await supabase
           .from('configuracao_atendimento_ia')
           .upsert(corePayload, { onConflict: 'id' });
@@ -692,7 +705,16 @@ export async function submitPublicStorefrontOrder(
         }, 0)
         .toFixed(2)
     );
-    const taxaEntrega = Math.max(0, Number(input.taxaEntrega) || 0);
+    const taxaEntrega = Math.max(
+      0,
+      Number(
+        (
+          input.taxaEntrega !== undefined && Number.isFinite(Number(input.taxaEntrega))
+            ? Number(input.taxaEntrega)
+            : DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
+        ).toFixed(2)
+      )
+    );
     const valorTotal = Number((valorProdutos + taxaEntrega).toFixed(2));
     const lucroEstimado = Number((valorProdutos - custoTotal).toFixed(2));
 
@@ -706,7 +728,7 @@ export async function submitPublicStorefrontOrder(
     const obsParts = [
       `Pedido via Loja Virtual (${input.isResellerMode ? 'Revenda' : 'Consumidor Final'})`,
       'Entrega: Motoboy ou Uber Moto (até 2 dias, sem retirada)',
-      'Taxa padrão ref.: R$ 15,00',
+      `Taxa de entrega aplicada: R$ ${taxaEntrega.toFixed(2).replace('.', ',')}`,
       `Pagamento na entrega: ${payLabel}`,
       input.vendedorNome ? `Link vendedor: ${input.vendedorNome}` : null,
     ].filter(Boolean);

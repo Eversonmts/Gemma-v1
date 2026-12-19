@@ -38,6 +38,7 @@ import {
   saveTaxaEntregaBairro,
   saveWhatsappTemplates,
   SellerChatLinkItem,
+  sortTaxasEntrega,
   TaxaEntregaBairro,
   WhatsAppTemplateKey,
 } from '../lib/publicChatApi';
@@ -52,7 +53,7 @@ import {
   resetDashboardPrefs,
   saveDashboardPrefs,
 } from '../lib/dashboardPrefs';
-import { formatBRL } from '../lib/format';
+import { COMMON_CITIES, formatBRL } from '../lib/format';
 import { UsuarioEquipe } from '../types/gema';
 import {
   SupabaseErrorAlert,
@@ -101,7 +102,7 @@ const SETTINGS_TABS: Array<{
   },
   {
     key: 'taxas',
-    label: 'Taxas por Bairro',
+    label: 'Taxas de Entrega',
     shortLabel: 'Taxas',
     icon: <MapPin className="w-3.5 h-3.5 shrink-0" />,
   },
@@ -196,13 +197,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const waProximaRef = useRef<HTMLTextAreaElement | null>(null);
   const waEntregueRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Neighborhood fees
+  // Delivery fees by city & neighborhood (taxas_entrega_bairros)
   const [taxas, setTaxas] = useState<TaxaEntregaBairro[]>([]);
+  const [newCidade, setNewCidade] = useState('');
   const [newBairro, setNewBairro] = useState('');
   const [newTaxaValor, setNewTaxaValor] = useState('');
   const [editingTaxaId, setEditingTaxaId] = useState<string | null>(null);
+  const [editingCidadeNome, setEditingCidadeNome] = useState('');
   const [editingBairroNome, setEditingBairroNome] = useState('');
   const [editingBairroValor, setEditingBairroValor] = useState('');
+  const [editingTaxaAtivo, setEditingTaxaAtivo] = useState(true);
+  const [taxaFormError, setTaxaFormError] = useState<string | null>(null);
   const [savingTaxa, setSavingTaxa] = useState(false);
   const [deletingTaxaId, setDeletingTaxaId] = useState<string | null>(null);
 
@@ -508,9 +513,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleAddTaxa = async (e: React.FormEvent) => {
     e.preventDefault();
+    setTaxaFormError(null);
+    const cleanCidade = newCidade.trim();
+    const cleanBairro = newBairro.trim();
     const valorNum = Number(String(newTaxaValor || '0').replace(',', '.'));
-    if (!newBairro.trim()) {
-      toast.error('Informe o nome do bairro ou região.');
+    if (!cleanCidade) {
+      toast.error('Informe a cidade (obrigatório).');
       return;
     }
     if (!Number.isFinite(valorNum) || valorNum < 0) {
@@ -520,38 +528,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     setSavingTaxa(true);
     const res = await saveTaxaEntregaBairro({
-      bairro_ou_regiao: newBairro,
-      valor_taxa: valorNum,
+      cidade: cleanCidade,
+      bairro: cleanBairro,
+      valor: valorNum,
+      ativo: true,
     });
     setSavingTaxa(false);
 
     if (!res.ok || !res.data) {
-      setErrorState(
-        res.error || { message: 'Não foi possível adicionar a taxa do bairro.', details: null }
-      );
+      const msg =
+        res.error?.message || 'Não foi possível adicionar a taxa de entrega.';
+      if (msg.includes('Já existe uma taxa cadastrada')) {
+        setTaxaFormError(msg);
+        toast.error(msg);
+      } else {
+        setErrorState(res.error || { message: msg, details: null });
+      }
       return;
     }
 
-    setTaxas((prev) =>
-      [...prev, res.data!].sort((a, b) =>
-        a.bairro_ou_regiao.localeCompare(b.bairro_ou_regiao, 'pt-BR')
-      )
-    );
+    setTaxas((prev) => sortTaxasEntrega([...prev, res.data!]));
+    setNewCidade('');
     setNewBairro('');
     setNewTaxaValor('');
-    toast.success(`Taxa para "${res.data.bairro_ou_regiao}" adicionada!`);
+    const label = res.data.bairro
+      ? `${res.data.cidade} — ${res.data.bairro}`
+      : `${res.data.cidade} (Toda a cidade)`;
+    toast.success(`Taxa para "${label}" adicionada!`);
   };
 
   const handleStartEditTaxa = (item: TaxaEntregaBairro) => {
+    setTaxaFormError(null);
     setEditingTaxaId(item.id);
-    setEditingBairroNome(item.bairro_ou_regiao);
-    setEditingBairroValor(item.valor_taxa > 0 ? String(item.valor_taxa) : '');
+    setEditingCidadeNome(item.cidade || '');
+    setEditingBairroNome(item.bairro || '');
+    setEditingBairroValor(item.valor >= 0 ? String(item.valor) : '');
+    setEditingTaxaAtivo(item.ativo !== false);
   };
 
   const handleSaveEditTaxa = async (id: string) => {
+    setTaxaFormError(null);
+    const cleanCidade = editingCidadeNome.trim();
+    const cleanBairro = editingBairroNome.trim();
     const valorNum = Number(String(editingBairroValor || '0').replace(',', '.'));
-    if (!editingBairroNome.trim()) {
-      toast.error('O nome do bairro não pode ficar vazio.');
+    if (!cleanCidade) {
+      toast.error('A cidade é obrigatória.');
       return;
     }
     if (!Number.isFinite(valorNum) || valorNum < 0) {
@@ -562,25 +583,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSavingTaxa(true);
     const res = await saveTaxaEntregaBairro({
       id,
-      bairro_ou_regiao: editingBairroNome,
-      valor_taxa: valorNum,
+      cidade: cleanCidade,
+      bairro: cleanBairro,
+      valor: valorNum,
+      ativo: editingTaxaAtivo,
     });
     setSavingTaxa(false);
 
     if (!res.ok || !res.data) {
-      setErrorState(
-        res.error || { message: 'Não foi possível atualizar a taxa.', details: null }
-      );
+      const msg = res.error?.message || 'Não foi possível atualizar a taxa.';
+      if (msg.includes('Já existe uma taxa cadastrada')) {
+        setTaxaFormError(msg);
+        toast.error(msg);
+      } else {
+        setErrorState(res.error || { message: msg, details: null });
+      }
       return;
     }
 
     setTaxas((prev) =>
-      prev
-        .map((t) => (t.id === id ? res.data! : t))
-        .sort((a, b) => a.bairro_ou_regiao.localeCompare(b.bairro_ou_regiao, 'pt-BR'))
+      sortTaxasEntrega(prev.map((t) => (t.id === id ? res.data! : t)))
     );
     setEditingTaxaId(null);
     toast.success('Taxa atualizada!');
+  };
+
+  const handleToggleTaxaAtivo = async (item: TaxaEntregaBairro) => {
+    const nextAtivo = item.ativo === false;
+    setSavingTaxa(true);
+    const res = await saveTaxaEntregaBairro({
+      id: item.id,
+      cidade: item.cidade || item.bairro_ou_regiao,
+      bairro: item.bairro || '',
+      valor: item.valor,
+      ativo: nextAtivo,
+    });
+    setSavingTaxa(false);
+
+    if (!res.ok || !res.data) {
+      toast.error(res.error?.message || 'Não foi possível alterar o status da taxa.');
+      return;
+    }
+
+    setTaxas((prev) =>
+      sortTaxasEntrega(prev.map((t) => (t.id === item.id ? res.data! : t)))
+    );
+    toast.success(nextAtivo ? 'Taxa ativada!' : 'Taxa desativada.');
   };
 
   const handleDeleteTaxa = async (item: TaxaEntregaBairro) => {
@@ -590,13 +638,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     if (!res.ok) {
       setErrorState(
-        res.error || { message: 'Erro ao remover taxa do bairro.', details: null }
+        res.error || { message: 'Erro ao remover taxa de entrega.', details: null }
       );
       return;
     }
 
     setTaxas((prev) => prev.filter((t) => t.id !== item.id));
-    toast.success(`Taxa de "${item.bairro_ou_regiao}" removida.`);
+    toast.success(
+      `Taxa de "${
+        item.cidade
+          ? item.bairro
+            ? `${item.cidade} — ${item.bairro}`
+            : item.cidade
+          : item.bairro_ou_regiao
+      }" removida.`
+    );
   };
 
   const handleCopyLink = async (key: string, url: string, label: string) => {
@@ -794,7 +850,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       onClick={() => setActiveTab('taxas')}
                       className="text-[10px] font-bold text-primary hover:underline cursor-pointer"
                     >
-                      Taxas por bairro →
+                      Gerenciar por cidade/bairro →
                     </button>
                   </div>
                   <input
@@ -992,7 +1048,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {slogan.trim() || 'Sítio & Produção Colonial • Direto do Produtor'}
                       </p>
                       <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#166534] text-[10px] font-bold">
-                        <span>✓ Entrega em até 2 dias • Taxa padrão R$ 15,00</span>
+                        <span>
+                          ✓ Entrega em até 2 dias • Taxa padrão{' '}
+                          {formatBRL(
+                            Number(String(taxaFallbackInput || '15').replace(',', '.')) || 15
+                          )}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1542,24 +1603,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </form>
       )}
 
-      {/* TAB 4: TAXAS POR BAIRRO */}
+      {/* TAB 4: TAXAS DE ENTREGA (CIDADE / BAIRRO) */}
       {!loading && activeTab === 'taxas' && (
         <div className="space-y-3">
-          {/* Fallback Default Fee */}
+          {/* Default Store Delivery Fee */}
           <GemaCard padding="sm" className="space-y-2.5">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void persistStoreAndAiConfig('Taxa padrão fallback atualizada!');
+                void persistStoreAndAiConfig('Taxa de entrega padrão atualizada!');
               }}
               className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5"
             >
               <div className="flex-1 min-w-0 space-y-1">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
-                  Taxa de Entrega Padrão (Fallback)
+                  Taxa de Entrega Padrão (R$)
                 </label>
                 <p className="text-[11px] text-muted">
-                  Aplicada automaticamente quando o bairro do cliente não estiver cadastrado abaixo.
+                  Salva em <code className="font-mono text-[10px]">configuracao_atendimento_ia.taxa_entrega_padrao</code>. Aplicada automaticamente quando a cidade e o bairro não tiverem regra específica abaixo.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -1587,7 +1648,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </form>
           </GemaCard>
 
-          {/* Neighborhood Fees CRUD */}
+          {/* City & Neighborhood Fees CRUD */}
           <GemaCard padding="sm" className="space-y-3">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
               <div className="flex items-center gap-2 min-w-0">
@@ -1596,49 +1657,91 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-ink truncate">
-                    Taxas por Bairro (`taxas_entrega_bairros`)
+                    Taxas por Cidade e Bairro
                   </h2>
                   <p className="text-[11px] text-muted">
-                    {taxas.length} {taxas.length === 1 ? 'região' : 'regiões'} cadastradas
+                    {taxas.length} {taxas.length === 1 ? 'regra cadastrada' : 'regras cadastradas'} • Prioridade: Cidade + Bairro → Cidade → Taxa padrão
                   </p>
                 </div>
               </div>
             </div>
 
             <form onSubmit={handleAddTaxa} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <input
-                type="text"
-                value={newBairro}
-                onChange={(e) => setNewBairro(e.target.value)}
-                placeholder="Bairro ou região (ex: Centro)"
-                className="sm:col-span-6 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
-              />
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                inputMode="decimal"
-                value={newTaxaValor}
-                onChange={(e) => setNewTaxaValor(e.target.value)}
-                placeholder="Taxa (Ex: 8,00)"
-                className="sm:col-span-3 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
-              />
-              <Button
-                type="submit"
-                variant="primary"
-                loading={savingTaxa}
-                leftIcon={<Plus className="w-4 h-4" />}
-                className="sm:col-span-3 h-10"
-              >
-                Adicionar
-              </Button>
+              <div className="sm:col-span-4 space-y-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-muted">
+                  Cidade *
+                </label>
+                <input
+                  type="text"
+                  list="gema-taxas-common-cities"
+                  value={newCidade}
+                  onChange={(e) => {
+                    setNewCidade(e.target.value);
+                    if (taxaFormError) setTaxaFormError(null);
+                  }}
+                  placeholder="Ex: São José dos Pinhais"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                />
+                <datalist id="gema-taxas-common-cities">
+                  {COMMON_CITIES.map((city) => (
+                    <option key={city} value={city} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="sm:col-span-4 space-y-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-muted">
+                  Bairro (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={newBairro}
+                  onChange={(e) => {
+                    setNewBairro(e.target.value);
+                    if (taxaFormError) setTaxaFormError(null);
+                  }}
+                  placeholder="Vazio = toda a cidade"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                />
+              </div>
+              <div className="sm:col-span-2 space-y-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-muted">
+                  Valor (R$) *
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={newTaxaValor}
+                  onChange={(e) => setNewTaxaValor(e.target.value)}
+                  placeholder="20,00"
+                  className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                />
+              </div>
+              <div className="sm:col-span-2 flex items-end">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={savingTaxa}
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  className="w-full h-10"
+                >
+                  Adicionar Taxa
+                </Button>
+              </div>
             </form>
+
+            {taxaFormError && (
+              <div className="px-3 py-2 rounded-xl border border-amber-400/50 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200 text-xs font-semibold">
+                {taxaFormError}
+              </div>
+            )}
 
             {taxas.length === 0 ? (
               <div className="p-4 rounded-xl bg-surface-2 border border-dashed border-border text-xs text-muted text-center">
-                Nenhum bairro cadastrado ainda. Usando fallback de{' '}
+                Nenhuma cidade ou bairro cadastrado ainda. Usando a taxa padrão de{' '}
                 <strong className="text-ink">
-                  {formatBRL(Number(String(taxaFallbackInput || '0').replace(',', '.')) || 0)}
+                  {formatBRL(Number(String(taxaFallbackInput || '15').replace(',', '.')) || 0)}
                 </strong>
                 .
               </div>
@@ -1646,18 +1749,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
                 {taxas.map((item) => {
                   const isEditing = editingTaxaId === item.id;
+                  const isActive = item.ativo !== false;
                   return (
                     <div
                       key={item.id}
-                      className="px-3 py-2 bg-surface flex items-center justify-between gap-2"
+                      className={`px-3 py-2.5 flex items-center justify-between gap-2 ${
+                        isActive ? 'bg-surface' : 'bg-surface-2/60 opacity-75'
+                      }`}
                     >
                       {isEditing ? (
                         <div className="flex-1 flex flex-wrap items-center gap-2">
                           <input
                             type="text"
+                            list="gema-taxas-common-cities"
+                            value={editingCidadeNome}
+                            onChange={(e) => {
+                              setEditingCidadeNome(e.target.value);
+                              if (taxaFormError) setTaxaFormError(null);
+                            }}
+                            placeholder="Cidade *"
+                            className="flex-1 min-w-[140px] h-9 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-sm text-ink"
+                          />
+                          <input
+                            type="text"
                             value={editingBairroNome}
-                            onChange={(e) => setEditingBairroNome(e.target.value)}
-                            className="flex-1 min-w-[120px] h-9 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-sm text-ink"
+                            onChange={(e) => {
+                              setEditingBairroNome(e.target.value);
+                              if (taxaFormError) setTaxaFormError(null);
+                            }}
+                            placeholder="Bairro (vazio = toda cidade)"
+                            className="flex-1 min-w-[140px] h-9 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-sm text-ink"
                           />
                           <input
                             type="number"
@@ -1669,6 +1790,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             placeholder="0,00"
                             className="w-24 h-9 px-2.5 rounded-lg bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink"
                           />
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink px-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingTaxaAtivo}
+                              onChange={(e) => setEditingTaxaAtivo(e.target.checked)}
+                              className="accent-primary"
+                            />
+                            Ativa
+                          </label>
                           <button
                             type="button"
                             onClick={() => void handleSaveEditTaxa(item.id)}
@@ -1679,7 +1809,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setEditingTaxaId(null)}
+                            onClick={() => {
+                              setEditingTaxaId(null);
+                              setTaxaFormError(null);
+                            }}
                             className="h-8 px-2 rounded-lg bg-surface-2 text-muted text-xs font-semibold cursor-pointer"
                           >
                             Cancelar
@@ -1687,17 +1820,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </div>
                       ) : (
                         <>
-                          <p className="text-xs sm:text-sm font-semibold text-ink truncate">
-                            {item.bairro_ou_regiao}
-                          </p>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-xs sm:text-sm font-bold text-ink truncate">
+                                {item.cidade || item.bairro_ou_regiao}
+                              </p>
+                              {item.cidade && (
+                                item.bairro ? (
+                                  <span className="text-xs font-medium text-muted truncate">
+                                    • {item.bairro}
+                                  </span>
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-primary-soft text-primary text-[10px] font-bold">
+                                    Toda a cidade
+                                  </span>
+                                )
+                              )}
+                              {!isActive && (
+                                <span className="px-1.5 py-0.5 rounded bg-surface-2 text-muted text-[10px] font-bold">
+                                  Inativa
+                                </span>
+                              )}
+                            </div>
+                          </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <span className="text-xs sm:text-sm font-bold font-mono-num text-primary mr-1">
-                              {formatBRL(item.valor_taxa)}
+                              {formatBRL(item.valor)}
                             </span>
                             <button
                               type="button"
+                              onClick={() => void handleToggleTaxaAtivo(item)}
+                              disabled={savingTaxa}
+                              className={`h-7 px-2 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                                isActive
+                                  ? 'border-emerald-500/30 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100'
+                                  : 'border-border text-muted bg-surface-2 hover:text-ink'
+                              }`}
+                            >
+                              {isActive ? 'Ativa' : 'Ativar'}
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleStartEditTaxa(item)}
-                              aria-label={`Editar ${item.bairro_ou_regiao}`}
+                              aria-label={`Editar ${item.cidade || item.bairro_ou_regiao}`}
                               className="p-1.5 rounded-lg text-muted hover:text-ink hover:bg-surface-2 cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -1706,7 +1871,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               type="button"
                               onClick={() => void handleDeleteTaxa(item)}
                               disabled={deletingTaxaId === item.id}
-                              aria-label={`Excluir ${item.bairro_ou_regiao}`}
+                              aria-label={`Excluir ${item.cidade || item.bairro_ou_regiao}`}
                               className="p-1.5 rounded-lg text-muted hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer disabled:opacity-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

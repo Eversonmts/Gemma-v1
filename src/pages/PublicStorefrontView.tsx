@@ -29,7 +29,11 @@ import {
   formatBRL,
   getProductAvailableStock,
 } from '../lib/format';
-import { TaxaEntregaBairro } from '../lib/publicChatApi';
+import {
+  calcularTaxaEntregaRPC,
+  DeliveryFeeOrigin,
+  TaxaEntregaBairro,
+} from '../lib/publicChatApi';
 import {
   DEFAULT_STOREFRONT_SETTINGS,
   fetchPublicStorefrontContext,
@@ -46,14 +50,6 @@ interface PublicStorefrontViewProps {
 type InformativePayment = 'dinheiro' | 'cartao' | 'pix';
 type CatalogFilter = 'inicio' | 'kits' | 'avulsos';
 type InfoModalKind = null | 'entregas' | 'informacoes';
-
-function normalizeNeighborhood(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
 
 export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   sellerSlug = null,
@@ -95,9 +91,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{
     pedidoId: string;
+    produtos: number;
+    taxaEntrega: number;
     total: number;
     itensCount: number;
   } | null>(null);
+
+  // Taxa de entrega dinâmica (começa sempre com taxa_entrega_padrao da loja)
+  const [taxaEntrega, setTaxaEntrega] = useState<number>(
+    DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
+  );
+  const [taxaOrigem, setTaxaOrigem] = useState<DeliveryFeeOrigin>('padrao');
+  const [taxaLabel, setTaxaLabel] = useState<string>('taxa padrão');
+  const [calculatingFee, setCalculatingFee] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -110,11 +116,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     })
       .then((res) => {
         if (!active) return;
+        const activeFees = (res.deliveryFees || []).filter((f) => f.ativo !== false);
         setSettings(res.settings);
         setSeller(res.seller);
         setAllProducts(res.allProducts);
         setProducts(res.visibleProducts);
-        setDeliveryFees(res.deliveryFees || []);
+        setDeliveryFees(activeFees);
+        setTaxaEntrega(Math.max(0, Number(res.settings.taxa_entrega_padrao) || 0));
+        setTaxaOrigem('padrao');
+        setTaxaLabel('taxa padrão');
         setBannerError(false);
         setLogoError(false);
         if (res.error) {
@@ -133,6 +143,45 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       active = false;
     };
   }, [sellerSlug, isResellerMode]);
+
+  // Busca dinâmica em cascata via RPC calcular_taxa_entrega (debounce ~400ms)
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    const defaultFee = Math.max(0, Number(settings.taxa_entrega_padrao) || 0);
+
+    if (!cidade.trim() && !bairro.trim()) {
+      setTaxaEntrega(defaultFee);
+      setTaxaOrigem('padrao');
+      setTaxaLabel('taxa padrão');
+      setCalculatingFee(false);
+      return;
+    }
+
+    setCalculatingFee(true);
+    const timer = setTimeout(() => {
+      calcularTaxaEntregaRPC({
+        p_cidade: cidade,
+        p_bairro: bairro,
+        fallbackFee: defaultFee,
+        cachedFees: deliveryFees,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setTaxaEntrega(Math.max(0, Number(res.valor) || 0));
+          setTaxaOrigem(res.origem);
+          setTaxaLabel(res.label);
+        })
+        .finally(() => {
+          if (!cancelled) setCalculatingFee(false);
+        });
+    }, 400);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [loading, cidade, bairro, settings.taxa_entrega_padrao, deliveryFees]);
 
   const filteredProducts = useMemo(() => {
     if (activeFilter === 'kits') {
@@ -167,17 +216,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     [selectedItems]
   );
 
-  // Sugestão informativa de taxa baseada no bairro digitado
-  const matchedFee = useMemo(() => {
-    const target = normalizeNeighborhood(bairro);
-    if (!target || deliveryFees.length === 0) return null;
-    return (
-      deliveryFees.find((fee) => {
-        const feeNorm = normalizeNeighborhood(fee.bairro_ou_regiao);
-        return feeNorm === target || target.includes(feeNorm) || feeNorm.includes(target);
-      }) || null
-    );
-  }, [bairro, deliveryFees]);
+  const totalComEntrega = useMemo(
+    () => Number((subtotal + Math.max(0, Number(taxaEntrega) || 0)).toFixed(2)),
+    [subtotal, taxaEntrega]
+  );
+
+  const defaultFeeFormatted = useMemo(
+    () => formatBRL(Math.max(0, Number(settings.taxa_entrega_padrao) || 0)),
+    [settings.taxa_entrega_padrao]
+  );
 
   const whatsappDigits = useMemo(() => {
     const digits = cleanPhoneDigits(settings.whatsapp_contato || '');
@@ -255,6 +302,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
     setSubmitting(true);
     try {
+      const feeRes = await calcularTaxaEntregaRPC({
+        p_cidade: cidade,
+        p_bairro: bairro,
+        fallbackFee: Math.max(0, Number(settings.taxa_entrega_padrao) || 0),
+        cachedFees: deliveryFees,
+      });
+      const finalTaxa = Math.max(0, Number(feeRes.valor) || 0);
+      setTaxaEntrega(finalTaxa);
+      setTaxaOrigem(feeRes.origem);
+      setTaxaLabel(feeRes.label);
+
       const res = await submitPublicStorefrontOrder({
         nome,
         telefone,
@@ -268,7 +326,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         isResellerMode,
         items: selectedItems,
         allProducts,
-        taxaEntrega: 0,
+        taxaEntrega: finalTaxa,
       });
 
       if (!res.ok || !res.data) {
@@ -280,6 +338,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
       setConfirmation({
         pedidoId: res.data.pedidoId,
+        produtos: subtotal,
+        taxaEntrega: finalTaxa,
         total: res.data.total,
         itensCount: totalItemsCount,
       });
@@ -354,8 +414,22 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     {confirmation.itensCount}
                   </span>
                 </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#5C645E]">Produtos</span>
+                  <span className="font-mono font-semibold text-[#1F2421]">
+                    {formatBRL(confirmation.produtos)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#5C645E]">Taxa de entrega</span>
+                  <span className="font-mono font-semibold text-[#1F2421]">
+                    {confirmation.taxaEntrega === 0
+                      ? 'Grátis'
+                      : formatBRL(confirmation.taxaEntrega)}
+                  </span>
+                </div>
                 <div className="flex items-center justify-between gap-2 border-t border-[#EAE5DC] pt-2">
-                  <span className="font-bold text-[#1F2421]">Valor dos produtos</span>
+                  <span className="font-bold text-[#1F2421]">Total</span>
                   <span className="font-mono text-base font-extrabold text-[#15803D]">
                     {formatBRL(confirmation.total)}
                   </span>
@@ -446,7 +520,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
                 <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#DCFCE7] text-[#166534] text-xs font-bold">
                   <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>Entrega em até 2 dias • Taxa padrão R$ 15,00</span>
+                  <span>Entrega em até 2 dias • Taxa padrão {defaultFeeFormatted}</span>
                 </div>
               </div>
 
@@ -679,7 +753,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     </span>
                   </p>
                   <p className="text-[10px] sm:text-[11px] text-center text-white/80 leading-tight">
-                    Entrega em até 2 dias (motoboy ou Uber Moto) • Taxa padrão: R$ 15,00
+                    Entrega em até 2 dias (motoboy ou Uber Moto) • Produtos {formatBRL(subtotal)} + Entrega {taxaEntrega === 0 ? 'Grátis' : formatBRL(taxaEntrega)}
                   </p>
 
                   <button
@@ -692,7 +766,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   >
                     <ShoppingBag className="w-4 h-4 shrink-0" />
                     <span className="truncate">
-                      Ver Pedido / Finalizar • {formatBRL(subtotal)}
+                      Ver Pedido / Finalizar • {formatBRL(totalComEntrega)}
                     </span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
@@ -750,7 +824,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </span>
                           </p>
                           <p className="leading-relaxed">
-                            <strong>Taxa de entrega:</strong> Taxa padrão: <strong>R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                            <strong>Taxa de entrega:</strong> Taxa padrão: <strong>{defaultFeeFormatted}</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
                           </p>
                           <p className="leading-relaxed font-semibold">
                             <strong>Observação:</strong> Não trabalhamos com retirada no local.
@@ -759,15 +833,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-[#5C645E]">
-                            <span>Taxas por Bairro</span>
+                            <span>Taxas por Cidade / Bairro</span>
                             <span className="text-[#15803D] font-mono">
-                              Padrão: R$ 15,00
+                              Padrão: {defaultFeeFormatted}
                             </span>
                           </div>
 
                           {deliveryFees.length === 0 ? (
                             <p className="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] text-xs text-[#5C645E]">
-                              Taxa padrão: <strong>R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                              Taxa padrão: <strong>{defaultFeeFormatted}</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
                             </p>
                           ) : (
                             <div className="rounded-2xl border border-[#EAE5DC] divide-y divide-[#EAE5DC] max-h-60 overflow-y-auto">
@@ -777,12 +851,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                   className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
                                 >
                                   <span className="font-semibold text-[#1F2421] truncate">
-                                    {fee.bairro_ou_regiao}
+                                    {fee.cidade
+                                      ? fee.bairro
+                                        ? `${fee.cidade} • ${fee.bairro}`
+                                        : `${fee.cidade} (Toda a cidade)`
+                                      : fee.bairro_ou_regiao}
                                   </span>
                                   <span className="font-mono font-bold text-[#15803D] shrink-0">
-                                    {fee.valor_taxa === 0
+                                    {fee.valor === 0
                                       ? 'Grátis'
-                                      : formatBRL(fee.valor_taxa)}
+                                      : formatBRL(fee.valor)}
                                   </span>
                                 </div>
                               ))}
@@ -830,7 +908,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             <strong className="text-[#1F2421]">Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
                           </p>
                           <p className="leading-relaxed">
-                            <strong className="text-[#1F2421]">Taxa de entrega:</strong> Taxa padrão: <strong className="text-[#1F2421]">R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                            <strong className="text-[#1F2421]">Taxa de entrega:</strong> Taxa padrão: <strong className="text-[#1F2421]">{defaultFeeFormatted}</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
                           </p>
                           <p className="leading-relaxed font-semibold text-[#1F2421]">
                             Não trabalhamos com retirada no local.
@@ -872,7 +950,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         Finalizar Pedido
                       </h2>
                       <p className="text-[11px] text-white/80 truncate">
-                        {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'itens'} · Subtotal {formatBRL(subtotal)}
+                        {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'itens'} · Total {formatBRL(totalComEntrega)}
                       </p>
                     </div>
                     <button
@@ -948,15 +1026,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         <div className="px-3.5 py-2.5 space-y-1 bg-white rounded-b-2xl">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-bold text-[#1F2421]">
-                              Subtotal dos produtos
+                              Produtos
                             </span>
-                            <span className="text-base font-mono font-extrabold text-[#15803D]">
+                            <span className="text-sm font-mono font-extrabold text-[#15803D]">
                               {formatBRL(subtotal)}
                             </span>
                           </div>
-                          <p className="text-[11px] text-[#5C645E] leading-snug">
-                            Taxa padrão de entrega: <strong className="text-[#1F2421]">R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
-                          </p>
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#5C645E]">
+                            <span>
+                              Taxa de Entrega ({calculatingFee ? 'calculando...' : taxaLabel})
+                            </span>
+                            <span className="font-mono font-bold text-[#1F2421]">
+                              {taxaEntrega === 0 ? 'Grátis' : formatBRL(taxaEntrega)}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </section>
@@ -1010,7 +1093,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           <strong>Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
                         </p>
                         <p className="leading-relaxed">
-                          <strong>Taxa de entrega:</strong> Taxa padrão: <strong>R$ 15,00</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
+                          <strong>Taxa de entrega:</strong> Taxa padrão: <strong>{defaultFeeFormatted}</strong> (calculada automaticamente para sua cidade/bairro abaixo).
                         </p>
                         <p className="leading-relaxed font-semibold">
                           <strong>Observação:</strong> Não trabalhamos com retirada no local.
@@ -1085,15 +1168,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           />
                         </div>
                       </div>
-                      {matchedFee && (
-                        <p className="text-[11px] text-[#166534] font-semibold">
-                          Referência de frete para {matchedFee.bairro_ou_regiao}:{' '}
-                          {matchedFee.valor_taxa === 0
-                            ? 'Grátis'
-                            : formatBRL(matchedFee.valor_taxa)}{' '}
-                          (confirmado antes da entrega)
-                        </p>
-                      )}
+                      <p className="text-[11px] text-[#166534] font-semibold">
+                        {calculatingFee
+                          ? 'Calculando taxa de entrega para sua região...'
+                          : `Taxa de entrega aplicada: ${
+                              taxaEntrega === 0 ? 'Grátis' : formatBRL(taxaEntrega)
+                            } (${taxaLabel})`}
+                      </p>
                     </section>
 
                     {/* 5. Forma de Pagamento (informativa) */}
@@ -1169,7 +1250,48 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </div>
                     )}
 
-                    {/* 7. Botão Enviar Pedido */}
+                    {/* 7. Resumo Final (Produtos + Taxa de Entrega + Total) */}
+                    <section className="p-3.5 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#5C645E]">
+                        <span className="font-semibold">Produtos</span>
+                        <span className="font-mono font-bold text-[#1F2421]">
+                          {formatBRL(subtotal)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#5C645E]">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="font-semibold">Taxa de Entrega</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              taxaOrigem === 'padrao'
+                                ? 'bg-[#EAE5DC] text-[#5C645E]'
+                                : 'bg-[#DCFCE7] text-[#166534]'
+                            }`}
+                          >
+                            {calculatingFee
+                              ? 'calculando...'
+                              : taxaOrigem === 'bairro'
+                                ? 'específica da região'
+                                : taxaOrigem === 'cidade'
+                                  ? 'taxa da cidade'
+                                  : 'taxa padrão'}
+                          </span>
+                        </div>
+                        <span className="font-mono font-bold text-[#1F2421] shrink-0">
+                          {taxaEntrega === 0 ? 'Grátis' : formatBRL(taxaEntrega)}
+                        </span>
+                      </div>
+                      <div className="pt-2 border-t border-[#DFD8CC] flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-[#1F2421]">
+                          Total
+                        </span>
+                        <span className="text-lg font-mono font-extrabold text-[#15803D]">
+                          {formatBRL(totalComEntrega)}
+                        </span>
+                      </div>
+                    </section>
+
+                    {/* 8. Botão Enviar Pedido */}
                     <button
                       type="submit"
                       disabled={submitting || selectedItems.length === 0}
@@ -1177,7 +1299,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     >
                       <ShoppingBag className="w-4 h-4" />
                       <span>
-                        {submitting ? 'Enviando pedido...' : 'Enviar Pedido'}
+                        {submitting
+                          ? 'Enviando pedido...'
+                          : `Enviar Pedido • ${formatBRL(totalComEntrega)}`}
                       </span>
                     </button>
                   </form>

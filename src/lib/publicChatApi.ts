@@ -46,8 +46,23 @@ export interface ConfiguracaoAtendimentoIA {
 
 export interface TaxaEntregaBairro {
   id: string;
+  cidade: string;
+  bairro: string;
+  valor: number;
+  ativo: boolean;
+  /** Alias legado para compatibilidade com componentes antigos */
   bairro_ou_regiao: string;
+  /** Alias legado para compatibilidade com componentes antigos */
   valor_taxa: number;
+}
+
+export type DeliveryFeeOrigin = 'bairro' | 'cidade' | 'padrao';
+
+export interface CalculatedDeliveryFeeResult {
+  valor: number;
+  origem: DeliveryFeeOrigin;
+  label: string;
+  usedRpc: boolean;
 }
 
 export interface CatalogoPublicoChatItem {
@@ -250,7 +265,11 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
       DEFAULT_CHAT_CONFIG.prompt_instrucoes_vendas,
     taxa_entrega_padrao_fallback: Math.max(
       0,
-      Number(raw.taxa_entrega_padrao_fallback ?? DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback) || 0
+      Number(
+        raw.taxa_entrega_padrao ??
+          raw.taxa_entrega_padrao_fallback ??
+          DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback
+      ) || 0
     ),
     whatsapp_loja: phone,
     msg_whatsapp_aprovado: rawAprovado,
@@ -321,6 +340,11 @@ export async function saveAdminChatConfig(
         : {}),
     });
 
+    const safeDefaultFee = Math.max(
+      0,
+      Number(Number(input.taxa_entrega_padrao_fallback || 0).toFixed(2))
+    );
+
     const corePayload = {
       id: 1,
       nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
@@ -331,14 +355,12 @@ export async function saveAdminChatConfig(
         input.mensagem_boas_vindas.trim() || DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
       prompt_instrucoes_vendas:
         input.prompt_instrucoes_vendas.trim() || DEFAULT_SALES_PROMPT,
-      taxa_entrega_padrao_fallback: Math.max(
-        0,
-        Number(Number(input.taxa_entrega_padrao_fallback || 0).toFixed(2))
-      ),
+      taxa_entrega_padrao_fallback: safeDefaultFee,
     };
 
     const extendedPayload = {
       ...corePayload,
+      taxa_entrega_padrao: safeDefaultFee,
       slogan: cleanSlogan,
       modelo_ia: cleanModel,
     };
@@ -350,13 +372,28 @@ export async function saveAdminChatConfig(
       .single();
 
     if (error && isMissingColumnError(error)) {
-      const retry = await supabase
+      const retryWithPadrao = await supabase
         .from('configuracao_atendimento_ia')
-        .upsert([corePayload], { onConflict: 'id' })
+        .upsert([{ ...corePayload, taxa_entrega_padrao: safeDefaultFee }], {
+          onConflict: 'id',
+        })
         .select('*')
         .single();
-      data = retry.data;
-      error = retry.error;
+      if (!retryWithPadrao.error) {
+        data = retryWithPadrao.data;
+        error = null;
+      } else if (isMissingColumnError(retryWithPadrao.error)) {
+        const retry = await supabase
+          .from('configuracao_atendimento_ia')
+          .upsert([corePayload], { onConflict: 'id' })
+          .select('*')
+          .single();
+        data = retry.data;
+        error = retry.error;
+      } else {
+        data = retryWithPadrao.data;
+        error = retryWithPadrao.error;
+      }
     }
 
     if (error) {
@@ -665,88 +702,208 @@ export function renderOrderWhatsAppMessage(
   );
 }
 
+function normalizeRegionText(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function isDuplicateTaxaError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '').toLowerCase();
+  const details = String(err?.details || '').toLowerCase();
+  return (
+    code === '23505' ||
+    msg.includes('idx_taxas_cidade_bairro_unico') ||
+    details.includes('idx_taxas_cidade_bairro_unico') ||
+    msg.includes('duplicate key')
+  );
+}
+
+export function normalizeTaxaRow(row: Record<string, any>): TaxaEntregaBairro {
+  const cidade = String(row.cidade ?? '').trim();
+  const bairro = String(row.bairro ?? '').trim();
+  const legacyLabel = String(row.bairro_ou_regiao ?? '').trim();
+  const valor = Math.max(
+    0,
+    Number(row.valor ?? row.valor_taxa ?? row.taxa ?? 0) || 0
+  );
+  const ativo = typeof row.ativo === 'boolean' ? row.ativo : true;
+
+  let displayLabel = legacyLabel;
+  if (!displayLabel) {
+    if (cidade && bairro) displayLabel = `${cidade} — ${bairro}`;
+    else if (cidade) displayLabel = `${cidade} (Toda a cidade)`;
+    else displayLabel = bairro || 'Região';
+  }
+
+  return {
+    id: String(row.id),
+    cidade,
+    bairro,
+    valor,
+    ativo,
+    bairro_ou_regiao: displayLabel,
+    valor_taxa: valor,
+  };
+}
+
+export function sortTaxasEntrega(list: TaxaEntregaBairro[]): TaxaEntregaBairro[] {
+  return [...list].sort((a, b) => {
+    const cityCmp = (a.cidade || a.bairro_ou_regiao).localeCompare(
+      b.cidade || b.bairro_ou_regiao,
+      'pt-BR'
+    );
+    if (cityCmp !== 0) return cityCmp;
+    if (!a.bairro && b.bairro) return -1;
+    if (a.bairro && !b.bairro) return 1;
+    return (a.bairro || '').localeCompare(b.bairro || '', 'pt-BR');
+  });
+}
+
 export async function fetchTaxasEntregaBairros(): Promise<
   PublicChatApiResult<TaxaEntregaBairro[]>
 > {
   try {
     const { data, error } = await supabase
       .from('taxas_entrega_bairros')
-      .select('*')
-      .order('bairro_ou_regiao', { ascending: true });
+      .select('*');
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
     }
 
-    const normalized = ((data || []) as Record<string, any>[]).map((row) => ({
-      id: String(row.id),
-      bairro_ou_regiao: String(row.bairro_ou_regiao ?? row.bairro ?? ''),
-      valor_taxa: Math.max(0, Number(row.valor_taxa ?? row.taxa ?? 0) || 0),
-    }));
+    const normalized = sortTaxasEntrega(
+      ((data || []) as Record<string, any>[]).map(normalizeTaxaRow)
+    );
 
     return { ok: true, data: normalized };
   } catch (err: any) {
     return {
       ok: false,
-      error: extractSupabaseError(err, 'Erro ao carregar taxas por bairro.'),
+      error: extractSupabaseError(err, 'Erro ao carregar taxas de entrega.'),
     };
   }
 }
 
 export async function saveTaxaEntregaBairro(input: {
   id?: string;
-  bairro_ou_regiao: string;
-  valor_taxa: number;
+  cidade?: string;
+  bairro?: string;
+  valor?: number;
+  ativo?: boolean;
+  /** Campos legados aceitos para compatibilidade */
+  bairro_ou_regiao?: string;
+  valor_taxa?: number;
 }): Promise<PublicChatApiResult<TaxaEntregaBairro>> {
-  const bairro = input.bairro_ou_regiao.trim();
-  if (!bairro) {
+  const isModernPayload = input.cidade !== undefined || input.valor !== undefined;
+  const cleanCidade = String(input.cidade ?? '').trim();
+  const cleanBairro = String(
+    input.bairro !== undefined ? input.bairro : input.bairro_ou_regiao ?? ''
+  ).trim();
+  const cleanValor = Math.max(
+    0,
+    Number(
+      Number(
+        input.valor !== undefined ? input.valor : input.valor_taxa ?? 0
+      ).toFixed(2)
+    ) || 0
+  );
+  const cleanAtivo = typeof input.ativo === 'boolean' ? input.ativo : true;
+
+  if (isModernPayload) {
+    if (!cleanCidade) {
+      return {
+        ok: false,
+        error: { message: 'Informe a cidade (campo obrigatório).', details: null },
+      };
+    }
+  } else if (!cleanBairro) {
     return {
       ok: false,
       error: { message: 'Informe o nome do bairro ou região.', details: null },
     };
   }
 
-  const valor = Math.max(0, Number(Number(input.valor_taxa || 0).toFixed(2)));
+  const modernRecord: Record<string, any> = {
+    cidade: cleanCidade,
+    bairro: cleanBairro,
+    valor: cleanValor,
+    ativo: cleanAtivo,
+  };
+
+  const legacyRecord: Record<string, any> = {
+    bairro_ou_regiao: cleanBairro || cleanCidade,
+    valor_taxa: cleanValor,
+  };
 
   try {
-    if (input.id) {
-      const { data, error } = await supabase
+    const runWrite = async (payload: Record<string, any>) => {
+      if (input.id) {
+        return supabase
+          .from('taxas_entrega_bairros')
+          .update(payload)
+          .eq('id', input.id)
+          .select('*')
+          .single();
+      }
+      return supabase
         .from('taxas_entrega_bairros')
-        .update({ bairro_ou_regiao: bairro, valor_taxa: valor })
-        .eq('id', input.id)
+        .insert([payload])
         .select('*')
         .single();
+    };
 
-      if (error) return { ok: false, error: extractSupabaseError(error) };
+    let res = await runWrite(isModernPayload ? modernRecord : legacyRecord);
+
+    if (res.error && isDuplicateTaxaError(res.error)) {
       return {
-        ok: true,
-        data: {
-          id: String((data as any).id),
-          bairro_ou_regiao: String((data as any).bairro_ou_regiao),
-          valor_taxa: Number((data as any).valor_taxa) || 0,
+        ok: false,
+        error: {
+          message: 'Já existe uma taxa cadastrada para essa cidade e bairro.',
+          details: null,
         },
       };
     }
 
-    const { data, error } = await supabase
-      .from('taxas_entrega_bairros')
-      .insert([{ bairro_ou_regiao: bairro, valor_taxa: valor }])
-      .select('*')
-      .single();
+    if (res.error && isModernPayload && isMissingColumnError(res.error)) {
+      const retryLegacy = await runWrite(legacyRecord);
+      if (retryLegacy.error) {
+        if (isDuplicateTaxaError(retryLegacy.error)) {
+          return {
+            ok: false,
+            error: {
+              message: 'Já existe uma taxa cadastrada para essa cidade e bairro.',
+              details: null,
+            },
+          };
+        }
+        return { ok: false, error: extractSupabaseError(retryLegacy.error) };
+      }
+      res = retryLegacy;
+    } else if (res.error) {
+      return { ok: false, error: extractSupabaseError(res.error) };
+    }
 
-    if (error) return { ok: false, error: extractSupabaseError(error) };
     return {
       ok: true,
-      data: {
-        id: String((data as any).id),
-        bairro_ou_regiao: String((data as any).bairro_ou_regiao),
-        valor_taxa: Number((data as any).valor_taxa) || 0,
-      },
+      data: normalizeTaxaRow((res.data || {}) as Record<string, any>),
     };
   } catch (err: any) {
+    if (isDuplicateTaxaError(err)) {
+      return {
+        ok: false,
+        error: {
+          message: 'Já existe uma taxa cadastrada para essa cidade e bairro.',
+          details: null,
+        },
+      };
+    }
     return {
       ok: false,
-      error: extractSupabaseError(err, 'Erro ao salvar taxa de bairro.'),
+      error: extractSupabaseError(err, 'Erro ao salvar taxa de entrega.'),
     };
   }
 }
@@ -819,10 +976,7 @@ export async function fetchPublicChatContext(): Promise<
     const [configRes, catalogRes, taxasRes] = await Promise.all([
       supabase.from('configuracao_chat_publico').select('*').limit(1).maybeSingle(),
       supabase.from('catalogo_publico_chat').select('*'),
-      supabase
-        .from('taxas_entrega_bairros')
-        .select('*')
-        .order('bairro_ou_regiao', { ascending: true }),
+      supabase.from('taxas_entrega_bairros').select('*'),
     ]);
 
     let configRow = configRes.data as Record<string, any> | null;
@@ -882,13 +1036,11 @@ export async function fetchPublicChatContext(): Promise<
       }))
       .filter((item) => item.estoque_disponivel > 0);
 
-    const taxas: TaxaEntregaBairro[] = (
-      (taxasRes.data || []) as Record<string, any>[]
-    ).map((row) => ({
-      id: String(row.id),
-      bairro_ou_regiao: String(row.bairro_ou_regiao ?? row.bairro ?? ''),
-      valor_taxa: Math.max(0, Number(row.valor_taxa ?? row.taxa ?? 0) || 0),
-    }));
+    const taxas: TaxaEntregaBairro[] = sortTaxasEntrega(
+      ((taxasRes.data || []) as Record<string, any>[])
+        .map(normalizeTaxaRow)
+        .filter((t) => t.ativo !== false)
+    );
 
     return {
       ok: true,
@@ -993,26 +1145,182 @@ export async function callCriarPedidoChatPublico(
   };
 }
 
+export function resolveDeliveryFeeCascade(
+  cidadeInput: string | null | undefined,
+  bairroInput: string | null | undefined,
+  taxas: TaxaEntregaBairro[],
+  fallbackTaxa: number
+): CalculatedDeliveryFeeResult {
+  const safeFallback = Math.max(0, Number(fallbackTaxa) || 0);
+  const targetCidade = normalizeRegionText(cidadeInput || '');
+  const targetBairro = normalizeRegionText(bairroInput || '');
+  const activeFees = (taxas || []).filter((t) => t.ativo !== false);
+
+  // 1. Cidade + Bairro específicos
+  if (targetCidade && targetBairro) {
+    const exactBoth = activeFees.find(
+      (t) =>
+        normalizeRegionText(t.cidade) === targetCidade &&
+        normalizeRegionText(t.bairro) === targetBairro
+    );
+    if (exactBoth) {
+      return {
+        valor: Math.max(0, Number(exactBoth.valor) || 0),
+        origem: 'bairro',
+        label: `taxa específica (${exactBoth.bairro})`,
+        usedRpc: false,
+      };
+    }
+  }
+
+  // 2. Cidade (bairro vazio = taxa padrão da cidade)
+  if (targetCidade) {
+    const cityDefault = activeFees.find(
+      (t) =>
+        normalizeRegionText(t.cidade) === targetCidade &&
+        !normalizeRegionText(t.bairro)
+    );
+    if (cityDefault) {
+      return {
+        valor: Math.max(0, Number(cityDefault.valor) || 0),
+        origem: 'cidade',
+        label: `taxa da cidade (${cityDefault.cidade})`,
+        usedRpc: false,
+      };
+    }
+  }
+
+  // Fallback legado se houver registro apenas com bairro_ou_regiao sem cidade
+  if (targetBairro) {
+    const legacyMatch = activeFees.find(
+      (t) =>
+        !normalizeRegionText(t.cidade) &&
+        normalizeRegionText(t.bairro || t.bairro_ou_regiao) === targetBairro
+    );
+    if (legacyMatch) {
+      return {
+        valor: Math.max(0, Number(legacyMatch.valor) || 0),
+        origem: 'bairro',
+        label: 'taxa específica da região',
+        usedRpc: false,
+      };
+    }
+  }
+
+  // 3. Taxa padrão da loja
+  return {
+    valor: safeFallback,
+    origem: 'padrao',
+    label: 'taxa padrão',
+    usedRpc: false,
+  };
+}
+
+function parseRpcNumericFee(data: unknown): number | null {
+  if (typeof data === 'number' && Number.isFinite(data)) return Math.max(0, data);
+  if (typeof data === 'string' && data.trim() !== '') {
+    const parsed = Number(data.replace(',', '.'));
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  if (Array.isArray(data) && data.length > 0) {
+    return parseRpcNumericFee(data[0]);
+  }
+  if (data && typeof data === 'object') {
+    const obj = data as Record<string, unknown>;
+    const candidate =
+      obj.calcular_taxa_entrega ?? obj.valor ?? obj.taxa ?? obj.valor_taxa;
+    if (candidate !== undefined && candidate !== null) {
+      return parseRpcNumericFee(candidate);
+    }
+  }
+  return null;
+}
+
+/**
+ * Chama a função RPC `calcular_taxa_entrega(p_cidade, p_bairro)` no Supabase
+ * com fallback automático para a mesma regra em cascata caso a RPC não responda.
+ */
+export async function calcularTaxaEntregaRPC(params: {
+  p_cidade: string;
+  p_bairro?: string | null;
+  fallbackFee?: number;
+  cachedFees?: TaxaEntregaBairro[];
+}): Promise<CalculatedDeliveryFeeResult> {
+  const cleanCidade = String(params.p_cidade || '').trim();
+  const cleanBairro = String(params.p_bairro || '').trim();
+  const fallbackFee = Math.max(0, Number(params.fallbackFee ?? 15) || 0);
+  const localCascade = resolveDeliveryFeeCascade(
+    cleanCidade,
+    cleanBairro,
+    params.cachedFees || [],
+    fallbackFee
+  );
+
+  if (!cleanCidade && !cleanBairro) {
+    return {
+      valor: fallbackFee,
+      origem: 'padrao',
+      label: 'taxa padrão',
+      usedRpc: false,
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('calcular_taxa_entrega', {
+      p_cidade: cleanCidade,
+      p_bairro: cleanBairro,
+    });
+
+    if (!error) {
+      const rpcValue = parseRpcNumericFee(data);
+      if (rpcValue !== null) {
+        const rounded = Number(rpcValue.toFixed(2));
+        let origem: DeliveryFeeOrigin = localCascade.origem;
+        let label = localCascade.label;
+
+        if (!params.cachedFees || params.cachedFees.length === 0) {
+          if (Math.abs(rounded - fallbackFee) > 0.009) {
+            origem = cleanBairro ? 'bairro' : 'cidade';
+            label = cleanBairro
+              ? 'taxa específica da região'
+              : `taxa da cidade (${cleanCidade})`;
+          } else {
+            origem = 'padrao';
+            label = 'taxa padrão';
+          }
+        }
+
+        return {
+          valor: rounded,
+          origem,
+          label,
+          usedRpc: true,
+        };
+      }
+    }
+  } catch {
+    // Fallback em cascata abaixo
+  }
+
+  return localCascade;
+}
+
 export function resolveDeliveryFeeForBairro(
   bairroInput: string,
   taxas: TaxaEntregaBairro[],
   fallbackTaxa: number
 ): number {
-  const norm = (val: string) =>
-    String(val || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim();
-
-  const target = norm(bairroInput);
+  const target = normalizeRegionText(bairroInput);
   if (!target) return Math.max(0, Number(fallbackTaxa) || 0);
 
-  const exact = taxas.find((t) => norm(t.bairro_ou_regiao) === target);
+  const active = (taxas || []).filter((t) => t.ativo !== false);
+  const exact = active.find(
+    (t) => normalizeRegionText(t.bairro || t.bairro_ou_regiao) === target
+  );
   if (exact) return Math.max(0, Number(exact.valor_taxa) || 0);
 
-  const partial = taxas.find((t) => {
-    const candidate = norm(t.bairro_ou_regiao);
+  const partial = active.find((t) => {
+    const candidate = normalizeRegionText(t.bairro || t.bairro_ou_regiao);
     return candidate && (target.includes(candidate) || candidate.includes(target));
   });
   if (partial) return Math.max(0, Number(partial.valor_taxa) || 0);

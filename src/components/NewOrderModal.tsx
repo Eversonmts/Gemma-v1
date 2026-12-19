@@ -36,7 +36,16 @@ import {
   phonesMatch,
   resolveRootProductSpec,
 } from '../lib/format';
-import { isProductAllowedForAudience } from '../lib/storefrontApi';
+import {
+  DEFAULT_STOREFRONT_SETTINGS,
+  fetchStorefrontSettings,
+  isProductAllowedForAudience,
+} from '../lib/storefrontApi';
+import {
+  calcularTaxaEntregaRPC,
+  fetchTaxasEntregaBairros,
+  TaxaEntregaBairro,
+} from '../lib/publicChatApi';
 import {
   createOrderWithInventoryAndFiado,
   PAYMENT_METHOD_DISPLAY,
@@ -126,6 +135,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [justSavedClientName, setJustSavedClientName] = useState<string | null>(null);
 
   const [taxaEntrega, setTaxaEntrega] = useState('');
+  const [defaultStoreFee, setDefaultStoreFee] = useState<number>(
+    DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
+  );
+  const [deliveryFeeTable, setDeliveryFeeTable] = useState<TaxaEntregaBairro[]>([]);
+  const [calculatingFee, setCalculatingFee] = useState(false);
+  const [feeSourceHint, setFeeSourceHint] = useState<string | null>(null);
+  const feeLookupSeqRef = useRef(0);
+  const feeManuallyEditedRef = useRef(false);
 
   const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('nao_informado');
   const [statusPagamento, setStatusPagamento] = useState<PaymentStatus>('pago');
@@ -187,7 +204,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           ? '*'
           : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda';
 
-        const [cRes, pRes, iRes, driversRes] = await Promise.all([
+        const [cRes, pRes, iRes, driversRes, storeCfg, feesRes] = await Promise.all([
           clientQuery,
           supabase.from('produtos').select(productCols).order('nome', { ascending: true }),
           editingOrder
@@ -201,7 +218,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 .eq('ativo', true)
                 .order('nome', { ascending: true })
             : Promise.resolve({ data: [], error: null }),
+          fetchStorefrontSettings(),
+          fetchTaxasEntregaBairros(),
         ]);
+
+        const loadedDefaultFee = Math.max(
+          0,
+          Number(storeCfg?.taxa_entrega_padrao ?? DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao) || 0
+        );
+        const loadedFees =
+          feesRes.ok && feesRes.data
+            ? feesRes.data.filter((f) => f.ativo !== false)
+            : [];
+        setDefaultStoreFee(loadedDefaultFee);
+        setDeliveryFeeTable(loadedFees);
 
         let finalProdRes: { data: unknown; error: any } = pRes;
         if (
@@ -267,6 +297,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
           const editFee = Number(editingOrder.taxa_entrega) || 0;
           setTaxaEntrega(editFee > 0 ? String(editFee) : '');
+          setFeeSourceHint(null);
+          feeManuallyEditedRef.current = true;
 
           const loadedPayMethod: PaymentMethod =
             editingOrder.forma_pagamento || 'nao_informado';
@@ -302,18 +334,24 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           setCart(mappedLines);
         } else {
           setOriginalItems([]);
+          feeManuallyEditedRef.current = false;
           if (
             preselectedClient &&
             !(isSeller && preselectedClient.tipo_cliente === 'revenda')
           ) {
-            const fee = Number(preselectedClient.taxa_entrega_padrao) || 0;
             setClientMode('cliente');
             setSelectedClientId(preselectedClient.id);
-            setTaxaEntrega(fee > 0 ? String(fee) : '');
+            void autoCalculateFeeForRegion(
+              preselectedClient.cidade || '',
+              preselectedClient.bairro || '',
+              loadedDefaultFee,
+              loadedFees
+            );
           } else {
             setClientMode('cliente');
             setSelectedClientId('');
-            setTaxaEntrega('');
+            setTaxaEntrega(loadedDefaultFee > 0 ? String(loadedDefaultFee) : '');
+            setFeeSourceHint(`Taxa padrão da loja (${formatBRL(loadedDefaultFee)})`);
           }
           setFormaPagamento('nao_informado');
           setStatusPagamento('pago');
@@ -393,6 +431,53 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     };
   }, [isOpen, isEditing, clientMode, newCliTelefone, isSeller]);
 
+  const autoCalculateFeeForRegion = async (
+    cidadeVal: string,
+    bairroVal: string,
+    fallbackOverride?: number,
+    cachedFeesOverride?: TaxaEntregaBairro[]
+  ) => {
+    const seq = ++feeLookupSeqRef.current;
+    const cleanCidade = String(cidadeVal || '').trim();
+    const cleanBairro = String(bairroVal || '').trim();
+    const fallbackFee =
+      fallbackOverride !== undefined ? fallbackOverride : defaultStoreFee;
+    const cachedFees = cachedFeesOverride ?? deliveryFeeTable;
+
+    setCalculatingFee(true);
+    try {
+      const res = await calcularTaxaEntregaRPC({
+        p_cidade: cleanCidade,
+        p_bairro: cleanBairro,
+        fallbackFee,
+        cachedFees,
+      });
+      if (feeLookupSeqRef.current !== seq) return;
+      const rounded = Math.max(0, Number(res.valor) || 0);
+      setTaxaEntrega(rounded > 0 ? String(rounded) : '0');
+      setFeeSourceHint(
+        `Calculada automaticamente (${res.label})${
+          cleanCidade ? ` — ${[cleanCidade, cleanBairro].filter(Boolean).join(' • ')}` : ''
+        }`
+      );
+      feeManuallyEditedRef.current = false;
+    } finally {
+      if (feeLookupSeqRef.current === seq) {
+        setCalculatingFee(false);
+      }
+    }
+  };
+
+  // Auto-calculate fee when typing Cidade / Bairro in inline "Novo Cliente" form
+  useEffect(() => {
+    if (!isOpen || clientMode !== 'novo') return;
+    if (!newCliCidade.trim() && !newCliBairro.trim()) return;
+    const timer = setTimeout(() => {
+      void autoCalculateFeeForRegion(newCliCidade, newCliBairro);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [isOpen, clientMode, newCliCidade, newCliBairro, defaultStoreFee, deliveryFeeTable]);
+
   const selectedClient = useMemo(() => {
     if (clientMode !== 'cliente') return null;
     return clients.find((c) => c.id === selectedClientId) || null;
@@ -452,8 +537,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setSelectedClientId(found.id);
     setLegacyClientName('');
     const isRev = !isSeller && found.tipo_cliente === 'revenda';
-    const fee = Number(found.taxa_entrega_padrao) || 0;
-    setTaxaEntrega(fee > 0 ? String(fee) : '');
+    void autoCalculateFeeForRegion(found.cidade || '', found.bairro || '');
     if (!isRev && formaPagamento === 'fiado') {
       setFormaPagamento('nao_informado');
       setStatusPagamento('pago');
@@ -588,8 +672,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     if (found) {
       setLegacyClientName('');
       const isRev = found.tipo_cliente === 'revenda';
-      const fee = Number(found.taxa_entrega_padrao) || 0;
-      setTaxaEntrega(fee > 0 ? String(fee) : '');
+      void autoCalculateFeeForRegion(found.cidade || '', found.bairro || '');
       if (!isRev && formaPagamento === 'fiado') {
         setFormaPagamento('nao_informado');
         setStatusPagamento('pago');
@@ -606,7 +689,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         )
       );
     } else {
-      setTaxaEntrega('');
+      setTaxaEntrega(defaultStoreFee > 0 ? String(defaultStoreFee) : '');
+      setFeeSourceHint(`Taxa padrão da loja (${formatBRL(defaultStoreFee)})`);
+      feeManuallyEditedRef.current = false;
       if (formaPagamento === 'fiado') {
         setFormaPagamento('nao_informado');
         setStatusPagamento('pago');
@@ -620,7 +705,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     if (mode === 'novo') {
       if (formaPagamento === 'fiado') setFormaPagamento('nao_informado');
       setStatusPagamento('pago');
-      setTaxaEntrega('');
+      if (newCliCidade.trim() || newCliBairro.trim()) {
+        void autoCalculateFeeForRegion(newCliCidade, newCliBairro);
+      } else {
+        setTaxaEntrega(defaultStoreFee > 0 ? String(defaultStoreFee) : '');
+        setFeeSourceHint(`Taxa padrão da loja (${formatBRL(defaultStoreFee)})`);
+      }
       setCart((prev) =>
         prev.map((line) =>
           line.produto
@@ -629,8 +719,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         )
       );
     } else if (selectedClient) {
-      const fee = Number(selectedClient.taxa_entrega_padrao) || 0;
-      setTaxaEntrega(fee > 0 ? String(fee) : '');
+      void autoCalculateFeeForRegion(
+        selectedClient.cidade || '',
+        selectedClient.bairro || ''
+      );
       setCart((prev) =>
         prev.map((line) =>
           line.produto
@@ -942,10 +1034,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       // 3. Taxa de Entrega
       if (parsed.taxa_entrega > 0) {
         setTaxaEntrega(String(parsed.taxa_entrega));
-      } else if (resolvedClient && Number(resolvedClient.taxa_entrega_padrao) > 0) {
-        setTaxaEntrega(String(Number(resolvedClient.taxa_entrega_padrao)));
+        setFeeSourceHint('Preenchida a partir do resumo do WhatsApp');
+        feeManuallyEditedRef.current = true;
       } else {
-        setTaxaEntrega('');
+        const lookupCidade =
+          parsed.cidade || resolvedClient?.cidade || '';
+        const lookupBairro =
+          parsed.bairro || resolvedClient?.bairro || '';
+        void autoCalculateFeeForRegion(lookupCidade, lookupBairro);
       }
 
       // 4. Forma de Pagamento
@@ -2452,11 +2548,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               step="0.01"
               min="0"
               inputMode="decimal"
-              placeholder="Ex: 10,00"
+              placeholder={String(defaultStoreFee.toFixed(2))}
               value={taxaEntrega}
-              onChange={(e) => setTaxaEntrega(e.target.value)}
+              onChange={(e) => {
+                feeManuallyEditedRef.current = true;
+                setTaxaEntrega(e.target.value);
+                setFeeSourceHint('Valor ajustado manualmente');
+              }}
               className="w-full min-w-0 min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm font-mono-num text-ink outline-none focus:border-primary"
             />
+            {(calculatingFee || feeSourceHint) && (
+              <p className="text-[11px] text-muted leading-snug">
+                {calculatingFee ? 'Calculando taxa pela cidade/bairro...' : feeSourceHint}
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5 min-w-0">
