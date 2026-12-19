@@ -1137,7 +1137,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   <MoreVertical className="w-4 h-4" />
                 </button>
                 {headerMenuOpen && (
-                  <div className="absolute right-0 top-9 w-48 rounded-xl bg-white text-slate-800 shadow-lg border border-slate-200 py-1 z-30">
+                  <div className="absolute right-0 top-9 w-48 max-h-[70vh] overflow-y-auto rounded-xl bg-white text-slate-800 shadow-lg border border-slate-200 py-1 z-50">
                     {!isHumanModeActive && (
                       <button
                         type="button"

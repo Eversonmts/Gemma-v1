@@ -30,8 +30,8 @@ import {
   getOrderEffectiveDateISO,
   NO_CITY_LABEL,
   shiftISO,
-  todayISO,
 } from '../lib/format';
+import { getHojeServidorISO } from '../lib/serverTime';
 import {
   DEFAULT_WA_TEMPLATES,
   fetchWhatsappTemplates,
@@ -257,6 +257,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   // Advanced Filters Drawer/Popover
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterPopoverOpenUp, setFilterPopoverOpenUp] = useState(false);
   const [sellerFilter, setSellerFilter] = useState<string>('');
   const [cityFilter, setCityFilter] = useState<string>('');
   const [locationFilter, setLocationFilter] = useState<string>('');
@@ -597,7 +598,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [roleScopedOrders, cityFilter]);
 
-  const today = todayISO();
+  const today = getHojeServidorISO();
 
   const todayActiveDispatchCount = useMemo(
     () =>
@@ -611,9 +612,23 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const matchesDateForOrder = useCallback(
     (order: Pedido): boolean => {
+      const isActiveStatus =
+        order.status === 'analise' ||
+        order.status === 'pendente' ||
+        order.status === 'em_rota' ||
+        order.status === 'proxima';
+
       if (calendarDateFilter) {
         if (order.status === 'entregue') {
           return getOrderEffectiveDateISO(order) === calendarDateFilter;
+        }
+        if (calendarDateFilter === today && isActiveStatus) {
+          const deliveryDateISO = extractLocalISODate(order.data_entrega);
+          return (
+            !deliveryDateISO ||
+            deliveryDateISO === today ||
+            deliveryDateISO < today
+          );
         }
         const dateStr =
           extractLocalISODate(order.data_entrega) ||
@@ -621,7 +636,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         return dateStr === calendarDateFilter;
       }
 
-      if (order.status === 'pendente' || order.status === 'em_rota' || order.status === 'proxima') {
+      if (isActiveStatus) {
         return true;
       }
 
@@ -1411,7 +1426,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     : 'text-muted hover:text-ink'
                 }`}
               >
-                📅 Só Hoje
+                📅 Hoje
               </button>
             </div>
 
@@ -1419,7 +1434,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               type="button"
               aria-label="Filtros avançados"
               aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen((prev) => !prev)}
+              onClick={(e) => {
+                if (!filtersOpen && typeof window !== 'undefined') {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const spaceBelow = window.innerHeight - rect.bottom;
+                  setFilterPopoverOpenUp(spaceBelow < 360 && rect.top > spaceBelow);
+                }
+                setFiltersOpen((prev) => !prev);
+              }}
               className={`sm:hidden relative h-10 min-w-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
                 filtersOpen || activeAdvancedFilterCount > 0
                   ? 'bg-primary text-white border-primary'
@@ -1456,7 +1478,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               type="button"
               aria-label="Filtros avançados"
               aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen((prev) => !prev)}
+              onClick={(e) => {
+                if (!filtersOpen && typeof window !== 'undefined') {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const spaceBelow = window.innerHeight - rect.bottom;
+                  setFilterPopoverOpenUp(spaceBelow < 360 && rect.top > spaceBelow);
+                }
+                setFiltersOpen((prev) => !prev);
+              }}
               className={`hidden sm:inline-flex relative h-10 min-w-[40px] px-3 rounded-xl border items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
                 filtersOpen || activeAdvancedFilterCount > 0
                   ? 'bg-primary text-white border-primary'
@@ -1475,7 +1504,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
           {/* Advanced Filter Popover / Drawer */}
           {filtersOpen && (
-            <div className="absolute left-0 right-0 sm:left-auto sm:w-96 top-full mt-1.5 z-40 p-3.5 rounded-2xl bg-surface border border-border shadow-2xl space-y-3">
+            <div
+              className={`absolute left-0 right-0 sm:left-auto sm:w-96 z-50 max-h-[70vh] overflow-y-auto p-3.5 rounded-2xl bg-surface border border-border shadow-2xl space-y-3 ${
+                filterPopoverOpenUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+              }`}
+            >
               <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
                 <span className="text-xs font-bold text-ink uppercase tracking-wide">
                   Filtros Avançados
@@ -1627,7 +1660,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         : 'bg-surface-2 border-border text-ink hover:border-primary/40'
                     }`}
                   >
-                    Somente Hoje
+                    Hoje
                   </button>
                   <button
                     type="button"

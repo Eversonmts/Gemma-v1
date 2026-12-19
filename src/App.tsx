@@ -327,6 +327,16 @@ export default function App() {
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [equipeMenuExpanded, setEquipeMenuExpanded] = useState(true);
   const [lojaVirtualMenuExpanded, setLojaVirtualMenuExpanded] = useState(true);
+  const lojaVirtualDesktopRef = useRef<HTMLDivElement | null>(null);
+  const equipeDesktopRef = useRef<HTMLDivElement | null>(null);
+  const lojaVirtualMobileRef = useRef<HTMLDivElement | null>(null);
+  const equipeMobileRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollAccordionIntoView = (ref: React.RefObject<HTMLDivElement | null>) => {
+    window.setTimeout(() => {
+      ref.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
   const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
   const [serverTimeTick, setServerTimeTick] = useState(0);
 
@@ -1576,7 +1586,7 @@ export default function App() {
         {/* Navigation Groups */}
         <nav
           aria-label="Navegação principal"
-          className="flex-1 overflow-y-auto px-3 py-5 space-y-5"
+          className="min-h-0 flex-1 overflow-y-auto px-3 py-5 space-y-5"
         >
           {principalNavItems.length > 0 && (
             <div className="space-y-1.5">
@@ -1651,15 +1661,20 @@ export default function App() {
               )}
 
               {/* Expandable Loja Virtual Accordion */}
-              <div className="space-y-1">
+              <div ref={lojaVirtualDesktopRef} className="space-y-1">
                 <button
                   type="button"
                   onClick={() => {
                     if (sidebarCollapsed) {
                       setSidebarCollapsed(false);
                       setLojaVirtualMenuExpanded(true);
+                      scrollAccordionIntoView(lojaVirtualDesktopRef);
                     } else {
-                      setLojaVirtualMenuExpanded((prev) => !prev);
+                      setLojaVirtualMenuExpanded((prev) => {
+                        const next = !prev;
+                        if (next) scrollAccordionIntoView(lojaVirtualDesktopRef);
+                        return next;
+                      });
                     }
                   }}
                   aria-expanded={!sidebarCollapsed && lojaVirtualMenuExpanded}
@@ -1732,15 +1747,20 @@ export default function App() {
               </div>
 
               {/* Expandable Equipe Accordion */}
-              <div className="space-y-1">
+              <div ref={equipeDesktopRef} className="space-y-1">
                 <button
                   type="button"
                   onClick={() => {
                     if (sidebarCollapsed) {
                       setSidebarCollapsed(false);
                       setEquipeMenuExpanded(true);
+                      scrollAccordionIntoView(equipeDesktopRef);
                     } else {
-                      setEquipeMenuExpanded((prev) => !prev);
+                      setEquipeMenuExpanded((prev) => {
+                        const next = !prev;
+                        if (next) scrollAccordionIntoView(equipeDesktopRef);
+                        return next;
+                      });
                     }
                   }}
                   aria-expanded={!sidebarCollapsed && equipeMenuExpanded}
@@ -1945,7 +1965,7 @@ export default function App() {
                   <div
                     role="dialog"
                     aria-label="Navegação por data"
-                    className="absolute left-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 rounded-2xl bg-surface border border-border shadow-2xl z-50 space-y-3"
+                    className="absolute left-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto p-3.5 rounded-2xl bg-surface border border-border shadow-2xl z-50 space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-muted">
@@ -2117,7 +2137,7 @@ export default function App() {
                   </button>
 
                   {isClosingAlertsOpen && (
-                    <div className="absolute right-0 mt-2 w-80 max-w-[92vw] rounded-2xl bg-surface border border-border gema-elevated-shadow z-50 overflow-hidden">
+                    <div className="absolute right-0 mt-2 w-80 max-w-[92vw] max-h-[70vh] overflow-y-auto rounded-2xl bg-surface border border-border gema-elevated-shadow z-50">
                       <div className="px-3 py-2.5 border-b border-border flex items-center justify-between gap-2 bg-surface-2/70">
                         <span className="text-xs font-bold text-ink">
                           Fechamentos Semanais
@@ -2475,7 +2495,7 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
+            <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
               {desktopNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -2502,10 +2522,16 @@ export default function App() {
               {isAdmin && (
                 <>
                   {/* Expandable Loja Virtual Accordion (Mobile Drawer) */}
-                  <div className="space-y-1 pt-1">
+                  <div ref={lojaVirtualMobileRef} className="space-y-1 pt-1">
                     <button
                       type="button"
-                      onClick={() => setLojaVirtualMenuExpanded((prev) => !prev)}
+                      onClick={() => {
+                        setLojaVirtualMenuExpanded((prev) => {
+                          const next = !prev;
+                          if (next) scrollAccordionIntoView(lojaVirtualMobileRef);
+                          return next;
+                        });
+                      }}
                       aria-expanded={lojaVirtualMenuExpanded}
                       className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
                         activeTab === 'loja_online' ||
@@ -2579,10 +2605,16 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="space-y-1 pt-1">
+                  <div ref={equipeMobileRef} className="space-y-1 pt-1">
                     <button
                       type="button"
-                      onClick={() => setEquipeMenuExpanded((prev) => !prev)}
+                      onClick={() => {
+                        setEquipeMenuExpanded((prev) => {
+                          const next = !prev;
+                          if (next) scrollAccordionIntoView(equipeMobileRef);
+                          return next;
+                        });
+                      }}
                       aria-expanded={equipeMenuExpanded}
                       className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
                         activeTab === 'equipe' || activeTab === 'vendedores_dashboard'

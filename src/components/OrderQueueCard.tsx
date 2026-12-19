@@ -174,6 +174,39 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
   const [gpsMenuOpen, setGpsMenuOpen] = useState(false);
+  const [gpsPlacement, setGpsPlacement] = useState<{ openUp: boolean; alignRight: boolean }>({
+    openUp: true,
+    alignRight: false,
+  });
+  const [menuPlacement, setMenuPlacement] = useState<{ openUp: boolean; alignRight: boolean }>({
+    openUp: openMenuUpward,
+    alignRight: true,
+  });
+
+  const computeFloatingPlacement = (
+    el: HTMLElement | null,
+    estimatedHeight: number,
+    estimatedWidth: number,
+    defaultAlignRight: boolean
+  ) => {
+    if (!el || typeof window === 'undefined') {
+      return { openUp: openMenuUpward, alignRight: defaultAlignRight };
+    }
+    const rect = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openUp = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+
+    let alignRight = defaultAlignRight;
+    if (alignRight) {
+      if (rect.right < estimatedWidth + 8 && window.innerWidth - rect.left >= estimatedWidth + 8) {
+        alignRight = false;
+      }
+    } else if (window.innerWidth - rect.left < estimatedWidth + 8 && rect.right >= estimatedWidth + 8) {
+      alignRight = true;
+    }
+    return { openUp, alignRight };
+  };
 
   useBodyScrollLock(gpsMenuOpen);
 
@@ -334,7 +367,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
       onClick={handleRowClick}
       className={`relative w-full max-w-full rounded-xl border px-2.5 transition-all duration-150 select-none sm:select-text cursor-pointer hover:border-primary/40 ${
         driverMode ? 'py-2.5' : 'py-2'
-      } ${isMenuOpen || gpsMenuOpen ? 'z-30' : isExpanded ? 'z-20' : ''} ${rowSurfaceClass}`}
+      } ${isMenuOpen || gpsMenuOpen ? 'z-40' : isExpanded ? 'z-20' : ''} ${rowSurfaceClass}`}
     >
       <div className="flex items-start gap-1.5 min-w-0">
         {canReorder && (
@@ -469,8 +502,11 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                       type="button"
                       aria-haspopup="menu"
                       aria-expanded={gpsMenuOpen}
-                      onClick={() => {
+                      onClick={(e) => {
                         onCloseMenu();
+                        if (!gpsMenuOpen) {
+                          setGpsPlacement(computeFloatingPlacement(e.currentTarget, 110, 176, false));
+                        }
                         setGpsMenuOpen((prev) => !prev);
                       }}
                       title="Abrir GPS (Google Maps ou Waze)"
@@ -486,7 +522,9 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     {gpsMenuOpen && (
                       <div
                         role="menu"
-                        className="absolute left-0 bottom-full mb-1.5 z-40 w-44 py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink"
+                        className={`absolute z-50 w-44 max-h-[70vh] overflow-y-auto py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink ${
+                          gpsPlacement.openUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                        } ${gpsPlacement.alignRight ? 'right-0' : 'left-0'}`}
                       >
                         <a
                           href={mapsUrl}
@@ -666,8 +704,11 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     aria-expanded={isMenuOpen}
                     title="Mais opções"
                     aria-label={`Mais opções para ${order.cliente_nome}`}
-                    onClick={() => {
+                    onClick={(e) => {
                       setGpsMenuOpen(false);
+                      if (!isMenuOpen) {
+                        setMenuPlacement(computeFloatingPlacement(e.currentTarget, 260, 208, true));
+                      }
                       onToggleMenu(order.id);
                     }}
                     className={`${actionBtnBase} w-full ${
@@ -685,9 +726,9 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                   {isMenuOpen && (
                     <div
                       role="menu"
-                      className={`absolute right-0 z-40 w-52 py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink ${
-                        openMenuUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-                      }`}
+                      className={`absolute z-50 w-52 max-h-[70vh] overflow-y-auto py-1 rounded-xl bg-surface border border-border shadow-xl text-xs font-semibold text-ink ${
+                        menuPlacement.openUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                      } ${menuPlacement.alignRight ? 'right-0' : 'left-0'}`}
                     >
                       <button
                         type="button"
