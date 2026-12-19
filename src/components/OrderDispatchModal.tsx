@@ -10,12 +10,17 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
+  compareOrdersByCityAndBairro,
   extractLocalISODate,
   formatBRL,
+  formatFullAddressForMaps,
   formatScheduleLabel,
   formatShortDate,
   getHojeLocalISO,
+  getOrderAddressParts,
   getOrderEffectiveDateISO,
+  NO_BAIRRO_LABEL,
+  NO_CITY_LABEL,
   shiftISO,
 } from '../lib/format';
 import { OrderStatus, Pedido, Produto } from '../types/gema';
@@ -47,10 +52,18 @@ interface AggregatedDispatchItem {
   orderIds: Set<string>;
 }
 
-interface NeighborhoodSummary {
+interface BairroGroupSummary {
   label: string;
   orderCount: number;
   physicalUnits: number;
+}
+
+interface CityRegionSummary {
+  city: string;
+  hasCity: boolean;
+  orderCount: number;
+  physicalUnits: number;
+  bairros: BairroGroupSummary[];
 }
 
 const STATUS_FILTER_OPTIONS: { key: OrderStatus; label: string }[] = [
@@ -92,29 +105,19 @@ export function matchesDispatchDate(
   return extractLocalISODate(order.data_entrega) === targetDate;
 }
 
-function resolveNeighborhoodLabel(order: Pedido): string {
-  const bairro = order.clientes?.bairro?.trim();
-  if (bairro) return bairro;
-
-  const addr = order.clientes?.endereco?.trim();
-  if (addr) {
-    const dashParts = addr.split(/\s+-\s+/);
-    if (dashParts.length > 1) {
-      const last = dashParts[dashParts.length - 1].trim();
-      if (last.length >= 2 && last.length <= 40 && !/^\d+$/.test(last)) {
-        return last;
-      }
-    }
-    const commaParts = addr.split(',').map((p) => p.trim());
-    if (commaParts.length >= 3) {
-      const tail = commaParts[commaParts.length - 1].split(/\s+-\s+/)[0].trim();
-      if (tail.length >= 2 && tail.length <= 40 && !/^\d+$/.test(tail)) {
-        return tail;
-      }
-    }
-  }
-
-  return 'Sem bairro informado';
+function resolveCityAndBairro(order: Pedido): {
+  city: string;
+  hasCity: boolean;
+  bairro: string;
+} {
+  const parts = getOrderAddressParts(order);
+  const city = parts.cidade || NO_CITY_LABEL;
+  const bairro = parts.bairro || NO_BAIRRO_LABEL;
+  return {
+    city,
+    hasCity: Boolean(parts.cidade),
+    bairro,
+  };
 }
 
 export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
@@ -128,6 +131,7 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
 
   const [dateMode, setDateMode] = useState<DispatchDateMode>('hoje');
   const [customDate, setCustomDate] = useState<string>(today);
+  const [selectedCity, setSelectedCity] = useState<string>('');
   const [selectedStatuses, setSelectedStatuses] = useState<OrderStatus[]>([
     'pendente',
     'em_rota',
@@ -184,7 +188,7 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
     });
   };
 
-  const filteredOrders = useMemo(() => {
+  const baseDateStatusOrders = useMemo(() => {
     const statusSet = new Set<OrderStatus>(selectedStatuses);
     return orders.filter(
       (o) =>
@@ -193,10 +197,47 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
     );
   }, [orders, selectedStatuses, dateMode, customDate, today]);
 
-  const { itemsList, totalPedidos, totalVolumes, totalPhysicalUnits, neighborhoods } =
+  const cityOptions = useMemo(() => {
+    const map = new Map<string, { label: string; count: number; hasCity: boolean }>();
+    for (const o of baseDateStatusOrders) {
+      const { city, hasCity } = resolveCityAndBairro(o);
+      const key = hasCity ? city.toLowerCase() : '__sem_cidade__';
+      const prev = map.get(key);
+      if (prev) prev.count += 1;
+      else map.set(key, { label: city, count: 1, hasCity });
+    }
+    return Array.from(map.entries())
+      .map(([key, v]) => ({ key, ...v }))
+      .sort((a, b) => {
+        if (a.hasCity !== b.hasCity) return a.hasCity ? -1 : 1;
+        return a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' });
+      });
+  }, [baseDateStatusOrders]);
+
+  const filteredOrders = useMemo(() => {
+    const list = !selectedCity
+      ? baseDateStatusOrders
+      : baseDateStatusOrders.filter((o) => {
+          const { city, hasCity } = resolveCityAndBairro(o);
+          if (selectedCity === '__sem_cidade__') return !hasCity;
+          return hasCity && city.toLowerCase() === selectedCity.toLowerCase();
+        });
+    return [...list].sort(compareOrdersByCityAndBairro);
+  }, [baseDateStatusOrders, selectedCity]);
+
+  const { itemsList, totalPedidos, totalVolumes, totalPhysicalUnits, cityGroups } =
     useMemo(() => {
       const grouped = new Map<string, AggregatedDispatchItem>();
-      const neighMap = new Map<string, NeighborhoodSummary>();
+      const cityMap = new Map<
+        string,
+        {
+          city: string;
+          hasCity: boolean;
+          orderCount: number;
+          physicalUnits: number;
+          bairroMap: Map<string, BairroGroupSummary>;
+        }
+      >();
       let volumes = 0;
       let physical = 0;
 
@@ -238,15 +279,30 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
           }
         }
 
-        const neighLabel = resolveNeighborhoodLabel(order);
-        const neighKey = neighLabel.toLowerCase();
-        const prevNeigh = neighMap.get(neighKey);
-        if (prevNeigh) {
-          prevNeigh.orderCount += 1;
-          prevNeigh.physicalUnits += orderPhysicalUnits;
+        const { city, hasCity, bairro } = resolveCityAndBairro(order);
+        const cityKey = hasCity ? city.toLowerCase() : '__sem_cidade__';
+        let cityEntry = cityMap.get(cityKey);
+        if (!cityEntry) {
+          cityEntry = {
+            city,
+            hasCity,
+            orderCount: 0,
+            physicalUnits: 0,
+            bairroMap: new Map(),
+          };
+          cityMap.set(cityKey, cityEntry);
+        }
+        cityEntry.orderCount += 1;
+        cityEntry.physicalUnits += orderPhysicalUnits;
+
+        const bairroKey = bairro.toLowerCase();
+        const prevBairro = cityEntry.bairroMap.get(bairroKey);
+        if (prevBairro) {
+          prevBairro.orderCount += 1;
+          prevBairro.physicalUnits += orderPhysicalUnits;
         } else {
-          neighMap.set(neighKey, {
-            label: neighLabel,
+          cityEntry.bairroMap.set(bairroKey, {
+            label: bairro,
             orderCount: 1,
             physicalUnits: orderPhysicalUnits,
           });
@@ -260,17 +316,30 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
         return a.produtoNome.localeCompare(b.produtoNome, 'pt-BR');
       });
 
-      const sortedNeighborhoods = Array.from(neighMap.values()).sort((a, b) => {
-        if (b.orderCount !== a.orderCount) return b.orderCount - a.orderCount;
-        return a.label.localeCompare(b.label, 'pt-BR');
-      });
+      const sortedCities: CityRegionSummary[] = Array.from(cityMap.values())
+        .sort((a, b) => {
+          if (a.hasCity !== b.hasCity) return a.hasCity ? -1 : 1; // Sem Cidade always last
+          return a.city.localeCompare(b.city, 'pt-BR', { sensitivity: 'base' });
+        })
+        .map((c) => ({
+          city: c.city,
+          hasCity: c.hasCity,
+          orderCount: c.orderCount,
+          physicalUnits: c.physicalUnits,
+          bairros: Array.from(c.bairroMap.values()).sort((a, b) => {
+            const aEmpty = a.label === NO_BAIRRO_LABEL;
+            const bEmpty = b.label === NO_BAIRRO_LABEL;
+            if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+            return a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' });
+          }),
+        }));
 
       return {
         itemsList: sortedItems,
         totalPedidos: filteredOrders.length,
         totalVolumes: volumes,
         totalPhysicalUnits: physical,
-        neighborhoods: sortedNeighborhoods,
+        cityGroups: sortedCities,
       };
     }, [filteredOrders, productById, productByName]);
 
@@ -293,9 +362,13 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
       .map((s) => s.label)
       .join(' + ');
 
+    const cityFilterLabel = selectedCity
+      ? cityOptions.find((c) => c.key === selectedCity)?.label || selectedCity
+      : 'Todas as Cidades';
+
     const lines: string[] = [
       `📦 *ORDEM DE SAÍDA — ${datePeriodLabel}*`,
-      `📋 Status: ${statusNames}`,
+      `📋 Status: ${statusNames} | Cidade: ${cityFilterLabel}`,
       `📊 Resumo: *${totalPedidos}* ${totalPedidos === 1 ? 'pedido' : 'pedidos'} | *${totalVolumes}* ${totalVolumes === 1 ? 'volume' : 'volumes'} | *${totalPhysicalUnits} un. físicas*`,
       '',
       '🐔 *SEPARAÇÃO DE CARGA:*',
@@ -319,32 +392,39 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
 
     lines.push(`*TOTAL GERAL PARA SEPARAR: ${totalPhysicalUnits} un. físicas*`);
 
-    if (neighborhoods.length > 0) {
+    if (cityGroups.length > 0) {
       lines.push('');
-      lines.push('📍 *BAIRROS / REGIÕES:*');
-      lines.push(
-        neighborhoods
-          .map(
-            (n) =>
-              `• ${n.label}: ${n.orderCount} ${n.orderCount === 1 ? 'pedido' : 'pedidos'} (${n.physicalUnits} un.)`
-          )
-          .join('\n')
-      );
+      lines.push('📍 *CIDADES & BAIRROS:*');
+      for (const cg of cityGroups) {
+        lines.push(
+          `• *${cg.city}* (${cg.orderCount} ${cg.orderCount === 1 ? 'pedido' : 'pedidos'} | ${cg.physicalUnits} un.)`
+        );
+        for (const b of cg.bairros) {
+          lines.push(
+            `   - ${b.label}: ${b.orderCount} ${b.orderCount === 1 ? 'ped.' : 'peds.'} (${b.physicalUnits} un.)`
+          );
+        }
+      }
     }
 
     lines.push('');
-    lines.push('🚚 *LISTA DE ENTREGAS:*');
+    lines.push('🚚 *LISTA DE ENTREGAS (ORDENADA POR CIDADE → BAIRRO):*');
+    let lastCityKey = '';
     filteredOrders.forEach((order, index) => {
-      const addr = [order.clientes?.endereco, order.clientes?.bairro]
-        .filter(Boolean)
-        .join(', ');
+      const { city, hasCity, bairro } = resolveCityAndBairro(order);
+      const cityKey = hasCity ? city.toLowerCase() : '__sem_cidade__';
+      if (cityKey !== lastCityKey) {
+        lastCityKey = cityKey;
+        lines.push(`\n*📍 ${city.toUpperCase()}*`);
+      }
+      const addr = formatFullAddressForMaps(getOrderAddressParts(order));
       const itensResumo = (order.pedido_itens || [])
         .map((it) => `${it.quantidade}x ${it.produto_nome}`)
         .join(', ');
       const scheduleSuffix =
         dateMode === 'todos' ? ` [${formatScheduleLabel(order.data_entrega)}]` : '';
       lines.push(
-        `${index + 1}. *${order.cliente_nome}*${scheduleSuffix} — ${addr || 'Endereço não informado'} | ${itensResumo || 'Sem itens'} (${formatBRL(order.valor_total)})`
+        `${index + 1}. *${order.cliente_nome}* (${bairro})${scheduleSuffix} — ${addr || 'Endereço não informado'} | ${itensResumo || 'Sem itens'} (${formatBRL(order.valor_total)})`
       );
     });
 
@@ -491,6 +571,40 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
               })}
             </div>
           </div>
+
+          {cityOptions.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <MapPin className="w-3.5 h-3.5 text-primary shrink-0" />
+              <button
+                type="button"
+                onClick={() => setSelectedCity('')}
+                className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  !selectedCity
+                    ? 'gema-gradient text-white border-transparent'
+                    : 'bg-surface border-border text-muted hover:text-ink'
+                }`}
+              >
+                Todas Cidades ({baseDateStatusOrders.length})
+              </button>
+              {cityOptions.map((c) => {
+                const active = selectedCity === c.key;
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    onClick={() => setSelectedCity(active ? '' : c.key)}
+                    className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                    }`}
+                  >
+                    {c.label} ({c.count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Grade 3 Colunas Compacta: Pedidos | Volumes/Kits | Total de Unidades Físicas */}
@@ -599,8 +713,8 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
           )}
         </div>
 
-        {/* Resumo por Bairro / Cidade (Recolhível) */}
-        {neighborhoods.length > 0 && (
+        {/* Resumo Hierárquico por Cidade -> Bairro (Recolhível) */}
+        {cityGroups.length > 0 && (
           <div className="rounded-xl border border-border bg-surface overflow-hidden">
             <button
               type="button"
@@ -609,7 +723,7 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
             >
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
                 <MapPin className="w-3.5 h-3.5 text-primary shrink-0" />
-                Resumo por Bairro / Cidade ({neighborhoods.length})
+                Resumo por Cidade &amp; Bairro ({cityGroups.length})
               </span>
               {showNeighborhoods ? (
                 <ChevronUp className="w-4 h-4 text-muted shrink-0" />
@@ -619,19 +733,43 @@ export const OrderDispatchModal: React.FC<OrderDispatchModalProps> = ({
             </button>
 
             {showNeighborhoods && (
-              <div className="p-2.5 flex flex-wrap gap-1.5 border-t border-border">
-                {neighborhoods.map((n) => (
+              <div className="p-2.5 space-y-2 border-t border-border">
+                {cityGroups.map((cg) => (
                   <div
-                    key={n.label}
-                    className="px-2 py-1 rounded-lg bg-surface-2/70 border border-border text-[11px] flex items-center gap-1.5"
+                    key={cg.city}
+                    className="rounded-lg bg-surface-2/60 border border-border/80 p-2 space-y-1.5"
                   >
-                    <span className="font-semibold text-ink">{n.label}:</span>
-                    <span className="font-mono-num text-muted">
-                      {n.orderCount} {n.orderCount === 1 ? 'pedido' : 'pedidos'}
-                    </span>
-                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-300">
-                      ({n.physicalUnits} un.)
-                    </span>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`font-bold truncate ${
+                          cg.hasCity ? 'text-ink' : 'text-muted italic'
+                        }`}
+                      >
+                        📍 {cg.city}
+                      </span>
+                      <span className="font-mono-num text-[11px] shrink-0 text-muted">
+                        {cg.orderCount} {cg.orderCount === 1 ? 'pedido' : 'pedidos'} ·{' '}
+                        <strong className="text-emerald-700 dark:text-emerald-300">
+                          {cg.physicalUnits} un.
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {cg.bairros.map((b) => (
+                        <div
+                          key={`${cg.city}-${b.label}`}
+                          className="px-2 py-0.5 rounded-md bg-surface border border-border text-[11px] flex items-center gap-1"
+                        >
+                          <span className="font-semibold text-ink">{b.label}:</span>
+                          <span className="font-mono-num text-muted">
+                            {b.orderCount}
+                          </span>
+                          <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-300">
+                            ({b.physicalUnits} un.)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ))}
               </div>

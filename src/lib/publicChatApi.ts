@@ -1,6 +1,12 @@
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 import { PaymentMethod, Pedido } from '../types/gema';
-import { formatBRL, formatScheduleLabel, formatShortDate } from './format';
+import {
+  formatBRL,
+  formatFullAddressForMaps,
+  formatScheduleLabel,
+  formatShortDate,
+  getOrderAddressParts,
+} from './format';
 import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
 
@@ -579,10 +585,7 @@ export function renderOrderWhatsAppMessage(
   const total = formatBRL(Number(order.valor_total) || 0);
   const taxa = formatBRL(Number(order.taxa_entrega) || 0);
   const endereco =
-    [order.clientes?.endereco, order.clientes?.bairro]
-      .filter(Boolean)
-      .join(', ')
-      .trim() || 'A combinar';
+    formatFullAddressForMaps(getOrderAddressParts(order)) || 'A combinar';
 
   const isFiado =
     order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';

@@ -19,7 +19,9 @@ import {
   buildWhatsAppUrl,
   formatarDataBR,
   formatBRL,
+  formatOrderMacroAddress,
   formatScheduleLabel,
+  getOrderAddressParts,
   getOrderEffectiveDateISO,
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
@@ -73,11 +75,16 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   if (!order) return null;
 
   const phone = order.clientes?.telefone || null;
-  const addr = order.clientes?.endereco || null;
-  const bairro = order.clientes?.bairro || null;
-  const fullAddr = [addr, bairro].filter(Boolean).join(', ') || 'Endereço não informado';
+  const addrParts = getOrderAddressParts(order);
+  const formattedAddr = formatOrderMacroAddress(addrParts);
+  const fullAddr = formattedAddr.full || 'Endereço não informado';
 
-  const mapsUrl = buildMapsUrl(addr, bairro);
+  const mapsUrl = buildMapsUrl(
+    addrParts.endereco,
+    addrParts.bairro,
+    addrParts.numero,
+    addrParts.cidade
+  );
   const waMessage =
     order.status === 'em_rota'
       ? `Olá ${order.cliente_nome}! Seu pedido de ${formatBRL(order.valor_total)} saiu para entrega!`

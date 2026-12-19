@@ -18,8 +18,11 @@ import {
   buildOrderInRouteWhatsAppUrl,
   formatarDataBR,
   formatBRL,
+  formatFullAddressForMaps,
+  formatOrderMacroAddress,
   formatScheduleLabel,
   getHojeLocalISO,
+  getOrderAddressParts,
   getOrderEffectiveDateISO,
   getPeriodRange,
 } from '../lib/format';
@@ -219,9 +222,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
 
     if (nextStatus === 'em_rota') {
-      const addr = [order.clientes?.endereco, order.clientes?.bairro]
-        .filter(Boolean)
-        .join(', ');
+      const addr = formatFullAddressForMaps(getOrderAddressParts(order));
       const payLabel =
         order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'
           ? 'Fiado (Revenda)'
@@ -650,9 +651,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             const isRevenda = order.clientes?.tipo_cliente === 'revenda';
             const isFiado =
               order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
-            const addressLine = [order.clientes?.endereco, order.clientes?.bairro]
-              .filter(Boolean)
-              .join(' — ');
+            const addressLine = formatOrderMacroAddress(getOrderAddressParts(order)).full;
 
             return (
               <GemaCard

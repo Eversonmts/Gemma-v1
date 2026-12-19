@@ -16,7 +16,9 @@ import {
   buildMapsUrl,
   buildWhatsAppUrl,
   cleanPhoneDigits,
+  COMMON_CITIES,
   formatBRL,
+  formatClientAddress,
   phonesMatch,
 } from '../lib/format';
 import { diffClientChanges, recordAuditLog } from '../lib/auditLog';
@@ -92,6 +94,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [telefone, setTelefone] = useState('');
   const [nome, setNome] = useState('');
   const [endereco, setEndereco] = useState('');
+  const [numero, setNumero] = useState('');
+  const [cidade, setCidade] = useState('');
   const [bairro, setBairro] = useState('');
   const [taxaEntrega, setTaxaEntrega] = useState('');
   const [precoRevenda, setPrecoRevenda] = useState('');
@@ -196,7 +200,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       const { data, error } = await supabase
         .from('clientes')
         .select(
-          'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+          'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
         );
       if (cancelled || error || !data) return;
       const allGlobalClients = data as unknown as Cliente[];
@@ -213,6 +217,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         setTipoCliente(!isSeller && isRev ? 'revenda' : 'final');
         setNome(found.nome);
         setEndereco(found.endereco || '');
+        setNumero(found.numero || '');
+        setCidade(found.cidade || '');
         setBairro(found.bairro || '');
         const fee = Number(found.taxa_entrega_padrao) || 0;
         setTaxaEntrega(fee > 0 ? String(fee) : '');
@@ -242,6 +248,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setTelefone('');
     setNome('');
     setEndereco('');
+    setNumero('');
+    setCidade('');
     setBairro('');
     setTaxaEntrega('');
     setPrecoRevenda('');
@@ -267,6 +275,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setTelefone(c.telefone || '');
     setNome(c.nome);
     setEndereco(c.endereco || '');
+    setNumero(c.numero || '');
+    setCidade(c.cidade || '');
     setBairro(c.bairro || '');
     const editFee = Number(c.taxa_entrega_padrao) || 0;
     setTaxaEntrega(editFee > 0 ? String(editFee) : '');
@@ -320,7 +330,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         const { data: globalClients, error: globalErr } = await supabase
           .from('clientes')
           .select(
-            'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+            'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
           );
 
         if (globalErr) {
@@ -359,6 +369,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         nome: nome.trim(),
         telefone: telefone.trim() || null,
         endereco: endereco.trim() || null,
+        numero: numero.trim() || null,
+        cidade: cidade.trim() || null,
         bairro: bairro.trim() || null,
         taxa_entrega_padrao: Number(String(taxaEntrega).replace(',', '.')) || 0,
         observacoes: observacoes.trim() || null,
@@ -382,6 +394,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           nome: payload.nome,
           telefone: payload.telefone,
           endereco: payload.endereco,
+          numero: payload.numero,
+          cidade: payload.cidade,
           bairro: payload.bairro,
           taxa_entrega_padrao: payload.taxa_entrega_padrao,
           tipo_cliente: payload.tipo_cliente,
@@ -523,8 +537,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       return (
         c.nome.toLowerCase().includes(q) ||
         (c.telefone || '').toLowerCase().includes(q) ||
+        (c.cidade || '').toLowerCase().includes(q) ||
         (c.bairro || '').toLowerCase().includes(q) ||
-        (c.endereco || '').toLowerCase().includes(q)
+        (c.endereco || '').toLowerCase().includes(q) ||
+        (c.numero || '').toLowerCase().includes(q)
       );
     });
   }, [roleScopedClients, typeFilter, isAdmin, sellerFilter, search]);
@@ -569,7 +585,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar nome, fone ou bairro..."
+              placeholder="Buscar nome, fone, cidade ou bairro..."
               className="w-full min-w-0 h-9 pl-8 pr-3 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
             />
           </div>
@@ -643,7 +659,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           {filtered.map((c) => {
             const isRevenda = !isSeller && c.tipo_cliente === 'revenda';
             const waUrl = buildWhatsAppUrl(c.telefone);
-            const mapsUrl = buildMapsUrl(c.endereco, c.bairro);
+            const mapsUrl = buildMapsUrl(c.endereco, c.bairro, c.numero, c.cidade);
             const saldoDevedor = Number(c.saldo_devedor) || 0;
             const hasDebt = saldoDevedor > 0;
             const cleanSellerName = c.vendedor?.nome
@@ -654,7 +670,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               : null;
 
             const addressLine =
-              [c.endereco, c.bairro].filter(Boolean).join(' · ') ||
+              formatClientAddress({
+                endereco: c.endereco,
+                numero: c.numero,
+                bairro: c.bairro,
+                cidade: c.cidade,
+              }) ||
               c.telefone ||
               'Sem endereço cadastrado';
 
@@ -1008,28 +1029,65 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="space-y-1 min-w-0">
-                <label className="block text-[11px] font-semibold text-muted">
-                  Endereço
-                </label>
-                <input
-                  type="text"
-                  placeholder="Rua, número..."
-                  value={endereco}
-                  onChange={(e) => setEndereco(e.target.value)}
-                  className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
-                />
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-10 gap-2">
+                <div className="col-span-7 space-y-1 min-w-0">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Endereço (Rua / Av.)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Rua XV de Novembro"
+                    value={endereco}
+                    onChange={(e) => setEndereco(e.target.value)}
+                    className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="col-span-3 space-y-1 min-w-0">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Número
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="120"
+                    value={numero}
+                    onChange={(e) => setNumero(e.target.value)}
+                    className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
               </div>
-              <div className="space-y-1 min-w-0">
-                <label className="block text-[11px] font-semibold text-muted">Bairro</label>
-                <input
-                  type="text"
-                  placeholder="Ex: Centro, Batel..."
-                  value={bairro}
-                  onChange={(e) => setBairro(e.target.value)}
-                  className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Cidade
+                  </label>
+                  <input
+                    type="text"
+                    list="gema-common-cities-clients"
+                    placeholder="Ex: Pinhais, Curitiba..."
+                    value={cidade}
+                    onChange={(e) => setCidade(e.target.value)}
+                    className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                  <datalist id="gema-common-cities-clients">
+                    {COMMON_CITIES.map((city) => (
+                      <option key={city} value={city} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Bairro
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Centro, Batel..."
+                    value={bairro}
+                    onChange={(e) => setBairro(e.target.value)}
+                    className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
               </div>
             </div>
 

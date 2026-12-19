@@ -98,6 +98,8 @@ export interface Cliente {
   nome: string;
   telefone: string | null;
   endereco: string | null;
+  numero?: string | null;
+  cidade?: string | null;
   bairro: string | null;
   taxa_entrega_padrao: number;
   observacoes: string | null;
@@ -141,6 +143,10 @@ export interface Pedido {
   created_at: string;
   cliente_id: string | null;
   cliente_nome: string;
+  cliente_endereco?: string | null;
+  cliente_numero?: string | null;
+  cliente_bairro?: string | null;
+  cliente_cidade?: string | null;
   vendedor_id?: string | null;
   vendedor_nome?: string | null;
   entregador_id?: string | null;
@@ -163,7 +169,15 @@ export interface Pedido {
   pedido_itens?: PedidoItem[];
   clientes?: Pick<
     Cliente,
-    'id' | 'nome' | 'telefone' | 'endereco' | 'bairro' | 'tipo_cliente' | 'preco_padrao_revenda'
+    | 'id'
+    | 'nome'
+    | 'telefone'
+    | 'endereco'
+    | 'numero'
+    | 'cidade'
+    | 'bairro'
+    | 'tipo_cliente'
+    | 'preco_padrao_revenda'
   > | null;
 }
 

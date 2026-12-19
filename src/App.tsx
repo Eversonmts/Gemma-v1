@@ -709,19 +709,36 @@ export default function App() {
     };
 
     const resolveDriverAddress = async (
-      order: Partial<Pedido> & { cliente_endereco?: string | null }
+      order: Partial<Pedido> & {
+        cliente_endereco?: string | null;
+        cliente_numero?: string | null;
+        cliente_bairro?: string | null;
+        cliente_cidade?: string | null;
+      }
     ): Promise<string> => {
-      const inlineAddr = order.cliente_endereco?.trim();
-      if (inlineAddr) return inlineAddr;
+      const inlineStreet = order.cliente_endereco?.trim();
+      const inlineParts = [
+        [inlineStreet, order.cliente_numero?.trim()].filter(Boolean).join(', '),
+        order.cliente_bairro?.trim(),
+        order.cliente_cidade?.trim(),
+      ]
+        .filter(Boolean)
+        .join(', ');
+      if (inlineParts) return inlineParts;
       if (!order.cliente_id) return 'Endereço disponível no aplicativo';
       try {
         const { data } = await supabase
           .from('clientes')
-          .select('endereco, bairro')
+          .select('endereco, numero, bairro, cidade')
           .eq('id', order.cliente_id)
           .limit(1)
           .maybeSingle();
-        const combined = [data?.endereco, data?.bairro].filter(Boolean).join(', ');
+        const street = [data?.endereco?.trim(), data?.numero?.trim()]
+          .filter(Boolean)
+          .join(', ');
+        const combined = [street, data?.bairro?.trim(), data?.cidade?.trim()]
+          .filter(Boolean)
+          .join(', ');
         return combined || 'Endereço disponível no aplicativo';
       } catch {
         return 'Endereço disponível no aplicativo';

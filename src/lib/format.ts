@@ -219,17 +219,178 @@ export function buildOrderInRouteWhatsAppUrl(params: {
   return buildWhatsAppUrl(params.telefone, text);
 }
 
-export function buildMapsUrl(endereco?: string | null, bairro?: string | null): string | null {
-  const parts = [endereco, bairro].filter(Boolean).join(', ').trim();
+export const COMMON_CITIES = [
+  'Pinhais',
+  'Curitiba',
+  'Colombo',
+  'São José dos Pinhais',
+  'Piraquara',
+  'Quatro Barras',
+  'Araucária',
+  'Fazenda Rio Grande',
+] as const;
+
+export interface AddressParts {
+  endereco?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cidade?: string | null;
+}
+
+export interface OrderAddressLike {
+  cliente_endereco?: string | null;
+  cliente_numero?: string | null;
+  cliente_bairro?: string | null;
+  cliente_cidade?: string | null;
+  clientes?: AddressParts | null;
+}
+
+export function getOrderAddressParts(order: OrderAddressLike | null | undefined): {
+  endereco: string;
+  numero: string;
+  bairro: string;
+  cidade: string;
+} {
+  if (!order) {
+    return { endereco: '', numero: '', bairro: '', cidade: '' };
+  }
+  const endereco = String(order.cliente_endereco ?? order.clientes?.endereco ?? '').trim();
+  const numero = String(order.cliente_numero ?? order.clientes?.numero ?? '').trim();
+  const bairro = String(order.cliente_bairro ?? order.clientes?.bairro ?? '').trim();
+  const cidade = String(order.cliente_cidade ?? order.clientes?.cidade ?? '').trim();
+  return { endereco, numero, bairro, cidade };
+}
+
+function formatStreetAndNumber(endereco: string, numero: string): string {
+  if (!endereco && !numero) return '';
+  if (endereco && !numero) return endereco;
+  if (!endereco && numero) return `Nº ${numero}`;
+  // Avoid duplicating number if user already ended street with it
+  const escapedNum = numero.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`(,\\s*|\\s+n[º°]?\\s*|\\s+)${escapedNum}$`, 'i').test(endereco)) {
+    return endereco;
+  }
+  return `${endereco}, ${numero}`;
+}
+
+/**
+ * Formats client address for Clientes list: "Rua, Número — Bairro • Cidade"
+ */
+export function formatClientAddress(parts: AddressParts | null | undefined): string {
+  if (!parts) return '';
+  const rua = String(parts.endereco || '').trim();
+  const numero = String(parts.numero || '').trim();
+  const bairro = String(parts.bairro || '').trim();
+  const cidade = String(parts.cidade || '').trim();
+
+  const streetPart = formatStreetAndNumber(rua, numero);
+  const regionPart = [bairro, cidade].filter(Boolean).join(' • ');
+
+  if (streetPart && regionPart) return `${streetPart} — ${regionPart}`;
+  return streetPart || regionPart;
+}
+
+/**
+ * Formats order address with macro location first: "Cidade • Bairro" + "Rua, Número"
+ */
+export function formatOrderMacroAddress(parts: AddressParts | null | undefined): {
+  macro: string;
+  street: string;
+  full: string;
+  hasAddress: boolean;
+} {
+  if (!parts) {
+    return { macro: '', street: '', full: '', hasAddress: false };
+  }
+  const rua = String(parts.endereco || '').trim();
+  const numero = String(parts.numero || '').trim();
+  const bairro = String(parts.bairro || '').trim();
+  const cidade = String(parts.cidade || '').trim();
+
+  const macro = [cidade, bairro].filter(Boolean).join(' • ');
+  const street = formatStreetAndNumber(rua, numero);
+  const full = macro && street ? `${macro} — ${street}` : macro || street;
+
+  return {
+    macro,
+    street,
+    full,
+    hasAddress: Boolean(full),
+  };
+}
+
+/**
+ * Builds full comma-separated address string for WhatsApp, Google Maps and Waze.
+ */
+export function formatFullAddressForMaps(parts: AddressParts | null | undefined): string {
+  if (!parts) return '';
+  const rua = String(parts.endereco || '').trim();
+  const numero = String(parts.numero || '').trim();
+  const bairro = String(parts.bairro || '').trim();
+  const cidade = String(parts.cidade || '').trim();
+
+  const street = formatStreetAndNumber(rua, numero);
+  return [street, bairro, cidade].filter(Boolean).join(', ').trim();
+}
+
+export function buildMapsUrl(
+  endereco?: string | null,
+  bairro?: string | null,
+  numero?: string | null,
+  cidade?: string | null
+): string | null {
+  const parts = formatFullAddressForMaps({ endereco, numero, bairro, cidade });
   if (!parts) return null;
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(parts)}`;
 }
 
-export function buildWazeUrl(endereco?: string | null, bairro?: string | null): string | null {
-  const parts = [endereco, bairro].filter(Boolean).join(', ').trim();
+export function buildWazeUrl(
+  endereco?: string | null,
+  bairro?: string | null,
+  numero?: string | null,
+  cidade?: string | null
+): string | null {
+  const parts = formatFullAddressForMaps({ endereco, numero, bairro, cidade });
   if (!parts) return null;
   return `https://waze.com/ul?q=${encodeURIComponent(parts)}&navigate=yes`;
 }
+
+export const NO_CITY_LABEL = 'Sem Cidade';
+export const NO_BAIRRO_LABEL = 'Sem Bairro';
+
+export function compareOrdersByCityAndBairro(
+  a: OrderAddressLike & { ordem_entrega?: number | null; created_at?: string | null },
+  b: OrderAddressLike & { ordem_entrega?: number | null; created_at?: string | null }
+): number {
+  const pa = getOrderAddressParts(a);
+  const pb = getOrderAddressParts(b);
+
+  const cityA = pa.cidade;
+  const cityB = pb.cidade;
+  if (Boolean(cityA) !== Boolean(cityB)) {
+    return cityA ? -1 : 1; // Sem Cidade always last
+  }
+  if (cityA && cityB) {
+    const cityCmp = cityA.localeCompare(cityB, 'pt-BR', { sensitivity: 'base' });
+    if (cityCmp !== 0) return cityCmp;
+  }
+
+  const bairroA = pa.bairro;
+  const bairroB = pb.bairro;
+  if (Boolean(bairroA) !== Boolean(bairroB)) {
+    return bairroA ? -1 : 1; // Sem Bairro always last inside city
+  }
+  if (bairroA && bairroB) {
+    const bairroCmp = bairroA.localeCompare(bairroB, 'pt-BR', { sensitivity: 'base' });
+    if (bairroCmp !== 0) return bairroCmp;
+  }
+
+  const oa = a.ordem_entrega ?? Number.MAX_SAFE_INTEGER;
+  const ob = b.ordem_entrega ?? Number.MAX_SAFE_INTEGER;
+  if (oa !== ob) return oa - ob;
+  return (a.created_at || '').localeCompare(b.created_at || '');
+}
+
 
 /**
  * Returns the virtual stock for a Kit (Math.floor(rootStock / qtyPerKit))

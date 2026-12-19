@@ -44,6 +44,8 @@ export function diffClientChanges(
     nome: string;
     telefone: string | null;
     endereco: string | null;
+    numero?: string | null;
+    cidade?: string | null;
     bairro: string | null;
     taxa_entrega_padrao: number;
     tipo_cliente: 'final' | 'revenda';
@@ -64,6 +66,22 @@ export function diffClientChanges(
   if (cleanText(oldClient.endereco) !== cleanText(nextValues.endereco)) {
     changes.push(
       `Endereço: ${cleanText(oldClient.endereco)} -> ${cleanText(nextValues.endereco)}`
+    );
+  }
+  if (
+    nextValues.numero !== undefined &&
+    cleanText(oldClient.numero) !== cleanText(nextValues.numero)
+  ) {
+    changes.push(
+      `Número: ${cleanText(oldClient.numero)} -> ${cleanText(nextValues.numero)}`
+    );
+  }
+  if (
+    nextValues.cidade !== undefined &&
+    cleanText(oldClient.cidade) !== cleanText(nextValues.cidade)
+  ) {
+    changes.push(
+      `Cidade: ${cleanText(oldClient.cidade)} -> ${cleanText(nextValues.cidade)}`
     );
   }
   if (cleanText(oldClient.bairro) !== cleanText(nextValues.bairro)) {

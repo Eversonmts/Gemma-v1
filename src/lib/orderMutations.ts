@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import {
   extractLocalISODate,
   formatBRL,
+  formatFullAddressForMaps,
   getHojeLocalISO,
   resolveRootProductSpec,
 } from './format';
@@ -353,9 +354,7 @@ export async function createOrderWithInventoryAndFiado(
     const itensLista = cartItems
       .map((l) => `${l.quantidade}x ${l.produtoNome}`)
       .join(', ');
-    const enderecoCompleto = client
-      ? [client.endereco, client.bairro].filter(Boolean).join(', ')
-      : '';
+    const enderecoCompleto = client ? formatFullAddressForMaps(client) : '';
 
     return {
       ok: true,

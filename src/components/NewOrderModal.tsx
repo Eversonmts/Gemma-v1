@@ -24,9 +24,11 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
   cleanPhoneDigits,
+  COMMON_CITIES,
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
+  formatClientAddress,
   formatShortDate,
   getHojeLocalISO,
   getOntemLocalISO,
@@ -110,6 +112,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [newCliTaxaEntrega, setNewCliTaxaEntrega] = useState('');
   const [newCliPrecoRevenda, setNewCliPrecoRevenda] = useState('');
   const [newCliEndereco, setNewCliEndereco] = useState('');
+  const [newCliNumero, setNewCliNumero] = useState('');
+  const [newCliCidade, setNewCliCidade] = useState('');
   const [newCliBairro, setNewCliBairro] = useState('');
   const [newCliObs, setNewCliObs] = useState('');
   const [newCliSaving, setNewCliSaving] = useState(false);
@@ -163,7 +167,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         let clientQuery = supabase
           .from('clientes')
           .select(
-            'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+            'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
           )
           .order('nome', { ascending: true });
         if (restrictBySeller && currentUser?.id) {
@@ -314,6 +318,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setNewCliTaxaEntrega('');
     setNewCliPrecoRevenda('');
     setNewCliEndereco('');
+    setNewCliNumero('');
+    setNewCliCidade('');
     setNewCliBairro('');
     setNewCliObs('');
     setNewCliDuplicate(null);
@@ -343,7 +349,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       const { data, error } = await supabase
         .from('clientes')
         .select(
-          'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+          'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
         );
       if (cancelled || error || !data) return;
       const found =
@@ -377,6 +383,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       (c) =>
         c.nome.toLowerCase().includes(q) ||
         (c.telefone || '').toLowerCase().includes(q) ||
+        (c.cidade || '').toLowerCase().includes(q) ||
         (c.bairro || '').toLowerCase().includes(q) ||
         c.id === selectedClientId
     );
@@ -477,7 +484,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         const { data: globalClients, error: globalErr } = await supabase
           .from('clientes')
           .select(
-            'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+            'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
           );
 
         if (globalErr) {
@@ -510,6 +517,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         nome: newCliNome.trim(),
         telefone: newCliTelefone.trim() || null,
         endereco: newCliEndereco.trim() || null,
+        numero: newCliNumero.trim() || null,
+        cidade: newCliCidade.trim() || null,
         bairro: newCliBairro.trim() || null,
         taxa_entrega_padrao:
           effectiveNewCliTipo === 'revenda'
@@ -840,6 +849,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         setNewCliNome(parsed.cliente_nome || '');
         setNewCliTelefone(parsed.cliente_telefone || '');
         setNewCliEndereco(parsed.endereco || '');
+        setNewCliNumero('');
+        setNewCliCidade('');
         setNewCliBairro(parsed.bairro || '');
         setNewCliTaxaEntrega(
           parsed.taxa_entrega > 0 ? String(parsed.taxa_entrega) : ''
@@ -966,7 +977,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           const { data: globalClients, error: globalErr } = await supabase
             .from('clientes')
             .select(
-              'id, nome, telefone, endereco, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
+              'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
             );
           if (globalErr) {
             setModalError(extractSupabaseError(globalErr));
@@ -995,6 +1006,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             nome: newCliNome.trim(),
             telefone: newCliTelefone.trim() || null,
             endereco: newCliEndereco.trim() || null,
+            numero: newCliNumero.trim() || null,
+            cidade: newCliCidade.trim() || null,
             bairro: newCliBairro.trim() || null,
             taxa_entrega_padrao:
               effectiveNewCliTipo === 'revenda' ? 0 : fallbackTaxa,
@@ -1711,15 +1724,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   <span className="text-muted">Endereço:</span>{' '}
                   <strong>
                     {clientMode === 'novo'
-                      ? [newCliEndereco, newCliBairro].filter(Boolean).join(' · ') ||
+                      ? formatClientAddress({
+                          endereco: newCliEndereco,
+                          numero: newCliNumero,
+                          bairro: newCliBairro,
+                          cidade: newCliCidade,
+                        }) ||
                         parsedReview.endereco ||
                         'Não informado'
-                      : [
-                          pendingClientAddressUpdate?.endereco || selectedClient?.endereco,
-                          pendingClientAddressUpdate?.bairro || selectedClient?.bairro,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') ||
+                      : formatClientAddress({
+                          endereco:
+                            pendingClientAddressUpdate?.endereco || selectedClient?.endereco,
+                          numero: selectedClient?.numero,
+                          bairro:
+                            pendingClientAddressUpdate?.bairro || selectedClient?.bairro,
+                          cidade: selectedClient?.cidade,
+                        }) ||
                         parsedReview.endereco ||
                         'Não informado'}
                   </strong>
@@ -1862,7 +1882,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Buscar cliente por nome, telefone ou bairro..."
+                    placeholder="Buscar cliente por nome, telefone, cidade ou bairro..."
                     value={clientSearch}
                     onChange={(e) => setClientSearch(e.target.value)}
                     className="w-full min-h-[40px] pl-10 pr-3.5 py-2 bg-surface-2 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
@@ -1877,13 +1897,16 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
               >
                 <option value="">Selecione um cliente...</option>
-                {filteredClients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nome}
-                    {!isSeller && c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
-                    {c.bairro ? ` (${c.bairro})` : ''}
-                  </option>
-                ))}
+                {filteredClients.map((c) => {
+                  const region = [c.cidade, c.bairro].filter(Boolean).join(' • ');
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.nome}
+                      {!isSeller && c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
+                      {region ? ` (${region})` : ''}
+                    </option>
+                  );
+                })}
               </select>
 
               {isEditing && !editingOrder?.cliente_id && !selectedClientId && (
@@ -2024,21 +2047,66 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  placeholder="Endereço (rua, número...)"
-                  value={newCliEndereco}
-                  onChange={(e) => setNewCliEndereco(e.target.value)}
-                  className="w-full min-h-[40px] px-3.5 py-2 bg-surface border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
-                />
-                <input
-                  type="text"
-                  placeholder="Bairro"
-                  value={newCliBairro}
-                  onChange={(e) => setNewCliBairro(e.target.value)}
-                  className="w-full min-h-[40px] px-3.5 py-2 bg-surface border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
-                />
+              <div className="space-y-2">
+                <div className="grid grid-cols-10 gap-2">
+                  <div className="col-span-7 space-y-1 min-w-0">
+                    <label className="block text-[11px] font-semibold text-muted">
+                      Endereço (Rua / Av.)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: Rua XV de Novembro"
+                      value={newCliEndereco}
+                      onChange={(e) => setNewCliEndereco(e.target.value)}
+                      className="w-full min-w-0 min-h-[40px] px-3 py-2 bg-surface border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="col-span-3 space-y-1 min-w-0">
+                    <label className="block text-[11px] font-semibold text-muted">
+                      Número
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="120"
+                      value={newCliNumero}
+                      onChange={(e) => setNewCliNumero(e.target.value)}
+                      className="w-full min-w-0 min-h-[40px] px-3 py-2 bg-surface border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1 min-w-0">
+                    <label className="block text-[11px] font-semibold text-muted">
+                      Cidade
+                    </label>
+                    <input
+                      type="text"
+                      list="gema-common-cities-new-order"
+                      placeholder="Ex: Pinhais, Curitiba..."
+                      value={newCliCidade}
+                      onChange={(e) => setNewCliCidade(e.target.value)}
+                      className="w-full min-w-0 min-h-[40px] px-3 py-2 bg-surface border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    />
+                    <datalist id="gema-common-cities-new-order">
+                      {COMMON_CITIES.map((city) => (
+                        <option key={city} value={city} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <label className="block text-[11px] font-semibold text-muted">
+                      Bairro
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: Centro, Batel..."
+                      value={newCliBairro}
+                      onChange={(e) => setNewCliBairro(e.target.value)}
+                      className="w-full min-w-0 min-h-[40px] px-3 py-2 bg-surface border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
               </div>
 
               <input

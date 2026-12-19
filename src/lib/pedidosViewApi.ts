@@ -63,7 +63,9 @@ export async function fetchPedidosCompletos(
       const hasFlatClient =
         row.cliente_telefone !== undefined ||
         row.cliente_endereco !== undefined ||
-        row.cliente_bairro !== undefined;
+        row.cliente_numero !== undefined ||
+        row.cliente_bairro !== undefined ||
+        row.cliente_cidade !== undefined;
       if (clientId && !hasEmbeddedClient && !hasFlatClient) {
         clientIdsNeedingInfo.push(clientId);
       }
@@ -85,7 +87,7 @@ export async function fetchPedidosCompletos(
         ? supabase
             .from('clientes')
             .select(
-              'id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda'
+              'id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda'
             )
             .in('id', uniqueClientIds)
         : Promise.resolve({ data: null, error: null }),
@@ -117,19 +119,32 @@ export async function fetchPedidosCompletos(
           ? row.itens
           : itemsByOrder.get(orderId) || [];
 
+      const hasFlatFields =
+        row.cliente_telefone !== undefined ||
+        row.cliente_endereco !== undefined ||
+        row.cliente_numero !== undefined ||
+        row.cliente_bairro !== undefined ||
+        row.cliente_cidade !== undefined;
+
       const embeddedClient: Pedido['clientes'] =
         row.clientes && typeof row.clientes === 'object'
-          ? row.clientes
+          ? {
+              ...row.clientes,
+              endereco: row.cliente_endereco ?? row.clientes.endereco ?? null,
+              numero: row.cliente_numero ?? row.clientes.numero ?? null,
+              bairro: row.cliente_bairro ?? row.clientes.bairro ?? null,
+              cidade: row.cliente_cidade ?? row.clientes.cidade ?? null,
+            }
           : clientId && clientById.has(clientId)
             ? clientById.get(clientId)!
-            : row.cliente_telefone !== undefined ||
-                row.cliente_endereco !== undefined ||
-                row.cliente_bairro !== undefined
+            : hasFlatFields
               ? {
                   id: clientId || '',
                   nome: String(row.cliente_nome || ''),
                   telefone: row.cliente_telefone ?? null,
                   endereco: row.cliente_endereco ?? null,
+                  numero: row.cliente_numero ?? null,
+                  cidade: row.cliente_cidade ?? null,
                   bairro: row.cliente_bairro ?? null,
                   tipo_cliente: row.cliente_tipo ?? row.tipo_cliente ?? null,
                   preco_padrao_revenda: row.preco_padrao_revenda ?? null,
@@ -139,6 +154,10 @@ export async function fetchPedidosCompletos(
       return {
         ...(row as unknown as Pedido),
         id: orderId,
+        cliente_endereco: row.cliente_endereco ?? embeddedClient?.endereco ?? null,
+        cliente_numero: row.cliente_numero ?? embeddedClient?.numero ?? null,
+        cliente_bairro: row.cliente_bairro ?? embeddedClient?.bairro ?? null,
+        cliente_cidade: row.cliente_cidade ?? embeddedClient?.cidade ?? null,
         pedido_itens: rawItems,
         clientes: embeddedClient,
       };
@@ -152,12 +171,18 @@ export async function fetchPedidosCompletos(
     supabase
       .from('pedidos')
       .select(
-        '*, pedido_itens(*), clientes(id, nome, telefone, endereco, bairro, tipo_cliente, preco_padrao_revenda)'
+        '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
       )
   );
 
   return {
-    data: (fallbackRes.data || []) as unknown as Pedido[],
+    data: ((fallbackRes.data || []) as unknown as Pedido[]).map((p) => ({
+      ...p,
+      cliente_endereco: p.cliente_endereco ?? p.clientes?.endereco ?? null,
+      cliente_numero: p.cliente_numero ?? p.clientes?.numero ?? null,
+      cliente_bairro: p.cliente_bairro ?? p.clientes?.bairro ?? null,
+      cliente_cidade: p.cliente_cidade ?? p.clientes?.cidade ?? null,
+    })),
     error: fallbackRes.error,
   };
 }

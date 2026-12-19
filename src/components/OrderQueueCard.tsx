@@ -25,6 +25,8 @@ import {
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
+  formatOrderMacroAddress,
+  getOrderAddressParts,
   getOrderEffectiveDateISO,
   isFutureScheduledDate,
 } from '../lib/format';
@@ -100,68 +102,21 @@ function formatShortDayMonth(dateStr: string | null | undefined): string | null 
   return `${match[2]}/${match[1]}`;
 }
 
-function buildAddressLine(order: Pedido): { text: string; hasAddress: boolean } {
-  const bairro = (order.clientes?.bairro || '').trim();
-  const endereco = (order.clientes?.endereco || '').trim();
-
-  if (!bairro && !endereco) {
-    return { text: 'Endereço não informado', hasAddress: false };
+function buildAddressLine(order: Pedido): {
+  macro: string;
+  street: string;
+  hasAddress: boolean;
+} {
+  const parts = getOrderAddressParts(order);
+  const formatted = formatOrderMacroAddress(parts);
+  if (!formatted.hasAddress) {
+    return { macro: '', street: '', hasAddress: false };
   }
-
-  if (bairro && !endereco) {
-    return { text: bairro, hasAddress: true };
-  }
-
-  if (!bairro && endereco) {
-    return { text: endereco, hasAddress: true };
-  }
-
-  // Both bairro and endereco exist: extract city suffix if present and avoid duplicating bairro
-  const dashParts = endereco
-    .split(/\s+-\s+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-
-  let city: string | null = null;
-  let streetPart = endereco;
-
-  if (dashParts.length >= 2) {
-    const last = dashParts[dashParts.length - 1];
-    const lastLower = last.toLowerCase();
-    const bairroLower = bairro.toLowerCase();
-    const looksLikeCepOrNum = /^[\d.\-\s]+$/.test(last);
-
-    if (!looksLikeCepOrNum && last.length >= 2 && last.length <= 40) {
-      if (lastLower === bairroLower || bairroLower.includes(lastLower)) {
-        streetPart = dashParts.slice(0, -1).join(' - ').trim();
-      } else {
-        city = last;
-        const remaining = dashParts.slice(0, -1);
-        if (
-          remaining.length >= 2 &&
-          remaining[remaining.length - 1].toLowerCase() === bairroLower
-        ) {
-          streetPart = remaining.slice(0, -1).join(' - ').trim();
-        } else {
-          streetPart = remaining.join(' - ').trim();
-        }
-      }
-    }
-  }
-
-  const head = city && !bairro.includes('—') && !bairro.includes(' - ')
-    ? `${bairro} — ${city}`
-    : bairro;
-
-  if (
-    streetPart &&
-    streetPart.toLowerCase() !== bairro.toLowerCase() &&
-    streetPart.toLowerCase() !== head.toLowerCase()
-  ) {
-    return { text: `${head} · ${streetPart}`, hasAddress: true };
-  }
-
-  return { text: head, hasAddress: true };
+  return {
+    macro: formatted.macro,
+    street: formatted.street,
+    hasAddress: true,
+  };
 }
 
 function buildItemsAndUnits(
@@ -325,10 +280,19 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   };
 
   const clientPhone = order.clientes?.telefone || null;
-  const clientAddr = order.clientes?.endereco || null;
-  const clientBairro = order.clientes?.bairro || null;
-  const mapsUrl = buildMapsUrl(clientAddr, clientBairro);
-  const wazeUrl = buildWazeUrl(clientAddr, clientBairro);
+  const addrParts = getOrderAddressParts(order);
+  const mapsUrl = buildMapsUrl(
+    addrParts.endereco,
+    addrParts.bairro,
+    addrParts.numero,
+    addrParts.cidade
+  );
+  const wazeUrl = buildWazeUrl(
+    addrParts.endereco,
+    addrParts.bairro,
+    addrParts.numero,
+    addrParts.cidade
+  );
 
   const waMessage =
     order.status === 'proxima'
@@ -465,20 +429,26 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             </div>
           </div>
 
-          {/* Linha 2 (endereço): 📍 Bairro — Cidade (e rua) */}
+          {/* Linha 2 (endereço): 📍 Cidade • Bairro — Rua, Número */}
           <div className="flex items-start gap-1 mt-1 min-w-0">
             <MapPin
               className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
                 addressInfo.hasAddress ? 'text-primary/80' : 'text-muted/50'
               }`}
             />
-            <p
-              className={`flex-1 min-w-0 text-xs leading-snug break-words whitespace-normal ${
-                addressInfo.hasAddress ? 'text-muted font-medium' : 'text-muted/60 italic'
-              }`}
-            >
-              {addressInfo.text}
-            </p>
+            {addressInfo.hasAddress ? (
+              <p className="flex-1 min-w-0 text-xs leading-snug break-words whitespace-normal text-muted">
+                {addressInfo.macro && (
+                  <span className="font-semibold text-ink/90">{addressInfo.macro}</span>
+                )}
+                {addressInfo.macro && addressInfo.street && <span> — </span>}
+                {addressInfo.street && <span>{addressInfo.street}</span>}
+              </p>
+            ) : (
+              <p className="flex-1 min-w-0 text-xs leading-snug text-muted/60 italic">
+                Endereço não informado
+              </p>
+            )}
           </div>
 
           {/* Linha 3 (mercadoria): Quantidade e nome completo do item sem cortar com ... */}

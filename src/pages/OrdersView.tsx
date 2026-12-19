@@ -14,11 +14,14 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import {
+  compareOrdersByCityAndBairro,
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
   formatShortDate,
+  getOrderAddressParts,
   getOrderEffectiveDateISO,
+  NO_CITY_LABEL,
   shiftISO,
   todayISO,
 } from '../lib/format';
@@ -162,23 +165,29 @@ function formatGroupCountSummary(orders: Pedido[]): string {
   return `${pedLabel} • ${itemLabel}`;
 }
 
+function extractOrderCity(order: Pedido): { label: string; key: string; hasCity: boolean } {
+  const { cidade } = getOrderAddressParts(order);
+  if (!cidade) {
+    return { label: NO_CITY_LABEL, key: '__sem_cidade__', hasCity: false };
+  }
+  return { label: cidade, key: cidade.toLowerCase(), hasCity: true };
+}
+
 function extractLocationTokens(order: Pedido): string[] {
   const tokens: string[] = [];
-  const bairro = order.clientes?.bairro?.trim();
+  const { bairro, endereco } = getOrderAddressParts(order);
   if (bairro) {
     tokens.push(bairro);
   }
-  const addr = order.clientes?.endereco?.trim();
-  if (addr) {
-    // Capture city or neighborhood suffixes after " - " or last comma when bairro is missing/combined
-    const dashParts = addr.split(/\s+-\s+/);
+  if (endereco) {
+    const dashParts = endereco.split(/\s+-\s+/);
     if (dashParts.length > 1) {
       const last = dashParts[dashParts.length - 1].trim();
       if (last.length >= 2 && last.length <= 40 && !/^\d+$/.test(last)) {
         tokens.push(last);
       }
     }
-    const commaParts = addr.split(',').map((p) => p.trim());
+    const commaParts = endereco.split(',').map((p) => p.trim());
     if (commaParts.length >= 3) {
       const tail = commaParts[commaParts.length - 1].split(/\s+-\s+/)[0].trim();
       if (tail.length >= 2 && tail.length <= 40 && !/^\d+$/.test(tail)) {
@@ -236,9 +245,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   // Advanced Filters Drawer/Popover
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [sellerFilter, setSellerFilter] = useState<string>('');
+  const [cityFilter, setCityFilter] = useState<string>('');
   const [locationFilter, setLocationFilter] = useState<string>('');
   const [locationSearchFilter, setLocationSearchFilter] = useState<string>('');
   const [driverFilter, setDriverFilter] = useState<string>('');
+  const [sortByRegion, setSortByRegion] = useState<boolean>(true);
   const [calendarDateFilter, setCalendarDateFilterState] = useState<string | null>(
     externalDateFilter ?? null
   );
@@ -521,10 +532,44 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   }, [sellers, roleScopedOrders]);
 
-  // Dynamic Cidade / Bairro options extracted from orders
+  // Dynamic Cidade options (primary hierarchy, "Sem Cidade" always last)
+  const cityOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; hasCity: boolean; count: number }>();
+    for (const o of roleScopedOrders) {
+      if (o.status !== queueFilter) continue;
+      const info = extractOrderCity(o);
+      const prev = map.get(info.key);
+      if (prev) prev.count += 1;
+      else map.set(info.key, { ...info, count: 1 });
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasCity !== b.hasCity) return a.hasCity ? -1 : 1; // Sem Cidade always last
+      return a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' });
+    });
+  }, [roleScopedOrders, queueFilter]);
+
+  const allCityOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; hasCity: boolean }>();
+    for (const o of roleScopedOrders) {
+      const info = extractOrderCity(o);
+      if (!map.has(info.key)) {
+        map.set(info.key, info);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasCity !== b.hasCity) return a.hasCity ? -1 : 1;
+      return a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' });
+    });
+  }, [roleScopedOrders]);
+
+  // Dynamic Bairro options (cascading from selected Cidade when set)
   const locationOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const o of roleScopedOrders) {
+      if (cityFilter) {
+        const info = extractOrderCity(o);
+        if (info.key !== cityFilter) continue;
+      }
       for (const token of extractLocationTokens(o)) {
         const key = token.toLowerCase();
         if (!map.has(key)) {
@@ -533,7 +578,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       }
     }
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [roleScopedOrders]);
+  }, [roleScopedOrders, cityFilter]);
 
   const today = todayISO();
 
@@ -592,32 +637,46 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           return false;
         }
       }
+      if (cityFilter) {
+        const info = extractOrderCity(o);
+        if (info.key !== cityFilter) return false;
+      }
       if (locationFilter) {
         const target = locationFilter.toLowerCase();
-        const bairro = (o.clientes?.bairro || '').toLowerCase();
-        const endereco = (o.clientes?.endereco || '').toLowerCase();
+        const parts = getOrderAddressParts(o);
+        const bairro = parts.bairro.toLowerCase();
+        const cidade = parts.cidade.toLowerCase();
+        const endereco = parts.endereco.toLowerCase();
         const tokens = extractLocationTokens(o).map((t) => t.toLowerCase());
         if (
           !tokens.includes(target) &&
           !bairro.includes(target) &&
+          !cidade.includes(target) &&
           !endereco.includes(target)
         ) {
           return false;
         }
       }
       if (locSearchQuery) {
-        const bairro = (o.clientes?.bairro || '').toLowerCase();
-        const endereco = (o.clientes?.endereco || '').toLowerCase();
-        if (!bairro.includes(locSearchQuery) && !endereco.includes(locSearchQuery)) {
+        const parts = getOrderAddressParts(o);
+        if (
+          !parts.cidade.toLowerCase().includes(locSearchQuery) &&
+          !parts.bairro.toLowerCase().includes(locSearchQuery) &&
+          !parts.endereco.toLowerCase().includes(locSearchQuery) &&
+          !parts.numero.toLowerCase().includes(locSearchQuery)
+        ) {
           return false;
         }
       }
       if (searchQuery) {
         const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
+        const parts = getOrderAddressParts(o);
         const matched =
           o.cliente_nome?.toLowerCase().includes(searchQuery) ||
-          o.clientes?.bairro?.toLowerCase().includes(searchQuery) ||
-          o.clientes?.endereco?.toLowerCase().includes(searchQuery) ||
+          parts.cidade.toLowerCase().includes(searchQuery) ||
+          parts.bairro.toLowerCase().includes(searchQuery) ||
+          parts.endereco.toLowerCase().includes(searchQuery) ||
+          parts.numero.toLowerCase().includes(searchQuery) ||
           o.vendedor_nome?.toLowerCase().includes(searchQuery) ||
           o.observacoes?.toLowerCase().includes(searchQuery) ||
           itemsText.toLowerCase().includes(searchQuery);
@@ -629,6 +688,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       isAdmin,
       sellerFilter,
       driverFilter,
+      cityFilter,
       locationFilter,
       locSearchQuery,
       searchQuery,
@@ -683,6 +743,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       }
     }
 
+    const sortGroup = (items: Pedido[]) =>
+      sortByRegion ? [...items].sort(compareOrdersByCityAndBairro) : items;
+
     const groups: PendingDateGroup[] = [];
 
     if (overdue.length > 0) {
@@ -691,7 +754,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         const db = extractLocalISODate(b.data_entrega);
         const cmp = da.localeCompare(db);
         if (cmp !== 0) return cmp;
-        return 0;
+        return sortByRegion ? compareOrdersByCityAndBairro(a, b) : 0;
       });
       groups.push({
         key: 'overdue',
@@ -704,12 +767,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
     if (todayOrders.length > 0) {
       const { ddmm, weekday } = formatPendingGroupDateHeader(today);
+      const ordered = sortGroup(todayOrders);
       groups.push({
         key: `today-${today}`,
         tone: 'today',
         label: `📅 Hoje — ${ddmm} — ${weekday}`,
-        countSummary: formatGroupCountSummary(todayOrders),
-        orders: todayOrders,
+        countSummary: formatGroupCountSummary(ordered),
+        orders: ordered,
       });
     }
 
@@ -717,7 +781,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       a.localeCompare(b)
     );
     for (const dateISO of sortedFutureDates) {
-      const dateOrders = futureMap.get(dateISO) || [];
+      const dateOrders = sortGroup(futureMap.get(dateISO) || []);
       const { ddmm, weekday } = formatPendingGroupDateHeader(dateISO);
       groups.push({
         key: `future-${dateISO}`,
@@ -729,17 +793,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
 
     if (unscheduled.length > 0) {
+      const orderedUnscheduled = sortGroup(unscheduled);
       groups.push({
         key: 'unscheduled',
         tone: 'unscheduled',
         label: '📌 Sem Data Agendada',
-        countSummary: formatGroupCountSummary(unscheduled),
-        orders: unscheduled,
+        countSummary: formatGroupCountSummary(orderedUnscheduled),
+        orders: orderedUnscheduled,
       });
     }
 
     return groups;
-  }, [filteredBaseOrders, queueFilter, today]);
+  }, [filteredBaseOrders, queueFilter, today, sortByRegion]);
 
   const visibleOrders = useMemo(() => {
     if (queueFilter === 'pendente') {
@@ -762,11 +827,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         (b.created_at || '').localeCompare(a.created_at || '')
       );
     }
-    return list;
-  }, [filteredBaseOrders, pendingDateGroups, queueFilter]);
+    return sortByRegion ? [...list].sort(compareOrdersByCityAndBairro) : list;
+  }, [filteredBaseOrders, pendingDateGroups, queueFilter, sortByRegion]);
 
   const activeAdvancedFilterCount =
     (sellerFilter ? 1 : 0) +
+    (cityFilter ? 1 : 0) +
     (locationFilter ? 1 : 0) +
     (locationSearchFilter.trim() ? 1 : 0) +
     (driverFilter ? 1 : 0) +
@@ -777,6 +843,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const clearAllFilters = () => {
     setSellerFilter('');
+    setCityFilter('');
     setLocationFilter('');
     setLocationSearchFilter('');
     setDriverFilter('');
@@ -1118,10 +1185,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   };
 
   const canReorderNow =
+    !sortByRegion &&
     (canChangeStatus || isDriver) &&
     (queueFilter === 'pendente' || queueFilter === 'em_rota' || queueFilter === 'proxima');
 
   const selectedSellerName = sellerOptions.find((s) => s.id === sellerFilter)?.nome;
+  const selectedCityLabel = allCityOptions.find((c) => c.key === cityFilter)?.label;
 
   return (
     <div className="w-full max-w-full space-y-2.5 overflow-x-clip">
@@ -1239,7 +1308,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar cliente, bairro ou item..."
+                placeholder="Buscar cliente, cidade, bairro ou item..."
                 className="w-full min-w-0 h-10 pl-9 pr-8 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
               />
               {search && (
@@ -1406,17 +1475,38 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 </div>
               )}
 
-              {/* 2. Filtrar por Cidade / Bairro */}
+              {/* 2. Filtrar por Cidade (Primário) e Bairro (Secundário) */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-bold text-muted uppercase">
-                  Filtrar por Cidade / Bairro
+                  Filtrar por Cidade (1º)
+                </label>
+                <select
+                  value={cityFilter}
+                  onChange={(e) => {
+                    setCityFilter(e.target.value);
+                    setLocationFilter('');
+                  }}
+                  className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                >
+                  <option value="">Todas as Cidades</option>
+                  {allCityOptions.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-muted uppercase">
+                  Filtrar por Bairro (2º)
                 </label>
                 <select
                   value={locationFilter}
                   onChange={(e) => setLocationFilter(e.target.value)}
                   className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                 >
-                  <option value="">Todas as Cidades/Bairros</option>
+                  <option value="">Todos os Bairros</option>
                   {locationOptions.map((loc) => (
                     <option key={loc} value={loc}>
                       {loc}
@@ -1427,7 +1517,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   type="text"
                   value={locationSearchFilter}
                   onChange={(e) => setLocationSearchFilter(e.target.value)}
-                  placeholder="Ou digite cidade/bairro..."
+                  placeholder="Ou digite cidade, bairro ou rua..."
                   className="w-full h-10 px-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
                 />
               </div>
@@ -1540,6 +1630,88 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           )}
         </div>
 
+        {/* Quick Cidade Filter Bar + Region/Manual Sort Toggle */}
+        {(queueFilter === 'pendente' ||
+          queueFilter === 'em_rota' ||
+          queueFilter === 'proxima' ||
+          cityOptions.length > 0) && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {(queueFilter === 'pendente' ||
+              queueFilter === 'em_rota' ||
+              queueFilter === 'proxima') && (
+              <div
+                role="group"
+                aria-label="Ordenação da lista"
+                className="inline-flex items-center p-0.5 rounded-lg bg-surface border border-border shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSortByRegion(true)}
+                  title="Ordenar por Cidade → Bairro (Sem Cidade por último)"
+                  className={`h-6 px-2 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    sortByRegion
+                      ? 'bg-primary text-white'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Cidade/Bairro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSortByRegion(false)}
+                  title="Ordem manual da fila (permite arrastar)"
+                  className={`h-6 px-2 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    !sortByRegion
+                      ? 'bg-primary text-white'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Fila
+                </button>
+              </div>
+            )}
+
+            {cityOptions.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCityFilter('');
+                    setLocationFilter('');
+                  }}
+                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    !cityFilter
+                      ? 'gema-gradient text-white border-transparent'
+                      : 'bg-surface border-border text-muted hover:text-ink'
+                  }`}
+                >
+                  Todas Cidades
+                </button>
+                {cityOptions.map((c) => {
+                  const active = cityFilter === c.key;
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() => {
+                        setCityFilter(active ? '' : c.key);
+                        setLocationFilter('');
+                      }}
+                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-surface border-border text-ink hover:border-primary/40'
+                      }`}
+                    >
+                      {c.label} ({c.count})
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        )}
+
         {/* Discreet 1-line Active Filter Summary (no heavy pills) */}
         {activeAdvancedFilterCount > 0 && (
           <div className="flex items-center justify-between gap-2 text-[11px] text-primary font-semibold px-0.5">
@@ -1547,8 +1719,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               Filtros:{' '}
               {[
                 selectedSellerName ? `Vendedor: ${selectedSellerName}` : null,
+                selectedCityLabel ? `Cidade: ${selectedCityLabel}` : null,
                 locationFilter || locationSearchFilter.trim()
-                  ? `Local: ${locationFilter || locationSearchFilter.trim()}`
+                  ? `Bairro: ${locationFilter || locationSearchFilter.trim()}`
                   : null,
                 driverFilter
                   ? `Entregador: ${
