@@ -1,4 +1,10 @@
-export type OrderStatus = 'pendente' | 'em_rota' | 'proxima' | 'entregue' | 'cancelado';
+export type OrderStatus =
+  | 'analise'
+  | 'pendente'
+  | 'em_rota'
+  | 'proxima'
+  | 'entregue'
+  | 'cancelado';
 export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
 export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'aguardando';
 export type OrderOrigin =
@@ -19,6 +25,7 @@ export type PeriodFilter = 'hoje' | 'semana' | 'mes';
 export type HistoryPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
 export type HistoryStatusFilter =
   | 'todos'
+  | 'analise'
   | 'pendente'
   | 'em_rota'
   | 'proxima'

@@ -711,13 +711,13 @@ export async function submitPublicStorefrontOrder(
       input.vendedorNome ? `Link vendedor: ${input.vendedorNome}` : null,
     ].filter(Boolean);
 
-    // 3. Insere em `pedidos` com status: 'pendente'
+    // 3. Insere em `pedidos` com status: 'analise' (aguardando aprovação do gestor)
     const orderPayload: Record<string, any> = {
       cliente_id: clienteId,
       cliente_nome: cleanName,
       vendedor_id: input.vendedorId || null,
       vendedor_nome: input.vendedorNome || null,
-      status: 'pendente',
+      status: 'analise',
       origem: 'loja_virtual',
       forma_pagamento: input.formaPagamento as PaymentMethod,
       status_pagamento: 'aguardando',

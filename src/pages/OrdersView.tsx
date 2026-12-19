@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Car,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   History,
+  MapPin,
   Package,
+  Phone,
   Plus,
   Search,
   SlidersHorizontal,
+  Store,
   Truck,
   X,
+  XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
@@ -18,6 +24,7 @@ import {
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
+  formatFullAddressForMaps,
   formatShortDate,
   getOrderAddressParts,
   getOrderEffectiveDateISO,
@@ -99,14 +106,16 @@ interface SellerOption {
 }
 
 const STATUS_TABS: { key: OrderStatus; label: string; shortLabel: string }[] = [
+  { key: 'analise', label: 'Análise', shortLabel: 'Análise' },
   { key: 'pendente', label: 'Pendentes', shortLabel: 'Pendentes' },
   { key: 'em_rota', label: 'Em Rota', shortLabel: 'Em Rota' },
   { key: 'proxima', label: 'Próxima', shortLabel: 'Próxima' },
-  { key: 'entregue', label: 'Entregues', shortLabel: 'Entregues' },
+  { key: 'entregue', label: 'Finalizados', shortLabel: 'Finalizados' },
   { key: 'cancelado', label: 'Cancelados', shortLabel: 'Cancelados' },
 ];
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
+  analise: 'Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima',
@@ -243,6 +252,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
   const [queueFilter, setQueueFilter] = useState<OrderStatus>('pendente');
+  const [rejectingOrder, setRejectingOrder] = useState<Pedido | null>(null);
   const [search, setSearch] = useState('');
 
   // Advanced Filters Drawer/Popover
@@ -452,7 +462,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     (order: Pedido, explicitKey?: WhatsAppTemplateKey) => {
       const key: WhatsAppTemplateKey =
         explicitKey ||
-        (order.status === 'proxima'
+        (order.status === 'analise'
+          ? 'aprovado'
+          : order.status === 'proxima'
           ? 'proxima'
           : order.status === 'em_rota'
           ? 'em_rota'
@@ -464,6 +476,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         if (res.data) {
           const next = res.data;
           setWaTemplates((prev) =>
+            prev.msg_whatsapp_aprovado === next.msg_whatsapp_aprovado &&
             prev.msg_whatsapp_confirmacao === next.msg_whatsapp_confirmacao &&
             prev.msg_whatsapp_em_rota === next.msg_whatsapp_em_rota &&
             prev.msg_whatsapp_proxima === next.msg_whatsapp_proxima &&
@@ -710,6 +723,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   // Live Status Tab Counters
   const counts = useMemo(() => {
     const map: Record<OrderStatus, number> = {
+      analise: 0,
       pendente: 0,
       em_rota: 0,
       proxima: 0,
@@ -825,6 +839,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           a.entregue_em || a.created_at || ''
         );
       });
+    }
+    if (queueFilter === 'analise') {
+      return [...list].sort((a, b) =>
+        (b.created_at || '').localeCompare(a.created_at || '')
+      );
     }
     if (queueFilter === 'cancelado') {
       return [...list].sort((a, b) =>
@@ -994,9 +1013,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       return;
     }
 
-    toast.success(`Pedido atualizado para ${STATUS_LABEL[nextStatus]}`);
+    toast.success(
+      prevStatus === 'analise' && nextStatus === 'pendente'
+        ? 'Pedido aprovado e movido para Pendentes!'
+        : `Pedido atualizado para ${STATUS_LABEL[nextStatus]}`
+    );
 
-    if (nextStatus === 'proxima') {
+    if (prevStatus === 'analise' && nextStatus === 'pendente') {
+      openWhatsAppPreview({ ...order, status: 'pendente' }, 'aprovado');
+    } else if (nextStatus === 'proxima') {
       openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');
     } else if (nextStatus === 'em_rota' && prevStatus !== 'proxima') {
       openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
@@ -1260,24 +1285,31 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         <div
           role="tablist"
           aria-label="Status dos pedidos"
-          className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar sm:grid sm:grid-cols-5"
+          className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar sm:grid sm:grid-cols-6"
         >
           {STATUS_TABS.map((tab) => {
             const active = queueFilter === tab.key;
             const count = counts[tab.key];
             const isProxima = tab.key === 'proxima';
+            const isAnalise = tab.key === 'analise';
             const tabClass = active
-              ? isProxima
-                ? 'bg-amber-500 text-white shadow-xs'
-                : 'gema-gradient text-white shadow-xs'
-              : isProxima && count > 0
-                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
-                : 'text-muted hover:text-ink hover:bg-surface-2';
+              ? isAnalise
+                ? 'bg-rose-600 text-white shadow-xs'
+                : isProxima
+                  ? 'bg-amber-500 text-white shadow-xs'
+                  : 'gema-gradient text-white shadow-xs'
+              : isAnalise && count > 0
+                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35 hover:bg-rose-500/25'
+                : isProxima && count > 0
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
+                  : 'text-muted hover:text-ink hover:bg-surface-2';
             const badgeClass = active
-              ? 'bg-white/20 text-white'
-              : isProxima && count > 0
-                ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
-                : 'bg-surface-2 text-ink/80';
+              ? 'bg-white/25 text-white'
+              : isAnalise && count > 0
+                ? 'bg-rose-600 text-white font-extrabold'
+                : isProxima && count > 0
+                  ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                  : 'bg-surface-2 text-ink/80';
 
             return (
               <button
@@ -1795,6 +1827,110 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             ) : undefined
           }
         />
+      ) : queueFilter === 'analise' ? (
+        <div className="space-y-2.5 pb-20">
+          {visibleOrders.map((order) => {
+            const fullAddr = formatFullAddressForMaps(getOrderAddressParts(order));
+            const phone = order.clientes?.telefone || '';
+            const itensResumo = (order.pedido_itens || [])
+              .map((it) => `${it.quantidade}x ${it.produto_nome}`)
+              .join(' • ');
+            const isUpdatingThis = updatingId === order.id;
+
+            return (
+              <div
+                key={order.id}
+                className="rounded-2xl border border-amber-500/40 bg-surface p-3.5 sm:p-4 space-y-3 gema-card-shadow"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-bold uppercase">
+                        <Clock className="w-3 h-3" />
+                        Aguardando Aprovação
+                      </span>
+                      {order.origem === 'loja_virtual' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                          <Store className="w-3 h-3" />
+                          Loja Virtual
+                        </span>
+                      )}
+                      {order.vendedor_nome && (
+                        <span className="text-[11px] font-semibold text-muted">
+                          Vendedor: {order.vendedor_nome}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setDetailOrder(order)}
+                      className="text-left text-base font-extrabold text-ink hover:text-primary transition-colors cursor-pointer block truncate"
+                    >
+                      {order.cliente_nome}
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
+                      {phone && (
+                        <span className="inline-flex items-center gap-1 font-mono-num">
+                          <Phone className="w-3 h-3" />
+                          {phone}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        {fullAddr || 'Endereço não informado'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <p className="text-base font-extrabold font-mono-num text-emerald-600 dark:text-emerald-400">
+                      {formatBRL(order.valor_total)}
+                    </p>
+                    <p className="text-[10px] text-muted uppercase font-semibold">
+                      {order.forma_pagamento || 'a definir'}
+                    </p>
+                  </div>
+                </div>
+
+                {itensResumo && (
+                  <div className="p-2.5 rounded-xl bg-surface-2 border border-border text-xs font-semibold text-ink">
+                    {itensResumo}
+                  </div>
+                )}
+
+                {order.observacoes && (
+                  <p className="text-[11px] text-muted leading-snug">
+                    {order.observacoes}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={isUpdatingThis || !canChangeStatus}
+                    onClick={() => void handleStatusChange(order, 'pendente')}
+                    className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{isUpdatingThis ? 'Aprovando...' : '✅ Aprovar Pedido'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isUpdatingThis || !canChangeStatus}
+                    onClick={() => setRejectingOrder(order)}
+                    className="h-11 px-4 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-600 hover:text-white disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <XCircle className="w-4 h-4 shrink-0" />
+                    <span>❌ Recusar / Cancelar</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : queueFilter === 'pendente' ? (
         <div className="space-y-2.5 pb-20">
           {(() => {
@@ -2056,6 +2192,50 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onClose={() => setWaModalState(null)}
         onTemplatesUpdated={(next) => setWaTemplates(next)}
       />
+
+      {/* Confirmação de Recusa / Cancelamento na aba Análise */}
+      {rejectingOrder && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setRejectingOrder(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-surface border border-border rounded-2xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-extrabold text-ink">
+                Recusar e cancelar pedido?
+              </h3>
+              <p className="text-xs text-muted leading-relaxed">
+                O pedido de <strong className="text-ink">{rejectingOrder.cliente_nome}</strong> será movido para <strong>Cancelados</strong>.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1"
+                onClick={() => setRejectingOrder(null)}
+              >
+                Voltar
+              </Button>
+              <button
+                type="button"
+                disabled={updatingId === rejectingOrder.id}
+                onClick={() => {
+                  const target = rejectingOrder;
+                  setRejectingOrder(null);
+                  void handleStatusChange(target, 'cancelado');
+                }}
+                className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                Confirmar Recusa
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

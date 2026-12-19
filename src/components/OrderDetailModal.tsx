@@ -48,6 +48,7 @@ interface OrderDetailModalProps {
 }
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
+  analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima',

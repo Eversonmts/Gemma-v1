@@ -27,6 +27,11 @@ const TEMPLATE_OPTIONS: Array<{
   dbField: keyof WhatsAppTemplatesConfig;
 }> = [
   {
+    key: 'aprovado',
+    label: 'Aprovado',
+    dbField: 'msg_whatsapp_aprovado',
+  },
+  {
     key: 'confirmacao',
     label: 'Confirmação',
     dbField: 'msg_whatsapp_confirmacao',
@@ -52,6 +57,9 @@ function getTemplateString(
   templates: WhatsAppTemplatesConfig,
   key: WhatsAppTemplateKey
 ): string {
+  if (key === 'aprovado') {
+    return templates.msg_whatsapp_aprovado || DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado;
+  }
   if (key === 'em_rota') {
     return templates.msg_whatsapp_em_rota || DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota;
   }
@@ -142,7 +150,7 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     >
       <div className="p-3.5 sm:p-4 space-y-3 overflow-x-hidden">
         {/* Quick Template Switcher */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-surface-2 border border-border">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 p-1 rounded-xl bg-surface-2 border border-border">
           {TEMPLATE_OPTIONS.map((opt) => {
             const active = selectedKey === opt.key;
             return (

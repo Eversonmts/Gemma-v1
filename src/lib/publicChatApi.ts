@@ -10,9 +10,15 @@ import {
 import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
 
-export type WhatsAppTemplateKey = 'confirmacao' | 'em_rota' | 'proxima' | 'entregue';
+export type WhatsAppTemplateKey =
+  | 'aprovado'
+  | 'confirmacao'
+  | 'em_rota'
+  | 'proxima'
+  | 'entregue';
 
 export interface WhatsAppTemplatesConfig {
+  msg_whatsapp_aprovado: string;
   msg_whatsapp_confirmacao: string;
   msg_whatsapp_em_rota: string;
   msg_whatsapp_proxima: string;
@@ -31,6 +37,7 @@ export interface ConfiguracaoAtendimentoIA {
   prompt_instrucoes_vendas: string;
   taxa_entrega_padrao_fallback: number;
   whatsapp_loja?: string | null;
+  msg_whatsapp_aprovado?: string;
   msg_whatsapp_confirmacao?: string;
   msg_whatsapp_em_rota?: string;
   msg_whatsapp_proxima?: string;
@@ -95,6 +102,8 @@ Conduza o cliente passo a passo até o fechamento do pedido:
 Nunca invente produtos, preços ou taxas fora dos dados informados.`;
 
 export const DEFAULT_WA_TEMPLATES: WhatsAppTemplatesConfig = {
+  msg_whatsapp_aprovado:
+    'Olá {nome}! Seu pedido na Sabor Caipira foi aprovado ✅ e já foi inserido na nossa próxima rota de entrega (prazo de até 2 dias via motoboy/Uber Moto).\n*Itens:* {itens}',
   msg_whatsapp_confirmacao: `Olá {nome}! Seu pedido foi confirmado ✅
 *Itens:* {itens}
 *Endereço:* {endereco}
@@ -124,8 +133,9 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   mensagem_boas_vindas:
     'Olá! Seja bem-vindo(a)! 😊 Estou aqui para te ajudar a fazer seu pedido rapidinho. Qual produto ou kit você gostaria de pedir hoje?',
   prompt_instrucoes_vendas: DEFAULT_SALES_PROMPT,
-  taxa_entrega_padrao_fallback: 10,
+  taxa_entrega_padrao_fallback: 15,
   whatsapp_loja: null,
+  msg_whatsapp_aprovado: DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
   msg_whatsapp_confirmacao: DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
   msg_whatsapp_em_rota: DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
   msg_whatsapp_proxima: DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
@@ -138,6 +148,7 @@ interface ExtendedChatConfigCache {
   slogan?: string | null;
   modelo_ia?: string | null;
   msg_whatsapp_proxima?: string;
+  msg_whatsapp_aprovado?: string;
 }
 
 function readExtendedConfigCache(): ExtendedChatConfigCache {
@@ -195,6 +206,8 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
       ...DEFAULT_CHAT_CONFIG,
       slogan: extCache.slogan ?? DEFAULT_CHAT_CONFIG.slogan,
       modelo_ia: extCache.modelo_ia ?? DEFAULT_CHAT_CONFIG.modelo_ia,
+      msg_whatsapp_aprovado:
+        extCache.msg_whatsapp_aprovado || DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
       msg_whatsapp_proxima:
         extCache.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
     };
@@ -212,6 +225,9 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
   const rawModel =
     String(raw.modelo_ia || extCache.modelo_ia || '').trim() ||
     DEFAULT_CHAT_CONFIG.modelo_ia;
+  const rawAprovado =
+    String(raw.msg_whatsapp_aprovado || extCache.msg_whatsapp_aprovado || '').trim() ||
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado;
   const rawProxima =
     String(raw.msg_whatsapp_proxima || extCache.msg_whatsapp_proxima || '').trim() ||
     DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima;
@@ -237,6 +253,7 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
       Number(raw.taxa_entrega_padrao_fallback ?? DEFAULT_CHAT_CONFIG.taxa_entrega_padrao_fallback) || 0
     ),
     whatsapp_loja: phone,
+    msg_whatsapp_aprovado: rawAprovado,
     msg_whatsapp_confirmacao:
       String(raw.msg_whatsapp_confirmacao || '').trim() ||
       DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
@@ -288,6 +305,13 @@ export async function saveAdminChatConfig(
     writeExtendedConfigCache({
       slogan: cleanSlogan,
       modelo_ia: cleanModel,
+      ...(input.msg_whatsapp_aprovado !== undefined
+        ? {
+            msg_whatsapp_aprovado:
+              input.msg_whatsapp_aprovado.trim() ||
+              DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
+          }
+        : {}),
       ...(input.msg_whatsapp_proxima !== undefined
         ? {
             msg_whatsapp_proxima:
@@ -368,6 +392,8 @@ export async function fetchWhatsappTemplates(): Promise<
         ok: false,
         data: {
           ...DEFAULT_WA_TEMPLATES,
+          msg_whatsapp_aprovado:
+            extCache.msg_whatsapp_aprovado || DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
           msg_whatsapp_proxima:
             extCache.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
         },
@@ -379,6 +405,9 @@ export async function fetchWhatsappTemplates(): Promise<
     return {
       ok: true,
       data: {
+        msg_whatsapp_aprovado:
+          String(row.msg_whatsapp_aprovado || extCache.msg_whatsapp_aprovado || '').trim() ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
         msg_whatsapp_confirmacao:
           String(row.msg_whatsapp_confirmacao || '').trim() ||
           DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
@@ -407,6 +436,13 @@ export async function saveWhatsappTemplates(
 ): Promise<PublicChatApiResult<WhatsAppTemplatesConfig>> {
   try {
     const cleanPatch: Record<string, string> = {};
+    if (patch.msg_whatsapp_aprovado !== undefined) {
+      const aprovadoVal =
+        patch.msg_whatsapp_aprovado.trim() ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado;
+      cleanPatch.msg_whatsapp_aprovado = aprovadoVal;
+      writeExtendedConfigCache({ msg_whatsapp_aprovado: aprovadoVal });
+    }
     if (patch.msg_whatsapp_confirmacao !== undefined) {
       cleanPatch.msg_whatsapp_confirmacao =
         patch.msg_whatsapp_confirmacao.trim() ||
@@ -443,6 +479,7 @@ export async function saveWhatsappTemplates(
 
     const coreOnlyPatch = { ...cleanPatch };
     delete coreOnlyPatch.msg_whatsapp_proxima;
+    delete coreOnlyPatch.msg_whatsapp_aprovado;
 
     if (existing) {
       let data: any = null;
@@ -485,6 +522,9 @@ export async function saveWhatsappTemplates(
       return {
         ok: true,
         data: {
+          msg_whatsapp_aprovado:
+            normalized.msg_whatsapp_aprovado ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
           msg_whatsapp_confirmacao:
             normalized.msg_whatsapp_confirmacao ||
             DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
@@ -526,6 +566,9 @@ export async function saveWhatsappTemplates(
         [
           {
             ...baseUpsert,
+            msg_whatsapp_aprovado:
+              cleanPatch.msg_whatsapp_aprovado ||
+              DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
             msg_whatsapp_proxima:
               cleanPatch.msg_whatsapp_proxima ||
               DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
@@ -551,6 +594,9 @@ export async function saveWhatsappTemplates(
     return {
       ok: true,
       data: {
+        msg_whatsapp_aprovado:
+          normalized.msg_whatsapp_aprovado ||
+          DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
         msg_whatsapp_confirmacao:
           normalized.msg_whatsapp_confirmacao ||
           DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,

@@ -85,6 +85,7 @@ const PAYMENT_LABEL: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
+  analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima',
@@ -93,6 +94,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 };
 
 const STATUS_BADGE_TONE: Record<OrderStatus, BadgeTone> = {
+  analise: 'warning',
   pendente: 'warning',
   em_rota: 'info',
   proxima: 'purple',
@@ -367,6 +369,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const statusCounts = useMemo(() => {
     const counts: Record<HistoryStatusFilter, number> = {
       todos: baseScopedOrders.length,
+      analise: 0,
       pendente: 0,
       em_rota: 0,
       proxima: 0,
@@ -375,7 +378,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       fiado: 0,
     };
     for (const o of baseScopedOrders) {
-      if (o.status === 'pendente') counts.pendente += 1;
+      if (o.status === 'analise') counts.analise += 1;
+      else if (o.status === 'pendente') counts.pendente += 1;
       else if (o.status === 'em_rota') counts.em_rota += 1;
       else if (o.status === 'proxima') counts.proxima += 1;
       else if (o.status === 'entregue') counts.entregue += 1;
@@ -391,6 +395,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return baseScopedOrders.filter((o) => {
       const isFiado =
         o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
+      if (statusFilter === 'analise' && o.status !== 'analise') return false;
       if (statusFilter === 'pendente' && o.status !== 'pendente') return false;
       if (statusFilter === 'em_rota' && o.status !== 'em_rota') return false;
       if (statusFilter === 'proxima' && o.status !== 'proxima') return false;

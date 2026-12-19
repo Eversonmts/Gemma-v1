@@ -214,6 +214,11 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
         ref: React.RefObject<HTMLTextAreaElement | null>;
       }
     > = {
+      aprovado: {
+        value: DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
+        setter: setMsgConfirmacao,
+        ref: waConfirmacaoRef,
+      },
       confirmacao: {
         value: msgConfirmacao,
         setter: setMsgConfirmacao,

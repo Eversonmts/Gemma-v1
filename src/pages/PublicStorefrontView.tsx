@@ -334,10 +334,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               </div>
               <div className="space-y-2">
                 <h1 className="text-2xl font-extrabold text-[#1F2421]">
-                  Pedido enviado!
+                  Pedido recebido!
                 </h1>
                 <p className="text-sm text-[#5C645E] leading-relaxed max-w-sm mx-auto">
-                  Recebemos seu pedido! A entrega é feita via motoboy ou Uber Moto em até 2 dias. Confirmaremos o melhor dia e horário pelo WhatsApp (taxa padrão: R$ 15,00).
+                  Pedido recebido! Ele está em análise pela nossa equipe para confirmar a entrega na sua região. Assim que aprovado, entraremos em contato pelo WhatsApp.
                 </p>
               </div>
 

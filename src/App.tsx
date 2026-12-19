@@ -62,6 +62,7 @@ import {
   toggleSoundEnabled,
   unlockNotificationAudio,
 } from './lib/notifications';
+import { registrarTokenPushFCM } from './lib/firebasePush';
 import { useBodyScrollLock } from './lib/scrollLock';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceSubTab, FinanceView } from './pages/FinanceView';
@@ -695,19 +696,30 @@ export default function App() {
       const nextPerm = await requestNotificationsAndUnlockAudio();
       setNotifPermission(nextPerm);
       setSoundEnabledState(isSoundEnabled());
+      if (nextPerm === 'granted') {
+        const pushRes = await registrarTokenPushFCM(currentUser?.id);
+        if (pushRes.ok) {
+          toast.success('Notificações em segundo plano ativadas!', {
+            id: 'gema-fcm-registered',
+          });
+        }
+      }
     } finally {
       setRequestingNotif(false);
     }
-  }, [requestingNotif]);
+  }, [requestingNotif, currentUser?.id]);
 
   const handleToggleSound = useCallback(async () => {
     await unlockNotificationAudio();
     const nextSound = toggleSoundEnabled();
     setSoundEnabledState(nextSound);
+    if (nextSound && currentUser?.id && getNotificationPermissionState() === 'granted') {
+      void registrarTokenPushFCM(currentUser.id);
+    }
     toast(nextSound ? '🔔 Som dos alertas ativado' : '🔕 Som dos alertas silenciado', {
       id: 'gema-sound-toggle',
     });
-  }, []);
+  }, [currentUser?.id]);
 
   // Supabase Realtime listener for live order updates and role-based push/sound alerts
   useEffect(() => {
@@ -839,11 +851,18 @@ export default function App() {
               const vendedorNome = await resolveSellerName(newOrder);
               if (!active) return;
               const valorFormatado = formatBRL(Number(newOrder.valor_total) || 0);
+              const isAnalise = newOrder.status === 'analise';
               await notificarEventoPedido({
-                titulo: '🛍️ Novo Pedido Recebido!',
-                mensagem: `${vendedorNome} lançou um pedido para ${clienteNome} (${valorFormatado}).`,
-                tag: `pedido-novo-${newOrder.id}`,
-                tone: 'info',
+                titulo: isAnalise
+                  ? '🧐 Pedido da Loja em Análise!'
+                  : '🛍️ Novo Pedido Recebido!',
+                mensagem: isAnalise
+                  ? `${clienteNome} enviou um pedido (${valorFormatado}) aguardando aprovação.`
+                  : `${vendedorNome} lançou um pedido para ${clienteNome} (${valorFormatado}).`,
+                tag: isAnalise
+                  ? `pedido-analise-${newOrder.id}`
+                  : `pedido-novo-${newOrder.id}`,
+                tone: isAnalise ? 'warning' : 'info',
               });
             }
           } else if (profile === 'entregador') {

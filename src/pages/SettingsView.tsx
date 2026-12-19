@@ -170,7 +170,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const bannerInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 4 WhatsApp Templates
+  // 5 WhatsApp Templates
+  const [msgAprovado, setMsgAprovado] = useState(
+    DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado
+  );
   const [msgConfirmacao, setMsgConfirmacao] = useState(
     DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao
   );
@@ -184,9 +187,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue
   );
   const [activeWaField, setActiveWaField] =
-    useState<WhatsAppTemplateKey>('confirmacao');
+    useState<WhatsAppTemplateKey>('aprovado');
   const [savingWaTemplates, setSavingWaTemplates] = useState(false);
   const [savedWaFeedback, setSavedWaFeedback] = useState(false);
+  const waAprovadoRef = useRef<HTMLTextAreaElement | null>(null);
   const waConfirmacaoRef = useRef<HTMLTextAreaElement | null>(null);
   const waEmRotaRef = useRef<HTMLTextAreaElement | null>(null);
   const waProximaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -239,6 +243,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       cfg.taxa_entrega_padrao_fallback > 0
         ? String(cfg.taxa_entrega_padrao_fallback)
         : ''
+    );
+    setMsgAprovado(
+      cfg.msg_whatsapp_aprovado ||
+        DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado
     );
     setMsgConfirmacao(
       cfg.msg_whatsapp_confirmacao ||
@@ -416,6 +424,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ref: React.RefObject<HTMLTextAreaElement | null>;
       }
     > = {
+      aprovado: {
+        value: msgAprovado,
+        setter: setMsgAprovado,
+        ref: waAprovadoRef,
+      },
       confirmacao: {
         value: msgConfirmacao,
         setter: setMsgConfirmacao,
@@ -464,6 +477,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setErrorState(null);
 
     const res = await saveWhatsappTemplates({
+      msg_whatsapp_aprovado: msgAprovado,
       msg_whatsapp_confirmacao: msgConfirmacao,
       msg_whatsapp_em_rota: msgEmRota,
       msg_whatsapp_proxima: msgProxima,
@@ -482,12 +496,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
 
+    setMsgAprovado(res.data.msg_whatsapp_aprovado);
     setMsgConfirmacao(res.data.msg_whatsapp_confirmacao);
     setMsgEmRota(res.data.msg_whatsapp_em_rota);
     setMsgProxima(res.data.msg_whatsapp_proxima);
     setMsgEntregue(res.data.msg_whatsapp_entregue);
     setSavedWaFeedback(true);
-    toast.success('Os 4 modelos de WhatsApp foram salvos!');
+    toast.success('Os 5 modelos de WhatsApp foram salvos!');
     setTimeout(() => setSavedWaFeedback(false), 3000);
   };
 
@@ -615,7 +630,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const storePublicUrl = buildPublicLink('loja', linkParamMode);
 
   const activeFieldLabel =
-    activeWaField === 'confirmacao'
+    activeWaField === 'aprovado'
+      ? 'Pedido Aprovado'
+      : activeWaField === 'confirmacao'
       ? 'Confirmação'
       : activeWaField === 'em_rota'
       ? 'Em Rota'
@@ -1350,7 +1367,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </form>
       )}
 
-      {/* TAB 3: MENSAGENS WHATSAPP (4 MODELOS) */}
+      {/* TAB 3: MENSAGENS WHATSAPP (5 MODELOS) */}
       {!loading && activeTab === 'whatsapp' && (
         <form onSubmit={handleSaveWhatsappTemplates}>
           <GemaCard padding="sm" className="space-y-3.5">
@@ -1364,13 +1381,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Modelos de Mensagens WhatsApp
                   </h2>
                   <p className="text-[11px] text-muted truncate">
-                    4 templates para cada etapa da entrega
+                    5 templates para cada etapa da aprovação e entrega
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => {
+                  setMsgAprovado(DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado);
                   setMsgConfirmacao(DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao);
                   setMsgEmRota(DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota);
                   setMsgProxima(DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima);
@@ -1404,77 +1422,97 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="space-y-3">
               <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
-                  1. Confirmação (`msg_whatsapp_confirmacao`)
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300 mb-1">
+                  Mensagem de Pedido Aprovado (Análise → Pendente) (`msg_whatsapp_aprovado`)
                 </label>
                 <textarea
-                  ref={waConfirmacaoRef}
-                  rows={4}
-                  value={msgConfirmacao}
-                  onFocus={() => setActiveWaField('confirmacao')}
-                  onChange={(e) => setMsgConfirmacao(e.target.value)}
+                  ref={waAprovadoRef}
+                  rows={3}
+                  value={msgAprovado}
+                  onFocus={() => setActiveWaField('aprovado')}
+                  onChange={(e) => setMsgAprovado(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
-                    activeWaField === 'confirmacao'
+                    activeWaField === 'aprovado'
                       ? 'border-primary ring-2 ring-primary/20'
-                      : 'border-border'
+                      : 'border-amber-500/40'
                   }`}
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
-                  2. Em Rota (`msg_whatsapp_em_rota`)
-                </label>
-                <textarea
-                  ref={waEmRotaRef}
-                  rows={4}
-                  value={msgEmRota}
-                  onFocus={() => setActiveWaField('em_rota')}
-                  onChange={(e) => setMsgEmRota(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
-                    activeWaField === 'em_rota'
-                      ? 'border-primary ring-2 ring-primary/20'
-                      : 'border-border'
-                  }`}
-                />
-              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                    1. Confirmação (`msg_whatsapp_confirmacao`)
+                  </label>
+                  <textarea
+                    ref={waConfirmacaoRef}
+                    rows={4}
+                    value={msgConfirmacao}
+                    onFocus={() => setActiveWaField('confirmacao')}
+                    onChange={(e) => setMsgConfirmacao(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                      activeWaField === 'confirmacao'
+                        ? 'border-primary ring-2 ring-primary/20'
+                        : 'border-border'
+                    }`}
+                  />
+                </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
-                  3. Próxima Entrega (`msg_whatsapp_proxima`)
-                </label>
-                <textarea
-                  ref={waProximaRef}
-                  rows={4}
-                  value={msgProxima}
-                  onFocus={() => setActiveWaField('proxima')}
-                  onChange={(e) => setMsgProxima(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
-                    activeWaField === 'proxima'
-                      ? 'border-primary ring-2 ring-primary/20'
-                      : 'border-border'
-                  }`}
-                />
-              </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                    2. Em Rota (`msg_whatsapp_em_rota`)
+                  </label>
+                  <textarea
+                    ref={waEmRotaRef}
+                    rows={4}
+                    value={msgEmRota}
+                    onFocus={() => setActiveWaField('em_rota')}
+                    onChange={(e) => setMsgEmRota(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                      activeWaField === 'em_rota'
+                        ? 'border-primary ring-2 ring-primary/20'
+                        : 'border-border'
+                    }`}
+                  />
+                </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
-                  4. Entregue (`msg_whatsapp_entregue`)
-                </label>
-                <textarea
-                  ref={waEntregueRef}
-                  rows={4}
-                  value={msgEntregue}
-                  onFocus={() => setActiveWaField('entregue')}
-                  onChange={(e) => setMsgEntregue(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
-                    activeWaField === 'entregue'
-                      ? 'border-primary ring-2 ring-primary/20'
-                      : 'border-border'
-                  }`}
-                />
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                    3. Próxima Entrega (`msg_whatsapp_proxima`)
+                  </label>
+                  <textarea
+                    ref={waProximaRef}
+                    rows={4}
+                    value={msgProxima}
+                    onFocus={() => setActiveWaField('proxima')}
+                    onChange={(e) => setMsgProxima(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                      activeWaField === 'proxima'
+                        ? 'border-primary ring-2 ring-primary/20'
+                        : 'border-border'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wide text-muted mb-1">
+                    4. Entregue (`msg_whatsapp_entregue`)
+                  </label>
+                  <textarea
+                    ref={waEntregueRef}
+                    rows={4}
+                    value={msgEntregue}
+                    onFocus={() => setActiveWaField('entregue')}
+                    onChange={(e) => setMsgEntregue(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-xl bg-surface-2 border text-base sm:text-sm text-ink focus:outline-none resize-y ${
+                      activeWaField === 'entregue'
+                        ? 'border-primary ring-2 ring-primary/20'
+                        : 'border-border'
+                    }`}
+                  />
+                </div>
               </div>
             </div>
 
@@ -1497,7 +1535,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ? 'Salvando...'
                   : savedWaFeedback
                   ? 'Modelos Salvos!'
-                  : 'Salvar 4 Modelos de WhatsApp'}
+                  : 'Salvar 5 Modelos de WhatsApp'}
               </Button>
             </div>
           </GemaCard>
