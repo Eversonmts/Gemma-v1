@@ -61,6 +61,7 @@ import { OrdersView } from './pages/OrdersView';
 import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
+import { EquipeView } from './pages/EquipeView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
 import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
@@ -93,6 +94,7 @@ type AppTab =
   | 'clientes'
   | 'produtos'
   | 'financeiro'
+  | 'equipe'
   | 'configuracoes'
   | 'historico'
   | 'ganhos';
@@ -1161,11 +1163,16 @@ export default function App() {
   const publicChatRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
-    const slug = params.get('atendimento')?.trim() || params.get('loja')?.trim();
+    const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const isLojaVirtualPath = normalizedPath === '/lojavirtual';
+    const paramSlug =
+      params.get('atendimento')?.trim() || params.get('loja')?.trim() || '';
+    const slug = paramSlug || (isLojaVirtualPath ? 'loja' : '');
     if (!slug) return null;
     return {
       slug,
       isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
+      isLojaVirtualPath,
     };
   }, []);
 
@@ -1376,12 +1383,12 @@ export default function App() {
 
   const currentTabMeta =
     activeTab === 'configuracoes'
-      ? settingsTabState.tab === 'equipe'
+      ? 'Configurações'
+      : activeTab === 'equipe'
         ? 'Equipe & Auditoria'
-        : 'Configurações'
-      : activeTab === 'historico'
-        ? 'Histórico Geral'
-        : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+        : activeTab === 'historico'
+          ? 'Histórico Geral'
+          : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
 
   const userInitials = (currentUser.nome || 'G')
     .trim()
@@ -1526,12 +1533,12 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => openSettingsTab(settingsTabState.tab === 'equipe' ? 'loja' : settingsTabState.tab)}
+                onClick={() => openSettingsTab(settingsTabState.tab)}
                 title={sidebarCollapsed ? 'Configurações' : undefined}
                 className={`w-full flex items-center ${
                   sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
                 } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'configuracoes' && settingsTabState.tab !== 'equipe'
+                  activeTab === 'configuracoes'
                     ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
                     : 'text-white/80 hover:text-white hover:bg-white/12'
                 }`}
@@ -1542,12 +1549,12 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => openSettingsTab('equipe')}
+                onClick={() => setActiveTab('equipe')}
                 title={sidebarCollapsed ? 'Equipe & Auditoria' : undefined}
                 className={`w-full flex items-center ${
                   sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
                 } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'configuracoes' && settingsTabState.tab === 'equipe'
+                  activeTab === 'equipe'
                     ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
                     : 'text-white/80 hover:text-white hover:bg-white/12'
                 }`}
@@ -2118,6 +2125,18 @@ export default function App() {
               onSubTabChange={setClientsSubTab}
               onStartOrderForClient={(client) => openNewOrder(client)}
               onClientsChanged={triggerRefresh}
+            />
+          )}
+
+          {isAdmin && activeTab === 'equipe' && (
+            <EquipeView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              onViewMemberOrders={() => {
+                if (canSeeOrders) setActiveTab('pedidos');
+              }}
+              onOpenNewMember={() => setActiveTab('equipe')}
+              onTeamChanged={triggerRefresh}
             />
           )}
 

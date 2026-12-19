@@ -1,6 +1,13 @@
 export type OrderStatus = 'pendente' | 'em_rota' | 'proxima' | 'entregue' | 'cancelado';
 export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
-export type PaymentStatus = 'pago' | 'fiado';
+export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'aguardando';
+export type OrderOrigin =
+  | 'nao_registrada'
+  | 'painel'
+  | 'loja_virtual'
+  | 'chat_ia'
+  | 'whatsapp'
+  | 'outro';
 export type OrderCompletionMode = 'total' | 'fiado';
 export type ClientType = 'final' | 'revenda';
 export type ProductType = 'raiz' | 'kit';
@@ -143,6 +150,7 @@ export interface Pedido {
   entregue_em?: string | null;
   updated_at?: string | null;
   status: OrderStatus;
+  origem?: OrderOrigin | null;
   forma_pagamento: PaymentMethod;
   status_pagamento?: PaymentStatus | null;
   valor_produtos: number;

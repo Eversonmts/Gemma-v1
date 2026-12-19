@@ -28,7 +28,6 @@ import {
   UsuarioEquipe,
 } from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
-import { useBodyScrollLock } from '../lib/scrollLock';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { ModalShell } from './ui/Modal';

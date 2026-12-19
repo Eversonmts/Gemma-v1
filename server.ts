@@ -22,10 +22,52 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const rateBuckets = new Map<string, number[]>();
+
+function createRateLimiter(bucketPrefix: string, maxRequests: number) {
+  return (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim();
+    const clientIp = forwarded || req.socket.remoteAddress || 'unknown';
+    const key = `${bucketPrefix}:${clientIp}`;
+    const now = Date.now();
+    const recent = (rateBuckets.get(key) || []).filter(
+      (ts) => now - ts < RATE_LIMIT_WINDOW_MS
+    );
+
+    if (recent.length >= maxRequests) {
+      res.status(429).json({
+        error: 'Muitas solicitações em pouco tempo. Aguarde um instante e tente novamente.',
+      });
+      return;
+    }
+
+    recent.push(now);
+    rateBuckets.set(key, recent);
+    if (rateBuckets.size > 2_000) {
+      for (const [k, list] of rateBuckets.entries()) {
+        if (list.every((ts) => now - ts >= RATE_LIMIT_WINDOW_MS)) {
+          rateBuckets.delete(k);
+        }
+      }
+    }
+    next();
+  };
+}
+
+const chatRateLimiter = createRateLimiter('chat', 25);
+const toolsRateLimiter = createRateLimiter('tools', 20);
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -35,7 +77,7 @@ async function startServer() {
     res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
   });
 
-  app.post('/api/gemini/chat', async (req, res) => {
+  app.post('/api/gemini/chat', chatRateLimiter, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -50,13 +92,19 @@ async function startServer() {
       return;
     }
 
+    const safeSystemInstruction =
+      typeof systemInstruction === 'string'
+        ? systemInstruction.trim().slice(0, 8000)
+        : '';
+
     const turns = messages
+      .slice(-30)
       .filter(
         (m: unknown): m is { role?: string; text?: string } =>
           Boolean(m && typeof m === 'object')
       )
       .map((m) => {
-        const text = String(m.text || '').trim();
+        const text = String(m.text || '').trim().slice(0, 4000);
         if (!text) return null;
         return m.role === 'user'
           ? {
@@ -78,10 +126,7 @@ async function startServer() {
     try {
       const interaction = await ai.interactions.create({
         model: GEMINI_MODEL,
-        system_instruction:
-          typeof systemInstruction === 'string' && systemInstruction.trim()
-            ? systemInstruction
-            : undefined,
+        system_instruction: safeSystemInstruction || undefined,
         input: turns,
         store: false,
       });
@@ -98,13 +143,14 @@ async function startServer() {
         typeof err?.status === 'number' && err.status >= 400 && err.status < 600
           ? err.status
           : 500;
+      console.error('[gemini/chat]', err?.message || err);
       res.status(status).json({
-        error: err?.message || 'Erro ao processar atendimento com Gemini.',
+        error: 'Erro ao processar atendimento com Gemini.',
       });
     }
   });
 
-  app.post('/api/gemini/parse-order', async (req, res) => {
+  app.post('/api/gemini/parse-order', toolsRateLimiter, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -118,6 +164,7 @@ async function startServer() {
       res.status(400).json({ error: 'Texto do pedido não informado.' });
       return;
     }
+    const safeRawText = rawText.trim().slice(0, 10000);
 
     const safeProducts = Array.isArray(activeProducts)
       ? activeProducts.slice(0, 200).map((p: any) => ({
@@ -188,7 +235,7 @@ REGRAS OBRIGATÓRIAS:
       const interaction = await ai.interactions.create({
         model: GEMINI_MODEL,
         system_instruction: systemPrompt,
-        input: `Extraia os dados estruturados deste resumo de pedido:\n\n${rawText}`,
+        input: `Extraia os dados estruturados deste resumo de pedido:\n\n${safeRawText}`,
         store: false,
         response_format: {
           type: 'text',
@@ -237,13 +284,14 @@ REGRAS OBRIGATÓRIAS:
         typeof err?.status === 'number' && err.status >= 400 && err.status < 600
           ? err.status
           : 500;
+      console.error('[gemini/parse-order]', err?.message || err);
       res.status(status).json({
-        error: err?.message || 'Erro ao interpretar pedido com Gemini.',
+        error: 'Erro ao interpretar pedido com Gemini.',
       });
     }
   });
 
-  app.post('/api/gemini/optimize-route', async (req, res) => {
+  app.post('/api/gemini/optimize-route', toolsRateLimiter, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -349,8 +397,9 @@ REGRAS OBRIGATÓRIAS:
         typeof err?.status === 'number' && err.status >= 400 && err.status < 600
           ? err.status
           : 500;
+      console.error('[gemini/optimize-route]', err?.message || err);
       res.status(status).json({
-        error: err?.message || 'Erro ao otimizar rota com Gemini.',
+        error: 'Erro ao otimizar rota com Gemini.',
       });
     }
   });

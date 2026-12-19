@@ -246,14 +246,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   );
   const [showAllClosedDates, setShowAllClosedDates] = useState<boolean>(false);
   const prevExternalDateRef = useRef<string | null | undefined>(externalDateFilter);
+  const calendarDateFilterRef = useRef<string | null>(calendarDateFilter);
+  calendarDateFilterRef.current = calendarDateFilter;
 
   const setCalendarDateFilter = useCallback(
     (updater: string | null | ((prev: string | null) => string | null)) => {
-      setCalendarDateFilterState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        onExternalDateFilterChange?.(next);
-        return next;
-      });
+      const prev = calendarDateFilterRef.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next === prev) return;
+      calendarDateFilterRef.current = next;
+      prevExternalDateRef.current = next;
+      setCalendarDateFilterState(next);
+      onExternalDateFilterChange?.(next);
     },
     [onExternalDateFilterChange]
   );

@@ -818,17 +818,20 @@ export async function fetchPublicChatContext(): Promise<
 
     const catalogo: CatalogoPublicoChatItem[] = (
       (catalogRes.data || []) as Record<string, any>[]
-    ).map((item) => ({
-      id: String(item.id),
-      nome: String(item.nome || 'Produto'),
-      variacao: item.variacao ? String(item.variacao) : null,
-      preco_venda: Math.max(0, Number(item.preco_venda ?? 0) || 0),
-      estoque_disponivel: Math.max(
-        0,
-        Number(item.estoque_disponivel ?? item.estoque_atual ?? 0) || 0
-      ),
-      tipo_produto: item.tipo_produto ? String(item.tipo_produto) : null,
-    }));
+    )
+      .filter((item) => item.ativo !== false)
+      .map((item) => ({
+        id: String(item.id),
+        nome: String(item.nome || 'Produto'),
+        variacao: item.variacao ? String(item.variacao) : null,
+        preco_venda: Math.max(0, Number(item.preco_venda ?? 0) || 0),
+        estoque_disponivel: Math.max(
+          0,
+          Number(item.estoque_disponivel ?? item.estoque_atual ?? 0) || 0
+        ),
+        tipo_produto: item.tipo_produto ? String(item.tipo_produto) : null,
+      }))
+      .filter((item) => item.estoque_disponivel > 0);
 
     const taxas: TaxaEntregaBairro[] = (
       (taxasRes.data || []) as Record<string, any>[]
