@@ -14,17 +14,20 @@ import {
   History,
   LogOut,
   MessageSquare,
+  MoreVertical,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Settings,
   ShieldCheck,
+  TrendingUp,
   Truck,
   Users,
   Volume2,
   VolumeX,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
 import { GemaLogo } from './components/ui/GemaLogo';
@@ -62,6 +65,7 @@ import { HistoryView } from './pages/HistoryView';
 import { ProductsView } from './pages/ProductsView';
 import { ClientsView } from './pages/ClientsView';
 import { EquipeView } from './pages/EquipeView';
+import { SellerPerformanceView } from './pages/SellerPerformanceView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
 import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
@@ -95,6 +99,7 @@ type AppTab =
   | 'produtos'
   | 'financeiro'
   | 'equipe'
+  | 'vendedores_dashboard'
   | 'configuracoes'
   | 'historico'
   | 'ganhos';
@@ -226,7 +231,9 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   }
   if (user.ver_produtos) tabs.push('produtos');
   if (user.ver_financeiro) tabs.push('financeiro');
-  if (user.perfil === 'admin') tabs.push('configuracoes');
+  if (user.perfil === 'admin') {
+    tabs.push('equipe', 'vendedores_dashboard', 'configuracoes');
+  }
   if (user.ver_historico_geral) tabs.push('historico');
   if (tabs.length === 0) tabs.push('pedidos');
   return tabs;
@@ -298,8 +305,11 @@ export default function App() {
   const [globalOrderDateFilter, setGlobalOrderDateFilter] = useState<string | null>(null);
   const [isHeaderDatePopoverOpen, setIsHeaderDatePopoverOpen] = useState(false);
   const headerDatePopoverRef = useRef<HTMLDivElement | null>(null);
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [equipeMenuExpanded, setEquipeMenuExpanded] = useState(true);
+  const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
 
-  useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen);
+  useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen || isMobileDrawerOpen);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
     getNotificationPermissionState()
@@ -1385,10 +1395,24 @@ export default function App() {
     activeTab === 'configuracoes'
       ? 'Configurações'
       : activeTab === 'equipe'
-        ? 'Equipe & Auditoria'
-        : activeTab === 'historico'
-          ? 'Histórico Geral'
-          : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+        ? 'Membros & Permissões'
+        : activeTab === 'vendedores_dashboard'
+          ? 'Dashboard de Vendedores'
+          : activeTab === 'historico'
+            ? 'Histórico Geral'
+            : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+
+  const openTeamClosingsShortcut = () => {
+    setFinanceFocusTab({ tab: 'vendedores', key: Date.now() });
+    setActiveTab('financeiro');
+    setIsMobileDrawerOpen(false);
+  };
+
+  const openSellerPerformance = (sellerId?: string | null) => {
+    setPerformanceFocusSellerId(sellerId || null);
+    setActiveTab('vendedores_dashboard');
+    setIsMobileDrawerOpen(false);
+  };
 
   const userInitials = (currentUser.nome || 'G')
     .trim()
@@ -1531,6 +1555,89 @@ export default function App() {
                   Sistema
                 </p>
               )}
+
+              {/* Expandable Equipe Accordion */}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sidebarCollapsed) {
+                      setSidebarCollapsed(false);
+                      setEquipeMenuExpanded(true);
+                    } else {
+                      setEquipeMenuExpanded((prev) => !prev);
+                    }
+                  }}
+                  aria-expanded={!sidebarCollapsed && equipeMenuExpanded}
+                  title={sidebarCollapsed ? 'Equipe' : undefined}
+                  className={`w-full flex items-center ${
+                    sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
+                  } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    activeTab === 'equipe' || activeTab === 'vendedores_dashboard'
+                      ? 'bg-white/20 text-white shadow-sm'
+                      : 'text-white/80 hover:text-white hover:bg-white/12'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-3 min-w-0">
+                    <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
+                    {!sidebarCollapsed && <span>Equipe</span>}
+                  </span>
+                  {!sidebarCollapsed && (
+                    <ChevronDown
+                      className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                        equipeMenuExpanded ? 'rotate-180' : ''
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {!sidebarCollapsed && equipeMenuExpanded && (
+                  <div className="pl-4 ml-3 border-l border-white/20 space-y-1 py-0.5">
+                    <button
+                      type="button"
+                      onClick={() => openSellerPerformance(null)}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        activeTab === 'vendedores_dashboard'
+                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                          : 'text-white/80 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Dashboard de Vendedores</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('equipe')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        activeTab === 'equipe'
+                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                          : 'text-white/80 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Membros &amp; Permissões</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={openTeamClosingsShortcut}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-white/80 hover:text-white hover:bg-white/12 transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Fechamentos Semanais</span>
+                      </span>
+                      {adminClosingAlerts.length > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
+                          {adminClosingAlerts.length}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => openSettingsTab(settingsTabState.tab)}
@@ -1545,22 +1652,6 @@ export default function App() {
               >
                 <Settings className="w-[18px] h-[18px] shrink-0" />
                 {!sidebarCollapsed && <span>Configurações</span>}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('equipe')}
-                title={sidebarCollapsed ? 'Equipe & Auditoria' : undefined}
-                className={`w-full flex items-center ${
-                  sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
-                } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'equipe'
-                    ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                    : 'text-white/80 hover:text-white hover:bg-white/12'
-                }`}
-              >
-                <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
-                {!sidebarCollapsed && <span>Equipe &amp; Auditoria</span>}
               </button>
             </div>
           )}
@@ -1626,8 +1717,17 @@ export default function App() {
         {/* Top Bar */}
         <header className="sticky top-0 z-20 w-full max-w-full bg-surface/85 backdrop-blur-md border-b border-border">
           <div className="max-w-7xl mx-auto px-3 md:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-3 min-w-0">
-            {/* Mobile Brand: Only clean GEMA logo */}
-            <div className="flex md:hidden items-center shrink-0">
+            {/* Mobile Brand: 3-dots Drawer Button + Clean GEMA logo */}
+            <div className="flex md:hidden items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsMobileDrawerOpen(true)}
+                aria-label="Abrir menu"
+                title="Menu"
+                className="h-9 w-9 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 inline-flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
@@ -2135,8 +2235,20 @@ export default function App() {
               onViewMemberOrders={() => {
                 if (canSeeOrders) setActiveTab('pedidos');
               }}
+              onViewMemberPerformance={(memberId) => openSellerPerformance(memberId)}
               onOpenNewMember={() => setActiveTab('equipe')}
               onTeamChanged={triggerRefresh}
+            />
+          )}
+
+          {isAdmin && activeTab === 'vendedores_dashboard' && (
+            <SellerPerformanceView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              initialSellerId={performanceFocusSellerId}
+              onOpenMembers={() => setActiveTab('equipe')}
+              onOpenClosings={openTeamClosingsShortcut}
+              onDataChanged={triggerRefresh}
             />
           )}
 
@@ -2161,6 +2273,178 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Mobile 3-Dots Slide-Over Drawer with Expandable Equipe Submenu */}
+      {isMobileDrawerOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu de navegação"
+        >
+          <div
+            className="fixed inset-0 bg-black/55 backdrop-blur-[1px]"
+            onClick={() => setIsMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-[82vw] max-w-[300px] h-full gema-gradient text-white flex flex-col shadow-2xl">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-white/15 shrink-0">
+              <GemaLogo variant="on-dark" size="sm" />
+              <button
+                type="button"
+                onClick={() => setIsMobileDrawerOpen(false)}
+                aria-label="Fechar menu"
+                className="h-8 w-8 rounded-lg bg-white/12 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
+              {desktopNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setIsMobileDrawerOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
+                      active
+                        ? 'bg-white text-[#4B0BDB] shadow-md'
+                        : 'text-white/85 hover:text-white hover:bg-white/12'
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+
+              {isAdmin && (
+                <>
+                  <div className="space-y-1 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setEquipeMenuExpanded((prev) => !prev)}
+                      aria-expanded={equipeMenuExpanded}
+                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
+                        activeTab === 'equipe' || activeTab === 'vendedores_dashboard'
+                          ? 'bg-white/20 text-white'
+                          : 'text-white/85 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-3">
+                        <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
+                        <span>Equipe</span>
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                          equipeMenuExpanded ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {equipeMenuExpanded && (
+                      <div className="pl-4 ml-3 border-l border-white/25 space-y-1 py-0.5">
+                        <button
+                          type="button"
+                          onClick={() => openSellerPerformance(null)}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                            activeTab === 'vendedores_dashboard'
+                              ? 'bg-white text-[#4B0BDB] shadow-md'
+                              : 'text-white/85 hover:text-white hover:bg-white/12'
+                          }`}
+                        >
+                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                          <span>Dashboard de Vendedores</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('equipe');
+                            setIsMobileDrawerOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                            activeTab === 'equipe'
+                              ? 'bg-white text-[#4B0BDB] shadow-md'
+                              : 'text-white/85 hover:text-white hover:bg-white/12'
+                          }`}
+                        >
+                          <Users className="w-3.5 h-3.5 shrink-0" />
+                          <span>Membros &amp; Permissões</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={openTeamClosingsShortcut}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-white/85 hover:text-white hover:bg-white/12 cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>Fechamentos Semanais</span>
+                          </span>
+                          {adminClosingAlerts.length > 0 && (
+                            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center">
+                              {adminClosingAlerts.length}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="my-2 border-t border-white/15" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openSettingsTab('loja');
+                      setIsMobileDrawerOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-semibold cursor-pointer ${
+                      activeTab === 'configuracoes'
+                        ? 'bg-white text-[#4B0BDB] shadow-md'
+                        : 'text-white/85 hover:text-white hover:bg-white/12'
+                    }`}
+                  >
+                    <Settings className="w-[18px] h-[18px] shrink-0" />
+                    <span>Configurações</span>
+                  </button>
+                </>
+              )}
+            </nav>
+
+            <div className="p-3 border-t border-white/15 space-y-2 shrink-0">
+              <div className="flex items-center gap-2.5 px-2">
+                <div className="w-8 h-8 rounded-xl bg-white text-[#4B0BDB] font-display font-bold text-xs flex items-center justify-center shrink-0">
+                  {userInitials}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">
+                    {currentUser.nome}
+                  </p>
+                  <p className="text-[10px] text-white/75 truncate">{roleLabel}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileDrawerOpen(false);
+                  void handleLogout();
+                }}
+                className="w-full h-9 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sair da conta</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       {(mobileNavItems.length > 1 || canCreateOrders) && (

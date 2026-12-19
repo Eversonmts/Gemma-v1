@@ -3,6 +3,7 @@ import {
   ClipboardList,
   RefreshCw,
   Settings2,
+  TrendingUp,
   Truck,
   UserPlus,
   Users,
@@ -36,6 +37,7 @@ interface EquipeViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
   onViewMemberOrders: (role: 'vendedor' | 'entregador', memberId: string) => void;
+  onViewMemberPerformance?: (memberId: string) => void;
   onOpenNewMember: () => void;
   onTeamChanged?: () => void;
 }
@@ -50,6 +52,7 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
   refreshTrigger,
   currentUser = null,
   onViewMemberOrders,
+  onViewMemberPerformance,
   onTeamChanged,
 }) => {
   const [subTab, setSubTab] = useState<EquipeSubTab>('vendedores');
@@ -409,7 +412,7 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
                 </div>
 
                 {/* Quick Actions */}
-                <div className="grid grid-cols-2 gap-2">
+                <div className={`grid gap-2 ${subTab === 'vendedores' && onViewMemberPerformance ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
                   <Button
                     type="button"
                     variant="secondary"
@@ -430,6 +433,18 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
                   >
                     Ver Pedidos
                   </Button>
+                  {subTab === 'vendedores' && onViewMemberPerformance && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onViewMemberPerformance(member.id)}
+                      leftIcon={<TrendingUp className="w-3.5 h-3.5 text-primary shrink-0" />}
+                      className="h-9 text-xs whitespace-nowrap col-span-2 sm:col-span-1"
+                    >
+                      Dashboard &amp; ROI
+                    </Button>
+                  )}
                 </div>
               </GemaCard>
             );
