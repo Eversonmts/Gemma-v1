@@ -11,7 +11,8 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
-import { ProductType, Produto, UsuarioEquipe } from '../types/gema';
+import { ProductSaleAudience, ProductType, Produto, UsuarioEquipe } from '../types/gema';
+import { normalizeProductAudience } from '../lib/storefrontApi';
 import {
   canViewProductCost,
   canViewProfit,
@@ -65,17 +66,34 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [precoVenda, setPrecoVenda] = useState('');
   const [estoqueAtual, setEstoqueAtual] = useState('0');
   const [ativo, setAtivo] = useState(true);
+  const [exibirLojaVirtual, setExibirLojaVirtual] = useState(true);
+  const [tipoVenda, setTipoVenda] = useState<ProductSaleAudience>('ambos');
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
       const selectCols = canSeeCost || canSeeProfit
         ? '*'
-        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
-      const { data, error } = await supabase
+        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda';
+      const res = await supabase
         .from('produtos')
         .select(selectCols)
         .order('nome', { ascending: true });
+      let data: unknown = res.data;
+      let error: any = res.error;
+
+      if (
+        error &&
+        selectCols !== '*' &&
+        (String(error.code) === '42703' || String(error.message || '').toLowerCase().includes('column'))
+      ) {
+        const retry = await supabase
+          .from('produtos')
+          .select('id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit')
+          .order('nome', { ascending: true });
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         setSupabaseError(extractSupabaseError(error));
@@ -111,6 +129,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setPrecoVenda('');
     setEstoqueAtual('0');
     setAtivo(true);
+    setExibirLojaVirtual(true);
+    setTipoVenda('ambos');
     setModalError(null);
     setIsModalOpen(true);
   };
@@ -127,6 +147,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setPrecoVenda(String(p.preco_venda ?? 0));
     setEstoqueAtual(String(p.estoque_atual ?? 0));
     setAtivo(p.ativo !== false);
+    setExibirLojaVirtual(p.exibir_loja_virtual !== false);
+    setTipoVenda(normalizeProductAudience(p.tipo_venda));
     setModalError(null);
     setIsModalOpen(true);
   };
@@ -169,6 +191,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         tipo_produto: tipoProduto,
         produto_raiz_id: tipoProduto === 'kit' ? produtoRaizId : null,
         quantidade_por_kit: tipoProduto === 'kit' ? kitQty : 1,
+        ...(isAdmin
+          ? {
+              exibir_loja_virtual: exibirLojaVirtual,
+              tipo_venda: tipoVenda,
+            }
+          : {}),
       };
       if (canSeeCost) {
         payload.preco_custo = cost;
@@ -176,8 +204,24 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         payload.preco_custo = 0;
       }
 
+      const isMissingStoreCols = (err: any) => {
+        const msg = String(err?.message || '').toLowerCase();
+        return (
+          String(err?.code) === '42703' ||
+          String(err?.code) === 'PGRST204' ||
+          msg.includes('exibir_loja_virtual') ||
+          msg.includes('tipo_venda')
+        );
+      };
+
       if (editing) {
-        const { error } = await supabase.from('produtos').update(payload).eq('id', editing.id);
+        let { error } = await supabase.from('produtos').update(payload).eq('id', editing.id);
+        if (error && isMissingStoreCols(error)) {
+          delete payload.exibir_loja_virtual;
+          delete payload.tipo_venda;
+          const retry = await supabase.from('produtos').update(payload).eq('id', editing.id);
+          error = retry.error;
+        }
         if (error) {
           const parsed = extractSupabaseError(error);
           setModalError(parsed);
@@ -186,7 +230,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         }
         toast.success('Produto atualizado');
       } else {
-        const { error } = await supabase.from('produtos').insert([payload]);
+        let { error } = await supabase.from('produtos').insert([payload]);
+        if (error && isMissingStoreCols(error)) {
+          delete payload.exibir_loja_virtual;
+          delete payload.tipo_venda;
+          const retry = await supabase.from('produtos').insert([payload]);
+          error = retry.error;
+        }
         if (error) {
           const parsed = extractSupabaseError(error);
           setModalError(parsed);
@@ -283,7 +333,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     let unitarios = 0;
     let kits = 0;
     for (const p of products) {
-      if (!isAdmin && p.ativo === false) continue;
+      if (!isAdmin && (p.ativo === false || p.tipo_venda === 'revenda')) continue;
       if (p.tipo_produto === 'kit') kits += 1;
       else unitarios += 1;
     }
@@ -293,7 +343,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
-      if (!isAdmin && p.ativo === false) return false;
+      if (!isAdmin && (p.ativo === false || p.tipo_venda === 'revenda')) return false;
       const isKit = p.tipo_produto === 'kit';
       if (filterMode === 'unitarios' && isKit) return false;
       if (filterMode === 'kits' && !isKit) return false;
@@ -446,6 +496,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     >
                       {isKit ? `Kit ${qtyPerKit}un` : 'Unitário'}
                     </span>
+                    {isAdmin && p.tipo_venda === 'revenda' && (
+                      <span className="text-[10px] font-bold px-1.5 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                        Revenda
+                      </span>
+                    )}
+                    {isAdmin && p.exibir_loja_virtual === false && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0 rounded bg-surface-2 text-muted shrink-0 hidden sm:inline">
+                        Oculto na Loja
+                      </span>
+                    )}
                     {isInactive && (
                       <span className="text-[10px] font-bold px-1 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shrink-0">
                         Inativo
@@ -756,6 +816,65 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             />
             <span className="text-xs font-medium text-ink">Produto ativo para vendas</span>
           </label>
+
+          {isAdmin && (
+            <div className="p-3 rounded-xl bg-surface-2/70 border border-border space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-ink">Exibir na Loja Virtual</p>
+                  <p className="text-[10px] text-muted">
+                    Define se aparece no catálogo público /lojavirtual
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={exibirLojaVirtual}
+                  onClick={() => setExibirLojaVirtual((prev) => !prev)}
+                  className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                    exibirLojaVirtual ? 'bg-primary' : 'bg-border'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      exibirLojaVirtual ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Público do Produto
+                </label>
+                <div className="grid grid-cols-3 gap-1 p-1 bg-surface rounded-lg border border-border">
+                  {(
+                    [
+                      { id: 'final', label: 'Consumidor Final' },
+                      { id: 'revenda', label: 'Apenas Revenda' },
+                      { id: 'ambos', label: 'Ambos' },
+                    ] as Array<{ id: ProductSaleAudience; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTipoVenda(opt.id)}
+                      className={`h-8 px-1 rounded-md text-[10px] sm:text-[11px] font-semibold cursor-pointer transition-all truncate ${
+                        tipoVenda === opt.id
+                          ? 'gema-gradient text-white shadow-xs'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-muted leading-snug">
+                  Produtos &ldquo;Apenas Revenda&rdquo; ficam ocultos para vendedores e na loja final; aparecem somente em <code>?tipo=revenda</code> ou em pedidos de revenda.
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {editing && (

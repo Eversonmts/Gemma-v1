@@ -36,6 +36,7 @@ import {
   phonesMatch,
   resolveRootProductSpec,
 } from '../lib/format';
+import { isProductAllowedForAudience } from '../lib/storefrontApi';
 import {
   createOrderWithInventoryAndFiado,
   PAYMENT_METHOD_DISPLAY,
@@ -110,6 +111,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [newCliTelefone, setNewCliTelefone] = useState('');
   const [newCliNome, setNewCliNome] = useState('');
   const [newCliTipo, setNewCliTipo] = useState<'final' | 'revenda'>('final');
+  const [isManualResellerOrder, setIsManualResellerOrder] = useState(false);
   const [newCliTaxaEntrega, setNewCliTaxaEntrega] = useState('');
   const [newCliPrecoRevenda, setNewCliPrecoRevenda] = useState('');
   const [newCliEndereco, setNewCliEndereco] = useState('');
@@ -183,7 +185,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
         const productCols = isAdmin
           ? '*'
-          : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
+          : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda';
 
         const [cRes, pRes, iRes, driversRes] = await Promise.all([
           clientQuery,
@@ -201,12 +203,27 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             : Promise.resolve({ data: [], error: null }),
         ]);
 
+        let finalProdRes: { data: unknown; error: any } = pRes;
+        if (
+          finalProdRes.error &&
+          productCols !== '*' &&
+          (String(finalProdRes.error.code) === '42703' ||
+            String(finalProdRes.error.message || '').toLowerCase().includes('column'))
+        ) {
+          finalProdRes = await supabase
+            .from('produtos')
+            .select(
+              'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit'
+            )
+            .order('nome', { ascending: true });
+        }
+
         if (cRes.error) {
           setModalError(extractSupabaseError(cRes.error));
           return;
         }
-        if (pRes.error) {
-          setModalError(extractSupabaseError(pRes.error));
+        if (finalProdRes.error) {
+          setModalError(extractSupabaseError(finalProdRes.error));
           return;
         }
         if (iRes && iRes.error) {
@@ -225,7 +242,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         ) {
           loadedClients.unshift(preselectedClient);
         }
-        const loadedProducts = (pRes.data || []) as unknown as Produto[];
+        const loadedProducts = (finalProdRes.data || []) as unknown as Produto[];
         setClients(loadedClients);
         setAllProducts(loadedProducts);
         setDrivers(
@@ -394,7 +411,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     );
   }, [clients, clientSearch, selectedClientId]);
 
-  const isReseller = !isSeller && selectedClient?.tipo_cliente === 'revenda';
+  const isReseller =
+    !isSeller &&
+    (selectedClient?.eh_revenda === true || selectedClient?.tipo_cliente === 'revenda');
+  const effectiveResellerCatalog = !isSeller && (isReseller || isManualResellerOrder);
 
   const getDefaultSalePriceForClient = (
     p: Produto,
@@ -627,8 +647,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   };
 
   const activeProducts = useMemo(
-    () => allProducts.filter((p) => p.ativo !== false),
-    [allProducts]
+    () =>
+      allProducts.filter(
+        (p) =>
+          p.ativo !== false && isProductAllowedForAudience(p, effectiveResellerCatalog)
+      ),
+    [allProducts, effectiveResellerCatalog]
   );
 
   // Original order root consumption (returned before deducting new stock during Edit)
@@ -2252,6 +2276,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               </strong>{' '}
               aplicado aos itens.
             </p>
+          )}
+
+          {isAdmin && !isReseller && (
+            <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-surface-2/60 border border-border cursor-pointer">
+              <span className="text-xs font-semibold text-ink">
+                Pedido de Revenda <span className="text-[10px] font-normal text-muted">(libera produtos exclusivos de revenda)</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={isManualResellerOrder}
+                onChange={(e) => setIsManualResellerOrder(e.target.checked)}
+                className="w-4 h-4 accent-primary rounded shrink-0"
+              />
+            </label>
           )}
         </div>
 

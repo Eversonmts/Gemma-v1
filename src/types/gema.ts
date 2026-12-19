@@ -11,6 +11,7 @@ export type OrderOrigin =
 export type OrderCompletionMode = 'total' | 'fiado';
 export type ClientType = 'final' | 'revenda';
 export type ProductType = 'raiz' | 'kit';
+export type ProductSaleAudience = 'final' | 'revenda' | 'ambos';
 export type ResellerLedgerType = 'entrega_fiado' | 'pagamento';
 export type MovementType = 'entrada' | 'saida' | 'estorno';
 export type FinancialAccount = 'mercadorias' | 'entregas';
@@ -90,6 +91,7 @@ export interface UsuarioEquipe {
   // Recebimento de Comissões (Pix)
   tipo_chave_pix?: string | null;
   chave_pix?: string | null;
+  slug_loja?: string | null;
 }
 
 export interface Cliente {
@@ -108,6 +110,7 @@ export interface Cliente {
   saldo_devedor?: number | null;
   data_ultima_entrega?: string | null;
   vendedor_id?: string | null;
+  eh_revenda?: boolean | null;
   vendedor?: {
     id: string;
     nome: string;
@@ -126,6 +129,8 @@ export interface Produto {
   tipo_produto?: ProductType | null;
   produto_raiz_id?: string | null;
   quantidade_por_kit?: number | null;
+  exibir_loja_virtual?: boolean | null;
+  tipo_venda?: ProductSaleAudience | null;
 }
 
 export interface PedidoItem {

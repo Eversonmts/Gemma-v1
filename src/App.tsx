@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   BellOff,
+  Bot,
   Calendar,
   ChevronDown,
   ChevronLeft,
@@ -12,6 +13,7 @@ import {
   ClipboardCheck,
   DollarSign,
   History,
+  Link2,
   LogOut,
   MessageSquare,
   MoreVertical,
@@ -21,6 +23,7 @@ import {
   Plus,
   Settings,
   ShieldCheck,
+  Store,
   TrendingUp,
   Truck,
   Users,
@@ -71,6 +74,8 @@ import { SellerPerformanceView } from './pages/SellerPerformanceView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
 import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
+import { PublicStorefrontView } from './pages/PublicStorefrontView';
+import { StorefrontAdminView } from './pages/StorefrontAdminView';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { LiveChatDrawer } from './components/LiveChatDrawer';
@@ -100,6 +105,10 @@ type AppTab =
   | 'clientes'
   | 'produtos'
   | 'financeiro'
+  | 'loja_online'
+  | 'agente_ia'
+  | 'links_vendedores'
+  | 'minha_loja'
   | 'equipe'
   | 'vendedores_dashboard'
   | 'configuracoes'
@@ -209,7 +218,7 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   }
 
   if (user.perfil === 'vendedor') {
-    return ['painel', 'pedidos', 'clientes', 'produtos', 'historico', 'ganhos'];
+    return ['painel', 'pedidos', 'clientes', 'produtos', 'minha_loja', 'historico', 'ganhos'];
   }
 
   const tabs: AppTab[] = [];
@@ -234,7 +243,14 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   if (user.ver_produtos) tabs.push('produtos');
   if (user.ver_financeiro) tabs.push('financeiro');
   if (user.perfil === 'admin') {
-    tabs.push('equipe', 'vendedores_dashboard', 'configuracoes');
+    tabs.push(
+      'loja_online',
+      'agente_ia',
+      'links_vendedores',
+      'equipe',
+      'vendedores_dashboard',
+      'configuracoes'
+    );
   }
   if (user.ver_historico_geral) tabs.push('historico');
   if (tabs.length === 0) tabs.push('pedidos');
@@ -309,6 +325,7 @@ export default function App() {
   const headerDatePopoverRef = useRef<HTMLDivElement | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [equipeMenuExpanded, setEquipeMenuExpanded] = useState(true);
+  const [lojaVirtualMenuExpanded, setLojaVirtualMenuExpanded] = useState(true);
   const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
   const [serverTimeTick, setServerTimeTick] = useState(0);
 
@@ -1201,19 +1218,32 @@ export default function App() {
     },
   };
 
+  const storefrontRoute = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (normalizedPath !== '/lojavirtual') return null;
+    const params = new URLSearchParams(window.location.search);
+    const sellerSlug =
+      params.get('v')?.trim() || params.get('loja')?.trim() || null;
+    const isResellerMode =
+      (params.get('tipo') || '').trim().toLowerCase() === 'revenda';
+    return {
+      sellerSlug,
+      isResellerMode,
+    };
+  }, []);
+
   const publicChatRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    const isLojaVirtualPath = normalizedPath === '/lojavirtual';
-    const paramSlug =
+    if (normalizedPath === '/lojavirtual') return null;
+    const params = new URLSearchParams(window.location.search);
+    const slug =
       params.get('atendimento')?.trim() || params.get('loja')?.trim() || '';
-    const slug = paramSlug || (isLojaVirtualPath ? 'loja' : '');
     if (!slug) return null;
     return {
       slug,
       isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
-      isLojaVirtualPath,
     };
   }, []);
 
@@ -1225,6 +1255,19 @@ export default function App() {
     }
     return getDataFormatadaHeader(globalOrderDateFilter);
   }, [globalOrderDateFilter, todayLocalISO, serverTimeTick]);
+
+  if (storefrontRoute && recoveryMode === 'none') {
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <PublicStorefrontView
+          sellerSlug={storefrontRoute.sellerSlug}
+          isResellerMode={storefrontRoute.isResellerMode}
+        />
+      </>
+    );
+  }
 
   if (publicChatRoute && recoveryMode === 'none') {
     return (
@@ -1368,6 +1411,13 @@ export default function App() {
     ...(isSeller
       ? [
           {
+            id: 'minha_loja' as AppTab,
+            label: 'Minha Loja Virtual',
+            mobileLabel: 'Minha Loja',
+            group: 'Gestão' as const,
+            icon: Store,
+          },
+          {
             id: 'ganhos' as AppTab,
             label: 'Meus Ganhos',
             mobileLabel: 'Ganhos',
@@ -1411,13 +1461,21 @@ export default function App() {
   const currentTabMeta =
     activeTab === 'configuracoes'
       ? 'Configurações'
-      : activeTab === 'equipe'
-        ? 'Membros & Permissões'
-        : activeTab === 'vendedores_dashboard'
-          ? 'Dashboard de Vendedores'
-          : activeTab === 'historico'
-            ? 'Histórico Geral'
-            : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+      : activeTab === 'loja_online'
+        ? 'Loja Online'
+        : activeTab === 'agente_ia'
+          ? 'Agente de IA'
+          : activeTab === 'links_vendedores'
+            ? 'Links dos Vendedores'
+            : activeTab === 'minha_loja'
+              ? 'Minha Loja Virtual'
+              : activeTab === 'equipe'
+                ? 'Membros & Permissões'
+                : activeTab === 'vendedores_dashboard'
+                  ? 'Dashboard de Vendedores'
+                  : activeTab === 'historico'
+                    ? 'Histórico Geral'
+                    : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
 
   const openTeamClosingsShortcut = () => {
     setFinanceFocusTab({ tab: 'vendedores', key: Date.now() });
@@ -1572,6 +1630,87 @@ export default function App() {
                   Sistema
                 </p>
               )}
+
+              {/* Expandable Loja Virtual Accordion */}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sidebarCollapsed) {
+                      setSidebarCollapsed(false);
+                      setLojaVirtualMenuExpanded(true);
+                    } else {
+                      setLojaVirtualMenuExpanded((prev) => !prev);
+                    }
+                  }}
+                  aria-expanded={!sidebarCollapsed && lojaVirtualMenuExpanded}
+                  title={sidebarCollapsed ? 'Loja Virtual' : undefined}
+                  className={`w-full flex items-center ${
+                    sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
+                  } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    activeTab === 'loja_online' ||
+                    activeTab === 'agente_ia' ||
+                    activeTab === 'links_vendedores'
+                      ? 'bg-white/20 text-white shadow-sm'
+                      : 'text-white/80 hover:text-white hover:bg-white/12'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-3 min-w-0">
+                    <Store className="w-[18px] h-[18px] shrink-0" />
+                    {!sidebarCollapsed && <span>Loja Virtual</span>}
+                  </span>
+                  {!sidebarCollapsed && (
+                    <ChevronDown
+                      className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                        lojaVirtualMenuExpanded ? 'rotate-180' : ''
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {!sidebarCollapsed && lojaVirtualMenuExpanded && (
+                  <div className="pl-4 ml-3 border-l border-white/20 space-y-1 py-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('loja_online')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        activeTab === 'loja_online'
+                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                          : 'text-white/80 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <Store className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Loja Online</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('agente_ia')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        activeTab === 'agente_ia'
+                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                          : 'text-white/80 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <Bot className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Agente de IA</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('links_vendedores')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        activeTab === 'links_vendedores'
+                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
+                          : 'text-white/80 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Links dos Vendedores</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {/* Expandable Equipe Accordion */}
               <div className="space-y-1">
@@ -2211,6 +2350,39 @@ export default function App() {
             />
           )}
 
+          {isAdmin && activeTab === 'loja_online' && (
+            <StorefrontAdminView
+              section="loja"
+              currentUser={currentUser}
+              refreshTrigger={refreshTrigger}
+              onOpenProducts={() => setActiveTab('produtos')}
+            />
+          )}
+
+          {isAdmin && activeTab === 'agente_ia' && (
+            <StorefrontAdminView
+              section="ia"
+              currentUser={currentUser}
+              refreshTrigger={refreshTrigger}
+            />
+          )}
+
+          {isAdmin && activeTab === 'links_vendedores' && (
+            <StorefrontAdminView
+              section="links"
+              currentUser={currentUser}
+              refreshTrigger={refreshTrigger}
+            />
+          )}
+
+          {isSeller && activeTab === 'minha_loja' && (
+            <StorefrontAdminView
+              section="minha_loja"
+              currentUser={currentUser}
+              refreshTrigger={refreshTrigger}
+            />
+          )}
+
           {isAdmin && activeTab === 'equipe' && (
             <EquipeView
               refreshTrigger={refreshTrigger}
@@ -2310,6 +2482,84 @@ export default function App() {
 
               {isAdmin && (
                 <>
+                  {/* Expandable Loja Virtual Accordion (Mobile Drawer) */}
+                  <div className="space-y-1 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setLojaVirtualMenuExpanded((prev) => !prev)}
+                      aria-expanded={lojaVirtualMenuExpanded}
+                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
+                        activeTab === 'loja_online' ||
+                        activeTab === 'agente_ia' ||
+                        activeTab === 'links_vendedores'
+                          ? 'bg-white/20 text-white'
+                          : 'text-white/85 hover:text-white hover:bg-white/12'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-3">
+                        <Store className="w-[18px] h-[18px] shrink-0" />
+                        <span>Loja Virtual</span>
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                          lojaVirtualMenuExpanded ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {lojaVirtualMenuExpanded && (
+                      <div className="pl-4 ml-3 border-l border-white/25 space-y-1 py-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('loja_online');
+                            setIsMobileDrawerOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                            activeTab === 'loja_online'
+                              ? 'bg-white text-[#4B0BDB] shadow-md'
+                              : 'text-white/85 hover:text-white hover:bg-white/12'
+                          }`}
+                        >
+                          <Store className="w-3.5 h-3.5 shrink-0" />
+                          <span>Loja Online</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('agente_ia');
+                            setIsMobileDrawerOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                            activeTab === 'agente_ia'
+                              ? 'bg-white text-[#4B0BDB] shadow-md'
+                              : 'text-white/85 hover:text-white hover:bg-white/12'
+                          }`}
+                        >
+                          <Bot className="w-3.5 h-3.5 shrink-0" />
+                          <span>Agente de IA</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('links_vendedores');
+                            setIsMobileDrawerOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                            activeTab === 'links_vendedores'
+                              ? 'bg-white text-[#4B0BDB] shadow-md'
+                              : 'text-white/85 hover:text-white hover:bg-white/12'
+                          }`}
+                        >
+                          <Link2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Links dos Vendedores</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="space-y-1 pt-1">
                     <button
                       type="button"

@@ -272,7 +272,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       toast.error('Clientes de revenda são gerenciados exclusivamente pelo Administrador.');
       return;
     }
-    const isRevenda = !isSeller && c.tipo_cliente === 'revenda';
+    const isRevenda = !isSeller && (c.eh_revenda === true || c.tipo_cliente === 'revenda');
     setEditing(c);
     setDuplicateClient(null);
     setDuplicateBlockedRevenda(false);
@@ -409,6 +409,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         taxa_entrega_padrao: Number(String(taxaEntrega).replace(',', '.')) || 0,
         observacoes: observacoes.trim() || null,
         tipo_cliente: effectiveTipoCliente,
+        eh_revenda: effectiveTipoCliente === 'revenda',
         preco_padrao_revenda: effectiveTipoCliente === 'revenda' ? numericRevendaPrice : null,
         ...(editing
           ? {}
@@ -416,6 +417,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               saldo_devedor: 0,
               vendedor_id: currentUser?.id || null,
             }),
+      };
+
+      const isMissingEhRevendaCol = (err: any) => {
+        const msg = String(err?.message || '').toLowerCase();
+        return (
+          String(err?.code) === '42703' ||
+          String(err?.code) === 'PGRST204' ||
+          msg.includes('eh_revenda')
+        );
       };
 
       if (editing) {
@@ -437,7 +447,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           observacoes: payload.observacoes,
         });
 
-        const { error } = await supabase.from('clientes').update(payload).eq('id', editing.id);
+        let { error } = await supabase.from('clientes').update(payload).eq('id', editing.id);
+        if (error && isMissingEhRevendaCol(error)) {
+          const fallbackPayload: Record<string, any> = { ...payload };
+          delete fallbackPayload.eh_revenda;
+          const retry = await supabase.from('clientes').update(fallbackPayload).eq('id', editing.id);
+          error = retry.error;
+        }
         if (error) {
           const parsed = extractSupabaseError(error);
           setModalError(parsed);
@@ -468,11 +484,23 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         return;
       }
 
-      const { data: createdClient, error } = await supabase
+      let { data: createdClient, error } = await supabase
         .from('clientes')
         .insert([payload])
         .select()
         .single();
+
+      if (error && isMissingEhRevendaCol(error)) {
+        const fallbackPayload: Record<string, any> = { ...payload };
+        delete fallbackPayload.eh_revenda;
+        const retry = await supabase
+          .from('clientes')
+          .insert([fallbackPayload])
+          .select()
+          .single();
+        createdClient = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         const parsed = extractSupabaseError(error);
@@ -1018,37 +1046,32 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             )}
 
             {!isSeller && (
-              <div className="space-y-1">
-                <label className="block text-[11px] font-semibold text-muted">
-                  Tipo de Cliente
-                </label>
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-2 rounded-xl border border-border">
-                  <button
-                    type="button"
-                    onClick={() => setTipoCliente('final')}
-                    className={`h-8 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                      tipoCliente === 'final'
-                        ? 'bg-surface text-ink shadow-xs border border-border'
-                        : 'text-muted border border-transparent'
-                    }`}
-                  >
-                    Cliente Final
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTipoCliente('revenda');
-                      setTaxaEntrega('');
-                    }}
-                    className={`h-8 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                      tipoCliente === 'revenda'
-                        ? 'bg-surface text-ink shadow-xs border border-border'
-                        : 'text-muted border border-transparent'
-                    }`}
-                  >
-                    Cliente Revenda
-                  </button>
+              <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-surface-2/70 border border-border">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-ink">Cliente de Revenda</p>
+                  <p className="text-[10px] text-muted truncate">
+                    Libera preço de atacado, fiado e produtos exclusivos de revenda
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={tipoCliente === 'revenda'}
+                  onClick={() => {
+                    const next = tipoCliente === 'revenda' ? 'final' : 'revenda';
+                    setTipoCliente(next);
+                    if (next === 'revenda') setTaxaEntrega('');
+                  }}
+                  className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                    tipoCliente === 'revenda' ? 'bg-primary' : 'bg-border'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      tipoCliente === 'revenda' ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
             )}
 
