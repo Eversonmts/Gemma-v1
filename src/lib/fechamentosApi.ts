@@ -373,8 +373,7 @@ export async function fetchFechamentoPedidosDetalhados(params: {
       if (row.status !== 'entregue') return false;
       const effDate = getOrderEffectiveDateISO(row);
       if (!effDate || effDate < startISO || effDate > endISO) return false;
-      const match = matchOrderSeller(row, sellerList);
-      return Boolean(match && match.seller.id === params.vendedorId);
+      return String(row.vendedor_id || '').trim() === params.vendedorId;
     });
 
     // Fetch pedido_itens if vw_pedidos_completos didn't embed item arrays

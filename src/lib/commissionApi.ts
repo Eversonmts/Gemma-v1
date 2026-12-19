@@ -1157,9 +1157,13 @@ export async function fetchSellerWeeklyCommissions(
           normalizePaymentRow
         );
 
+    const strictlyOwnOrders = ((ordersRes.data || []) as RawOrderRecord[]).filter(
+      (o) => String(o.vendedor_id || '').trim() === vendedorId
+    );
+
     const rows = buildWeeklyCommissionRows({
       sellers: [resolvedSeller],
-      orders: (ordersRes.data || []) as RawOrderRecord[],
+      orders: strictlyOwnOrders,
       faixas,
       payments,
       viewRows,

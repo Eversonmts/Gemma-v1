@@ -79,6 +79,10 @@ function buildBooleanPermissions(
     ver_historico_geral: Boolean(rawPermissions.ver_historico_geral),
     ver_produtos: Boolean(rawPermissions.ver_produtos),
     editar_produtos_estoque: Boolean(rawPermissions.editar_produtos_estoque),
+    gerenciar_equipe:
+      rawPermissions.gerenciar_equipe !== undefined
+        ? Boolean(rawPermissions.gerenciar_equipe)
+        : isAdmin,
   };
 }
 
@@ -143,6 +147,7 @@ function createEphemeralAuthClient() {
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false,
+      storageKey: `gema-ephemeral-auth-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     },
   });
 }
@@ -195,15 +200,27 @@ async function persistTeamMemberRow(params: {
     email: params.email,
     perfil: params.perfil,
     ativo: true,
-    gerenciar_equipe: params.perfil === 'admin',
     ...booleanPermissions,
   };
 
-  if (params.existingMemberId) {
+  let targetRowId = params.existingMemberId;
+  if (!targetRowId && params.authUserId) {
+    const { data: byIdOrAuth } = await supabase
+      .from('usuarios_equipe')
+      .select('id')
+      .or(`id.eq.${params.authUserId},auth_user_id.eq.${params.authUserId}`)
+      .limit(1)
+      .maybeSingle();
+    if (byIdOrAuth?.id) {
+      targetRowId = String(byIdOrAuth.id);
+    }
+  }
+
+  if (targetRowId) {
     const { data, error } = await supabase
       .from('usuarios_equipe')
       .update(dbPayload)
-      .eq('id', params.existingMemberId)
+      .eq('id', targetRowId)
       .select(EQUIPE_PROFILE_COLUMNS)
       .limit(1)
       .maybeSingle();
@@ -224,9 +241,13 @@ async function persistTeamMemberRow(params: {
     };
   }
 
+  const insertPayload: Record<string, unknown> = params.authUserId
+    ? { id: params.authUserId, ...dbPayload }
+    : dbPayload;
+
   const { data, error } = await supabase
     .from('usuarios_equipe')
-    .insert([dbPayload])
+    .insert([insertPayload])
     .select(EQUIPE_PROFILE_COLUMNS)
     .single();
 
@@ -286,9 +307,10 @@ export async function createSellerOrDriverDirect(
     };
   }
 
-  // 2. Criar no Supabase Auth (ou recuperar user.id caso já exista no Auth sem linha em usuarios_equipe)
+  // 2. Criar no Supabase Auth com cliente isolado (persistSession: false) sem deslogar o Admin atual
   let authUserId: string | null = providedAuthId;
   let recoveredExistingAuth = false;
+  let emailConfirmationPending = false;
 
   if (!authUserId) {
     const tempClient = createEphemeralAuthClient();
@@ -324,15 +346,15 @@ export async function createSellerOrDriverDirect(
         recoveredExistingAuth = true;
       } else {
         const reasonHint = signInErr?.message
-          ? ` Motivo ao validar senha existente: ${signInErr.message}.`
+          ? ` (${signInErr.message})`
           : '';
         return {
           ok: false,
           authExistsWithoutTeamRow: true,
           existingMemberId: lookup.member?.id ?? null,
           error:
-            `Este e-mail já existe no Supabase Auth, mas NÃO está cadastrado em public.usuarios_equipe.${reasonHint} ` +
-            'Informe a senha já cadastrada no Auth para recuperar o user.id automaticamente, cole o User UID do Auth ou conclua apenas a gravação em usuarios_equipe.',
+            `Este e-mail já existe no Supabase Auth${reasonHint}, mas não está vinculado em public.usuarios_equipe. ` +
+            'Use o botão de reset/exclusão em Authentication → Users no Supabase, ou recupere o vínculo existente abaixo (informando a senha atual do Auth ou o User UID).',
         };
       }
     } else if (signUpError) {
@@ -343,6 +365,7 @@ export async function createSellerOrDriverDirect(
       };
     } else {
       authUserId = signUpData?.user?.id ?? null;
+      emailConfirmationPending = Boolean(authUserId && !signUpData?.session);
       await tempClient.auth.signOut().catch(() => {});
     }
   }
@@ -355,7 +378,7 @@ export async function createSellerOrDriverDirect(
     };
   }
 
-  // 3. Inserir ou atualizar em public.usuarios_equipe (garantindo gerenciar_equipe)
+  // 3. Inserir ou atualizar imediatamente em public.usuarios_equipe com id, auth_user_id, nome, email, ativo e permissões
   const saved = await persistTeamMemberRow({
     existingMemberId: lookup.member?.id ?? null,
     authUserId,
@@ -371,20 +394,21 @@ export async function createSellerOrDriverDirect(
       partialAuthUserId: authUserId,
       existingMemberId: lookup.member?.id ?? null,
       error:
-        `Login ${recoveredExistingAuth ? 'recuperado' : 'criado'} no Supabase Auth (user.id: ${authUserId}), ` +
+        `Conta ${recoveredExistingAuth ? 'recuperada' : 'criada'} no Supabase Auth (user.id: ${authUserId}), ` +
         `mas falhou ao gravar em usuarios_equipe: ${saved.error || 'Erro desconhecido no banco.'}`,
     };
   }
 
   // 4. Confirmar persistência em ambos (Auth + usuarios_equipe) antes de exibir sucesso
   const isConfirmedInBoth =
-    Boolean(saved.data.id) && saved.data.auth_user_id === authUserId;
+    Boolean(saved.data.id) &&
+    (saved.data.auth_user_id === authUserId || saved.data.id === authUserId);
   if (!isConfirmedInBoth) {
     return {
       ok: false,
       partialAuthUserId: authUserId,
       error:
-        'Registro salvo parcialmente sem confirmação do vínculo auth_user_id em usuarios_equipe.',
+        'Registro salvo parcialmente sem confirmação do vínculo user.id em usuarios_equipe.',
     };
   }
 
@@ -394,7 +418,9 @@ export async function createSellerOrDriverDirect(
     member: saved.data,
     message: recoveredExistingAuth
       ? 'Usuário criado com sucesso! Conta Auth existente vinculada e salva em usuarios_equipe.'
-      : 'Usuário criado com sucesso! Acesso liberado com e-mail e senha.',
+      : emailConfirmationPending
+      ? 'Usuário criado no Auth e salvo em usuarios_equipe! Caso o login peça confirmação, confirme o e-mail em Authentication → Users.'
+      : 'Usuário criado com sucesso! Login imediato liberado com e-mail e senha.',
   };
 }
 
@@ -501,7 +527,6 @@ export async function updateTeamMemberDirect(
       updatePayload,
       buildBooleanPermissions(resolvedPerfil, input.permissions)
     );
-    updatePayload.gerenciar_equipe = resolvedPerfil === 'admin';
   }
 
   const { data, error } = await supabase

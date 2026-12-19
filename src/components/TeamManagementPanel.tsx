@@ -103,6 +103,10 @@ const PERMISSION_GROUPS: Array<{
         key: 'editar_produtos_estoque',
         label: 'Cadastrar/editar produtos e ajustar estoque raiz',
       },
+      {
+        key: 'gerenciar_equipe',
+        label: 'Gerenciar equipe e permissões (Admin)',
+      },
     ],
   },
 ];
@@ -111,6 +115,7 @@ const SELLER_RESTRICTED_PERMISSIONS: ReadonlySet<PermissionKey> = new Set([
   'ver_financeiro',
   'lancar_despesas',
   'ver_todos_clientes',
+  'gerenciar_equipe',
 ]);
 
 function getDefaultPermissionsForRole(role: TeamRole): PermissionsMap {
@@ -131,6 +136,7 @@ function getDefaultPermissionsForRole(role: TeamRole): PermissionsMap {
       ver_historico_geral: true,
       ver_produtos: true,
       editar_produtos_estoque: true,
+      gerenciar_equipe: true,
     };
   }
   if (role === 'vendedor') {
@@ -150,6 +156,7 @@ function getDefaultPermissionsForRole(role: TeamRole): PermissionsMap {
       ver_historico_geral: true,
       ver_produtos: true,
       editar_produtos_estoque: false,
+      gerenciar_equipe: false,
     };
   }
   return {
@@ -168,6 +175,7 @@ function getDefaultPermissionsForRole(role: TeamRole): PermissionsMap {
     ver_historico_geral: false,
     ver_produtos: false,
     editar_produtos_estoque: false,
+    gerenciar_equipe: false,
   };
 }
 
@@ -343,6 +351,7 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
       ver_historico_geral: Boolean(u.ver_historico_geral),
       ver_produtos: Boolean(u.ver_produtos),
       editar_produtos_estoque: Boolean(u.editar_produtos_estoque),
+      gerenciar_equipe: Boolean(u.gerenciar_equipe ?? u.perfil === 'admin'),
     });
   };
 
@@ -352,6 +361,11 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
 
   const handleSaveMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingMemberId) {
+      openAddSellerForm();
+      return;
+    }
+
     const cleanNome = memberNome.trim();
     const cleanEmail = memberEmail.trim().toLowerCase();
 
@@ -381,67 +395,23 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
     setSavingMember(true);
     setTeamError(null);
     try {
-      const payload: Record<string, any> = {
+      const updateRes = await updateTeamMemberDirect({
+        memberId: editingMemberId,
         nome: cleanNome,
         email: cleanEmail,
         perfil: memberPerfil,
         ativo: memberAtivo,
-        gerenciar_equipe: memberPerfil === 'admin',
-        ver_dashboard: perms.ver_dashboard,
-        ver_financeiro: memberPerfil === 'admin' ? perms.ver_financeiro : false,
-        lancar_despesas: memberPerfil === 'admin' ? perms.lancar_despesas : false,
-        ver_todos_clientes: memberPerfil === 'vendedor' ? false : perms.ver_todos_clientes,
-        cadastrar_clientes: perms.cadastrar_clientes,
-        editar_clientes: perms.editar_clientes,
-        excluir_clientes: perms.excluir_clientes,
-        gerenciar_fiado_revenda: perms.gerenciar_fiado_revenda,
-        criar_pedidos: perms.criar_pedidos,
-        editar_pedidos: perms.editar_pedidos,
-        excluir_pedidos: perms.excluir_pedidos,
-        mudar_status_entrega: perms.mudar_status_entrega,
-        ver_historico_geral: perms.ver_historico_geral,
-        ver_produtos: perms.ver_produtos,
-        editar_produtos_estoque: perms.editar_produtos_estoque,
-      };
+        permissions: perms,
+      });
 
-      if (editingMemberId) {
-        const updateRes = await updateTeamMemberDirect({
-          memberId: editingMemberId,
-          nome: cleanNome,
-          email: cleanEmail,
-          perfil: memberPerfil,
-          ativo: memberAtivo,
-          permissions: perms,
+      if (!updateRes.ok) {
+        setTeamError({
+          message: updateRes.error || 'Erro ao atualizar membro em usuarios_equipe.',
         });
-
-        if (!updateRes.ok) {
-          setTeamError({
-            message: updateRes.error || 'Erro ao atualizar membro em usuarios_equipe.',
-          });
-          return;
-        }
-
-        toast.success('Membro atualizado com sucesso');
-      } else {
-        const { data: insertedRow, error } = await supabase
-          .from('usuarios_equipe')
-          .insert([payload])
-          .select('id')
-          .single();
-        if (error || !insertedRow) {
-          setTeamError(
-            extractSupabaseError(
-              error,
-              'Erro ao gravar o registro em usuarios_equipe.'
-            )
-          );
-          return;
-        }
-        toast(
-          'Cadastro interno salvo em usuarios_equipe (sem vínculo Auth). Utilize "Adicionar vendedor / entregador" para criar o login completo.'
-        );
+        return;
       }
 
+      toast.success('Membro atualizado com sucesso');
       resetMemberForm('vendedor');
       await loadTeamUsers();
       onConfigChanged();
@@ -498,12 +468,14 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
         ver_financeiro: false,
         lancar_despesas: false,
         ver_todos_clientes: false,
+        gerenciar_equipe: false,
       };
     }
     return {
       ...sellerPerms,
       ver_financeiro: false,
       lancar_despesas: false,
+      gerenciar_equipe: false,
     };
   };
 
@@ -734,7 +706,11 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
       setTeamError(extractSupabaseError(error));
       return;
     }
-    toast.success(`${u.nome} removido da equipe`);
+    toast.success(
+      u.auth_user_id
+        ? `${u.nome} removido da equipe. Para recriar este e-mail do zero, exclua-o também em Authentication → Users no Supabase.`
+        : `${u.nome} removido da equipe`
+    );
     if (auditMember?.id === u.id) {
       setAuditMember(null);
     }
@@ -908,7 +884,10 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
             {!pendingAuthUserId && authExistsWithoutTeamRow && (
               <div className="pt-2 border-t border-rose-200/80 dark:border-rose-800/50 space-y-2.5">
                 <p className="text-[11px] font-medium leading-relaxed">
-                  O e-mail <strong>{sellerEmail.trim().toLowerCase()}</strong> já possui login no Supabase Auth, mas <strong>não</strong> tem registro em <code className="font-mono">usuarios_equipe</code>.
+                  O e-mail <strong>{sellerEmail.trim().toLowerCase()}</strong> já existe em{' '}
+                  <strong>Authentication → Users</strong> no Supabase, mas não tem registro em{' '}
+                  <code className="font-mono">usuarios_equipe</code>. Exclua ou redefina o usuário em{' '}
+                  <strong>Authentication → Users</strong> ou recupere o vínculo existente abaixo:
                 </p>
 
                 <div className="space-y-1">
@@ -1059,7 +1038,12 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {PERMISSION_GROUPS.map((group) => {
                 const allowedItems = group.items.filter((item) => {
-                  if (sellerRole !== 'admin' && (item.key === 'ver_financeiro' || item.key === 'lancar_despesas')) {
+                  if (
+                    sellerRole !== 'admin' &&
+                    (item.key === 'ver_financeiro' ||
+                      item.key === 'lancar_despesas' ||
+                      item.key === 'gerenciar_equipe')
+                  ) {
                     return false;
                   }
                   if (sellerRole === 'vendedor' && SELLER_RESTRICTED_PERMISSIONS.has(item.key)) {
@@ -1368,16 +1352,16 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
         )}
       </div>
 
-      {/* Create / Edit Member + Granular Permissions Form */}
-      <form
-        onSubmit={handleSaveMember}
-        className="p-4 rounded-2xl bg-surface-2 border border-border space-y-4"
-      >
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-ink">
-            {editingMemberId ? 'Editar Membro & Permissões' : 'Novo Membro da Equipe'}
-          </h3>
-          {editingMemberId && (
+      {/* Edit Member + Granular Permissions Form (shown only when editing an existing member) */}
+      {editingMemberId ? (
+        <form
+          onSubmit={handleSaveMember}
+          className="p-4 rounded-2xl bg-surface-2 border border-border space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-ink">
+              Editar Membro & Permissões
+            </h3>
             <button
               type="button"
               onClick={() => resetMemberForm('vendedor')}
@@ -1385,124 +1369,120 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
             >
               Cancelar edição
             </button>
-          )}
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-surface border border-border flex items-start gap-2 text-xs text-muted leading-relaxed">
-          <Info className="w-4 h-4 text-primary shrink-0 mt-0.5" />
-          <span>
-            As credenciais de login e senha são gerenciadas exclusivamente pelo{' '}
-            <strong className="text-ink">Supabase Auth</strong>. Este formulário define apenas os dados internos, perfil, status e permissões do membro.
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-muted">Nome *</label>
-            <input
-              type="text"
-              required
-              placeholder="Ex: Yasmin"
-              value={memberNome}
-              onChange={(e) => setMemberNome(e.target.value)}
-              className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
-            />
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-muted">
-              E-mail *
-            </label>
-            <input
-              type="email"
-              required
-              placeholder="usuario@empresa.com"
-              value={memberEmail}
-              onChange={(e) => setMemberEmail(e.target.value)}
-              className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
-            />
+          <div className="p-3.5 rounded-xl bg-surface border border-border flex items-start gap-2 text-xs text-muted leading-relaxed">
+            <Info className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+            <span>
+              As credenciais de login e senha são gerenciadas exclusivamente pelo{' '}
+              <strong className="text-ink">Supabase Auth</strong>. Este formulário altera apenas os dados internos, perfil, status e permissões do membro.
+            </span>
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-muted">
-              Perfil
-            </label>
-            <select
-              value={memberPerfil}
-              onChange={(e) => applyRoleDefaults(e.target.value as TeamRole)}
-              className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
-            >
-              <option value="vendedor">Vendedor</option>
-              <option value="entregador">Entregador</option>
-              <option value="admin">Admin</option>
-            </select>
-          </div>
-
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-muted">
-              Status
-            </label>
-            <select
-              value={memberAtivo ? 'ativo' : 'bloqueado'}
-              onChange={(e) => setMemberAtivo(e.target.value === 'ativo')}
-              className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
-            >
-              <option value="ativo">Ativo</option>
-              <option value="bloqueado">Bloqueado</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Grouped Permissions Panel */}
-        <div className="space-y-3 pt-1">
-          <p className="text-xs font-bold text-ink">
-            Painel Completo de Permissões
-          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {PERMISSION_GROUPS.map((group) => (
-              <div
-                key={group.title}
-                className="p-3.5 rounded-2xl bg-surface border border-border space-y-2"
-              >
-                <p className="text-[11px] font-bold uppercase tracking-wide text-primary">
-                  {group.title}
-                </p>
-                <div className="space-y-1.5">
-                  {group.items.map((item) => (
-                    <label
-                      key={item.key}
-                      className="flex items-start gap-2 text-xs text-ink cursor-pointer leading-snug"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={perms[item.key]}
-                        onChange={() => togglePerm(item.key)}
-                        className="w-4 h-4 mt-0.5 accent-primary rounded shrink-0"
-                      />
-                      <span>{item.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-semibold text-muted">Nome *</label>
+              <input
+                type="text"
+                required
+                placeholder="Ex: Yasmin"
+                value={memberNome}
+                onChange={(e) => setMemberNome(e.target.value)}
+                className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
+              />
+            </div>
 
-        <Button
-          type="submit"
-          variant="gradient"
-          size="lg"
-          loading={savingMember}
-          leftIcon={<Plus className="w-4 h-4" />}
-          className="w-full"
-        >
-          {savingMember
-            ? 'Salvando...'
-            : editingMemberId
-            ? 'Salvar Alterações do Membro'
-            : 'Cadastrar Membro'}
-        </Button>
-      </form>
+            <div className="space-y-1">
+              <label className="block text-xs font-semibold text-muted">
+                E-mail *
+              </label>
+              <input
+                type="email"
+                required
+                placeholder="usuario@empresa.com"
+                value={memberEmail}
+                onChange={(e) => setMemberEmail(e.target.value)}
+                className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-semibold text-muted">
+                Perfil
+              </label>
+              <select
+                value={memberPerfil}
+                onChange={(e) => applyRoleDefaults(e.target.value as TeamRole)}
+                className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
+              >
+                <option value="vendedor">Vendedor</option>
+                <option value="entregador">Entregador</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-semibold text-muted">
+                Status
+              </label>
+              <select
+                value={memberAtivo ? 'ativo' : 'bloqueado'}
+                onChange={(e) => setMemberAtivo(e.target.value === 'ativo')}
+                className="w-full min-h-[42px] px-3 py-2 bg-surface border border-border rounded-xl text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary"
+              >
+                <option value="ativo">Ativo</option>
+                <option value="bloqueado">Bloqueado</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Grouped Permissions Panel */}
+          <div className="space-y-3 pt-1">
+            <p className="text-xs font-bold text-ink">
+              Painel Completo de Permissões
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {PERMISSION_GROUPS.map((group) => (
+                <div
+                  key={group.title}
+                  className="p-3.5 rounded-2xl bg-surface border border-border space-y-2"
+                >
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-primary">
+                    {group.title}
+                  </p>
+                  <div className="space-y-1.5">
+                    {group.items.map((item) => (
+                      <label
+                        key={item.key}
+                        className="flex items-start gap-2 text-xs text-ink cursor-pointer leading-snug"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={perms[item.key]}
+                          onChange={() => togglePerm(item.key)}
+                          className="w-4 h-4 mt-0.5 accent-primary rounded shrink-0"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <Button
+            type="submit"
+            variant="gradient"
+            size="lg"
+            loading={savingMember}
+            leftIcon={<Plus className="w-4 h-4" />}
+            className="w-full"
+          >
+            {savingMember ? 'Salvando...' : 'Salvar Alterações do Membro'}
+          </Button>
+        </form>
+      ) : null}
     </div>
   );
 };

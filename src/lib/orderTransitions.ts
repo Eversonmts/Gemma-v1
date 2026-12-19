@@ -462,6 +462,42 @@ export async function deleteOrderWithReversal(
   }
 }
 
+export async function executarCancelamentoOuExclusaoSegura(
+  pedidoId: string,
+  modo: 'cancelar' | 'excluir'
+): Promise<{ ok: boolean; error?: SupabaseErrorState }> {
+  try {
+    const { error } = await supabase.rpc('excluir_ou_cancelar_pedido_seguro', {
+      p_pedido_id: pedidoId,
+      p_modo: modo,
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error: extractSupabaseError(
+          error,
+          modo === 'cancelar'
+            ? 'Erro ao cancelar venda finalizada'
+            : 'Erro ao excluir pedido definitivamente'
+        ),
+      };
+    }
+
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(
+        err,
+        modo === 'cancelar'
+          ? 'Erro ao cancelar venda finalizada'
+          : 'Erro ao excluir pedido definitivamente'
+      ),
+    };
+  }
+}
+
 export async function updateOrderDeliveryDate(
   order: Pedido,
   nextDateISO: string,

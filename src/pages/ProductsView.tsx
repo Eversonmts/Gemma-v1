@@ -13,6 +13,10 @@ import { supabase } from '../lib/supabase';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
 import { ProductType, Produto, UsuarioEquipe } from '../types/gema';
 import {
+  canViewProductCost,
+  canViewProfit,
+} from '../lib/permissions';
+import {
   extractSupabaseError,
   SupabaseErrorAlert,
   SupabaseErrorState,
@@ -36,7 +40,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onProductsChanged,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
-  const canEditProducts = isAdmin;
+  const canSeeCost = canViewProductCost(currentUser);
+  const canSeeProfit = canViewProfit(currentUser);
+  const canEditProducts =
+    isAdmin || Boolean(currentUser?.editar_produtos_estoque || currentUser?.gerenciar_produtos);
   const [products, setProducts] = useState<Produto[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -62,7 +69,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
-      const selectCols = isAdmin
+      const selectCols = canSeeCost || canSeeProfit
         ? '*'
         : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit';
       const { data, error } = await supabase
@@ -82,7 +89,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isAdmin]);
+  }, [canSeeCost, canSeeProfit]);
 
   useEffect(() => {
     loadProducts();
@@ -163,7 +170,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         produto_raiz_id: tipoProduto === 'kit' ? produtoRaizId : null,
         quantidade_por_kit: tipoProduto === 'kit' ? kitQty : 1,
       };
-      if (isAdmin) {
+      if (canSeeCost) {
         payload.preco_custo = cost;
       } else if (!editing) {
         payload.preco_custo = 0;
@@ -403,7 +410,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               ? products.find((r) => r.id === p.produto_raiz_id)
               : null;
             const availableStock = getProductAvailableStock(p, products);
-            const margin = isAdmin
+            const margin = canSeeProfit
               ? (Number(p.preco_venda) || 0) - (Number(p.preco_custo) || 0)
               : 0;
             const qtyPerKit = Math.max(1, Number(p.quantidade_por_kit) || 1);
@@ -447,9 +454,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
 
                   <div className="flex items-baseline gap-1.5 shrink-0">
-                    {isAdmin && (
+                    {(canSeeCost || canSeeProfit) && (
                       <span className="text-[10px] font-mono-num text-muted hidden sm:inline">
-                        C:{formatBRL(p.preco_custo)} · L:{formatBRL(margin)}
+                        {[
+                          canSeeCost ? `C:${formatBRL(p.preco_custo)}` : null,
+                          canSeeProfit ? `L:${formatBRL(margin)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </span>
                     )}
                     <span className="text-sm font-bold font-mono-num text-emerald-600 dark:text-emerald-400 leading-tight">
@@ -687,8 +699,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             />
           </div>
 
-          <div className={isAdmin ? 'grid grid-cols-2 gap-2.5' : 'space-y-1'}>
-            {isAdmin && (
+          <div className={canSeeCost ? 'grid grid-cols-2 gap-2.5' : 'space-y-1'}>
+            {canSeeCost && (
               <div className="space-y-1">
                 <label className="block text-[11px] font-semibold text-muted">Custo (R$)</label>
                 <input

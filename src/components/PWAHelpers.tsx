@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Download, WifiOff, X } from 'lucide-react';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useBodyScrollLock } from '../lib/scrollLock';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  useBodyScrollLock(showIOSGuide);
+
   useBodyScrollLock(showIOSGuide);
 
   if (isInstalled) return null;

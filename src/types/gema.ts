@@ -35,7 +35,8 @@ export type EquipePermission =
   | 'mudar_status_entrega'
   | 'ver_historico_geral'
   | 'ver_produtos'
-  | 'editar_produtos_estoque';
+  | 'editar_produtos_estoque'
+  | 'gerenciar_equipe';
 
 export interface UsuarioEquipe {
   id: string;
@@ -65,6 +66,20 @@ export interface UsuarioEquipe {
   ver_produtos: boolean;
   editar_produtos_estoque: boolean;
   gerenciar_equipe?: boolean;
+  // Permissões estendidas (Etapa 2)
+  apenas_proprios_pedidos?: boolean;
+  excluir_pedido?: boolean;
+  excluir_pedido_finalizado?: boolean;
+  ver_custo_produto?: boolean;
+  ver_lucro?: boolean;
+  gerenciar_produtos?: boolean;
+  gerenciar_clientes?: boolean;
+  gerenciar_pedidos?: boolean;
+  alterar_status_pedido?: boolean;
+  acessar_configuracoes?: boolean;
+  gerenciar_configuracoes?: boolean;
+  aplicar_desconto?: boolean;
+  telefone?: string | null;
   // Recebimento de Comissões (Pix)
   tipo_chave_pix?: string | null;
   chave_pix?: string | null;

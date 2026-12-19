@@ -94,13 +94,23 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
 
       if (error) {
         const msgLower = (error.message || '').toLowerCase();
-        if (msgLower.includes('invalid login credentials')) {
-          setErrorMsg('E-mail ou senha inválidos.');
-        } else if (msgLower.includes('email not confirmed')) {
+        const codeLower = (error.code || '').toLowerCase();
+        if (
+          msgLower.includes('invalid login credentials') ||
+          codeLower === 'invalid_credentials'
+        ) {
+          setErrorMsg('E-mail ou senha incorretos.');
+        } else if (
+          msgLower.includes('email not confirmed') ||
+          codeLower === 'email_not_confirmed'
+        ) {
+          setErrorMsg('E-mail ainda não confirmado no Supabase Auth.');
+        } else if (msgLower.includes('rate limit') || error.status === 429) {
           setErrorMsg(
-            'E-mail ainda não confirmado no Supabase Auth. Solicite confirmação ao administrador.'
+            'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.'
           );
         } else {
+          setErrorMsg(error.message || 'Não foi possível entrar. Verifique seus dados.');
           setSupabaseError(extractSupabaseError(error, 'Erro ao autenticar'));
         }
         return;

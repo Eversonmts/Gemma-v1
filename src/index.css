@@ -120,6 +120,15 @@
   box-shadow: var(--gema-shadow-elevated);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Subtle fintech scrollbars */
 * {
   scrollbar-width: thin;

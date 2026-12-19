@@ -19,11 +19,9 @@ import {
   RotateCcw,
   Save,
   Settings,
-  ShieldCheck,
   Store,
   Trash2,
   UserCheck,
-  Users,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -55,10 +53,9 @@ import { GemaCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { ModalShell } from '../components/ui/Modal';
-import { TeamManagementPanel } from '../components/TeamManagementPanel';
 import { PublicChatOrderView } from './PublicChatOrderView';
 
-export type SettingsTab = 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'equipe';
+export type SettingsTab = 'loja' | 'ia' | 'whatsapp' | 'taxas';
 
 interface SettingsViewProps {
   currentUser?: UsuarioEquipe | null;
@@ -96,12 +93,6 @@ const SETTINGS_TABS: Array<{
     label: 'Taxas por Bairro',
     shortLabel: 'Taxas',
     icon: <MapPin className="w-3.5 h-3.5 shrink-0" />,
-  },
-  {
-    key: 'equipe',
-    label: 'Equipe & Base',
-    shortLabel: 'Equipe',
-    icon: <Users className="w-3.5 h-3.5 shrink-0" />,
   },
 ];
 
@@ -625,7 +616,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onDismiss={() => setErrorState(null)}
       />
 
-      {loading && activeTab !== 'equipe' ? (
+      {loading ? (
         <GemaCard padding="md" className="text-center py-8">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-muted">
             <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -811,6 +802,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   {savingConfig ? 'Salvando...' : 'Salvar Identidade da Loja'}
                 </Button>
+              </div>
+            </GemaCard>
+
+            {/* Endereço Base da Rota Inteligente (moved into Loja tab) */}
+            <GemaCard padding="sm" className="space-y-2.5">
+              <div className="flex items-center gap-2 pb-2 border-b border-border">
+                <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                  <Compass className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-ink truncate">
+                    Endereço Base da Rota Inteligente
+                  </h2>
+                  <p className="text-[11px] text-muted truncate">
+                    Ponto fixo padrão de partida e retorno das entregas
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <input
+                  type="text"
+                  value={baseAddress}
+                  onChange={(e) => {
+                    setBaseAddress(e.target.value);
+                    if (savedBaseFeedback) setSavedBaseFeedback(false);
+                  }}
+                  placeholder="Ex: Rua XV de Novembro, 1000 - Centro, Curitiba - PR"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    variant="gradient"
+                    size="md"
+                    onClick={(e) => handleSaveBaseAddress(e as unknown as React.FormEvent)}
+                    leftIcon={
+                      savedBaseFeedback ? (
+                        <Check className="w-4 h-4" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )
+                    }
+                    className="h-10 flex-1 sm:flex-initial"
+                  >
+                    {savedBaseFeedback ? 'Salvo!' : 'Salvar Base'}
+                  </Button>
+                  {baseAddress.trim() && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="md"
+                      onClick={() => {
+                        setBaseAddress('');
+                        saveBaseAddress('');
+                        toast.success('Endereço base removido.');
+                      }}
+                      className="h-10 px-3"
+                    >
+                      Limpar
+                    </Button>
+                  )}
+                </div>
               </div>
             </GemaCard>
           </form>
@@ -1498,99 +1552,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 })}
               </div>
             )}
-          </GemaCard>
-        </div>
-      )}
-
-      {/* TAB 5: EQUIPE & BASE */}
-      {activeTab === 'equipe' && (
-        <div className="space-y-4">
-          {/* Base Address for Route Optimizer (gema_endereco_base) */}
-          <GemaCard padding="sm" className="space-y-2.5">
-            <div className="flex items-center gap-2 pb-2 border-b border-border">
-              <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                <Compass className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-ink truncate">
-                  Endereço Base da Rota Inteligente
-                </h2>
-                <p className="text-[11px] text-muted truncate">
-                  Ponto fixo padrão de partida e retorno das entregas (`gema_endereco_base`)
-                </p>
-              </div>
-            </div>
-
-            <form
-              onSubmit={handleSaveBaseAddress}
-              className="flex flex-col sm:flex-row sm:items-center gap-2"
-            >
-              <input
-                type="text"
-                value={baseAddress}
-                onChange={(e) => {
-                  setBaseAddress(e.target.value);
-                  if (savedBaseFeedback) setSavedBaseFeedback(false);
-                }}
-                placeholder="Ex: Rua XV de Novembro, 1000 - Centro, Curitiba - PR"
-                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
-              />
-              <div className="flex items-center gap-1.5 shrink-0">
-                <Button
-                  type="submit"
-                  variant="gradient"
-                  size="md"
-                  leftIcon={
-                    savedBaseFeedback ? (
-                      <Check className="w-4 h-4" />
-                    ) : (
-                      <Save className="w-4 h-4" />
-                    )
-                  }
-                  className="h-10 flex-1 sm:flex-initial"
-                >
-                  {savedBaseFeedback ? 'Salvo!' : 'Salvar Base'}
-                </Button>
-                {baseAddress.trim() && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="md"
-                    onClick={() => {
-                      setBaseAddress('');
-                      saveBaseAddress('');
-                      toast.success('Endereço base removido.');
-                    }}
-                    className="h-10 px-3"
-                  >
-                    Limpar
-                  </Button>
-                )}
-              </div>
-            </form>
-          </GemaCard>
-
-          {/* Team, Permissions & Audit */}
-          <GemaCard padding="sm" className="space-y-3">
-            <div className="flex items-center gap-2 pb-2 border-b border-border">
-              <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-ink truncate">
-                  Equipe, Permissões &amp; Auditoria
-                </h2>
-                <p className="text-[11px] text-muted truncate">
-                  Gestão de vendedores, entregadores, administradores e histórico
-                </p>
-              </div>
-            </div>
-
-            <TeamManagementPanel
-              currentUser={currentUser}
-              active={activeTab === 'equipe'}
-              onConfigChanged={onConfigChanged}
-            />
           </GemaCard>
         </div>
       )}

@@ -20,6 +20,7 @@ import {
   uploadFechamentoAnexo,
 } from '../lib/fechamentosApi';
 import { formatBRL } from '../lib/format';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import {
   ComissaoFaixa,
   FechamentoMensagem,

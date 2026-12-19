@@ -1,5 +1,6 @@
 import React from 'react';
 import { LogOut, Users, X } from 'lucide-react';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { UsuarioEquipe } from '../types/gema';
 import { useBodyScrollLock } from '../lib/scrollLock';
 import { PWAInstallButton } from './PWAHelpers';

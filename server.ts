@@ -356,11 +356,41 @@ REGRAS OBRIGATÓRIAS:
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return {
+                    code: code
+                      .replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        '/* HMR disabled: skip WebSocket connect */'
+                      )
+                      .replace(
+                        'throw new Error("send was called before connect");',
+                        'return; /* HMR disabled: ignore send before connect */'
+                      )
+                      .replace(
+                        'ws.send(JSON.stringify(data));',
+                        'if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));'
+                      ),
+                    map: null,
+                  };
+                }
+              },
+            },
+          ]
+        : [],
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        ws: disableHmr ? false : undefined,
+        hmr: disableHmr ? false : { server: httpServer },
       },
       appType: 'spa',
     });

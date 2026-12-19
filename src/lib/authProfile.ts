@@ -24,6 +24,7 @@ export const EQUIPE_PROFILE_COLUMNS = [
   'ver_historico_geral',
   'ver_produtos',
   'editar_produtos_estoque',
+  'gerenciar_equipe',
   'tipo_chave_pix',
   'chave_pix',
 ].join(', ');
@@ -100,7 +101,7 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
   const { data, error } = await supabase
     .from('usuarios_equipe')
     .select(EQUIPE_PROFILE_COLUMNS)
-    .eq('auth_user_id', authUserId)
+    .or(`auth_user_id.eq.${authUserId},id.eq.${authUserId}`)
     .order('ativo', { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -114,9 +115,38 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
     };
   }
 
-  return resolveTeamProfileRows(
-    data ? ([data] as unknown as UsuarioEquipe[]) : []
-  );
+  const baseProfile = data
+    ? ({
+        ...(data as unknown as UsuarioEquipe),
+        auth_user_id: (data as unknown as UsuarioEquipe).auth_user_id || authUserId,
+      } as UsuarioEquipe)
+    : null;
+
+  let normalizedRow = baseProfile;
+  if (baseProfile?.id) {
+    try {
+      const { data: fullRow, error: fullErr } = await supabase
+        .from('usuarios_equipe')
+        .select('*')
+        .eq('id', baseProfile.id)
+        .limit(1)
+        .maybeSingle();
+      if (!fullErr && fullRow && typeof fullRow === 'object') {
+        normalizedRow = {
+          ...baseProfile,
+          ...(fullRow as unknown as Partial<UsuarioEquipe>),
+          auth_user_id:
+            (fullRow as unknown as UsuarioEquipe).auth_user_id ||
+            baseProfile.auth_user_id ||
+            authUserId,
+        } as UsuarioEquipe;
+      }
+    } catch {
+      // Optional columns fallback silently to base profile columns
+    }
+  }
+
+  return resolveTeamProfileRows(normalizedRow ? [normalizedRow] : []);
 }
 
 /**
