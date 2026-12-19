@@ -24,14 +24,11 @@ import {
   TrendingUp,
   Truck,
   Users,
-  Volume2,
-  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
 import { GemaLogo } from './components/ui/GemaLogo';
-import { ThemeToggle } from './components/ui/ThemeToggle';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
 import { ChatConversa, normalizeChatConversa } from './lib/liveChatApi';
@@ -1883,18 +1880,17 @@ export default function App() {
 
             {/* Right Controls */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Alertas / Notificações e Som (Desktop) */}
+              {/* Alertas / Notificações e Som (Apenas Ícone: Bell / BellOff) */}
               {notifPermission !== 'granted' ? (
                 <button
                   type="button"
                   onClick={() => void handleActivateNotifications()}
                   disabled={requestingNotif}
-                  className="hidden md:inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  title="Ativar notificações e som"
+                  aria-label="Ativar notificações e som"
+                  className="h-9 w-9 md:h-[38px] md:w-[38px] rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-700 dark:text-amber-300 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-60"
                 >
-                  <Bell className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {requestingNotif ? 'Ativando...' : '🔔 Ativar Notificações e Som'}
-                  </span>
+                  <BellOff className="w-4 h-4 shrink-0" />
                 </button>
               ) : (
                 <button
@@ -1902,25 +1898,20 @@ export default function App() {
                   onClick={() => void handleToggleSound()}
                   title={
                     soundEnabled
-                      ? 'Alertas ativos — toque para silenciar o som'
-                      : 'Som silenciado — toque para reativar o som'
+                      ? 'Alertas ativos — toque para silenciar'
+                      : 'Alertas silenciados — toque para ativar'
                   }
-                  className={`hidden md:inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  aria-label={soundEnabled ? 'Alertas ativos' : 'Alertas silenciados'}
+                  className={`h-9 w-9 md:h-[38px] md:w-[38px] rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                     soundEnabled
-                      ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                      ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
                       : 'bg-surface-2 border-border text-muted hover:text-ink'
                   }`}
                 >
                   {soundEnabled ? (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>🔔 Alertas Ativos</span>
-                    </>
+                    <Bell className="w-4 h-4 shrink-0" />
                   ) : (
-                    <>
-                      <VolumeX className="w-3.5 h-3.5 shrink-0" />
-                      <span>🔕 Som Mutado</span>
-                    </>
+                    <BellOff className="w-4 h-4 shrink-0" />
                   )}
                 </button>
               )}
@@ -2054,7 +2045,6 @@ export default function App() {
               )}
 
               <div className="hidden md:flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <ThemeToggle theme={theme} onToggle={toggleTheme} compact />
                 <PWAInstallButton />
               </div>
 
@@ -2106,35 +2096,12 @@ export default function App() {
             mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
           }`}
         >
-          {/* Mobile Notification Activation Banner inside main so mobile header stays fixed height h-14 */}
-          {notifPermission !== 'granted' && (
-            <div className="md:hidden mb-2.5">
-              <button
-                type="button"
-                onClick={() => void handleActivateNotifications()}
-                disabled={requestingNotif}
-                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {notifPermission === 'denied' ? (
-                  <BellOff className="w-4 h-4 shrink-0" />
-                ) : (
-                  <Bell className="w-4 h-4 shrink-0" />
-                )}
-                <span>
-                  {requestingNotif
-                    ? 'Ativando notificações...'
-                    : '🔔 Ativar Notificações e Som'}
-                </span>
-              </button>
-            </div>
-          )}
+
           {canSeeDashboard && (
             <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
               <DashboardView
                 refreshTrigger={refreshTrigger}
                 currentUser={currentUser}
-                chatBadgeCount={chatBadgeCount}
-                hasUrgentChatCall={hasUrgentChatCall}
                 onOpenNewOrder={() => openNewOrder(null)}
                 onOpenOrders={(status) => {
                   if (canSeeOrders) {
@@ -2150,10 +2117,6 @@ export default function App() {
                 onOpenEarnings={
                   canSeeEarnings ? () => setActiveTab('ganhos') : undefined
                 }
-                onOpenLiveChat={() => {
-                  if (!isDriver) setIsLiveChatOpen(true);
-                }}
-                onOrdersReordered={triggerRefresh}
                 onOpenResellers={() => {
                   if (canSeeClients) {
                     setClientsSubTab('revenda');
@@ -2257,6 +2220,8 @@ export default function App() {
               currentUser={currentUser}
               requestedTab={settingsTabState}
               refreshTrigger={refreshTrigger}
+              theme={theme}
+              onToggleTheme={toggleTheme}
               onConfigChanged={triggerRefresh}
             />
           )}

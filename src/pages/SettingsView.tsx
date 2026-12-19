@@ -3,7 +3,6 @@ import {
   BadgeCheck,
   Bot,
   Check,
-  Compass,
   Copy,
   ExternalLink,
   FlaskConical,
@@ -12,6 +11,7 @@ import {
   Link2,
   MapPin,
   MessageCircle,
+  Moon,
   MoreVertical,
   Pencil,
   Phone,
@@ -19,7 +19,9 @@ import {
   RotateCcw,
   Save,
   Settings,
+  SlidersHorizontal,
   Store,
+  Sun,
   Trash2,
   UserCheck,
   X,
@@ -42,7 +44,12 @@ import {
   TaxaEntregaBairro,
   WhatsAppTemplateKey,
 } from '../lib/publicChatApi';
-import { loadSavedBaseAddress, saveBaseAddress } from '../lib/routeOptimizer';
+import {
+  DashboardPrefs,
+  loadDashboardPrefs,
+  resetDashboardPrefs,
+  saveDashboardPrefs,
+} from '../lib/dashboardPrefs';
 import { cleanPhoneDigits, formatBRL } from '../lib/format';
 import { UsuarioEquipe } from '../types/gema';
 import {
@@ -55,12 +62,14 @@ import { Badge } from '../components/ui/Badge';
 import { ModalShell } from '../components/ui/Modal';
 import { PublicChatOrderView } from './PublicChatOrderView';
 
-export type SettingsTab = 'loja' | 'ia' | 'whatsapp' | 'taxas';
+export type SettingsTab = 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'aparencia';
 
 interface SettingsViewProps {
   currentUser?: UsuarioEquipe | null;
   requestedTab?: { tab: SettingsTab; key: number } | null;
   refreshTrigger?: number;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onConfigChanged: () => void;
 }
 
@@ -94,6 +103,12 @@ const SETTINGS_TABS: Array<{
     shortLabel: 'Taxas',
     icon: <MapPin className="w-3.5 h-3.5 shrink-0" />,
   },
+  {
+    key: 'aparencia',
+    label: 'Aparência & Painel',
+    shortLabel: 'Painel',
+    icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
+  },
 ];
 
 const MODEL_OPTIONS = [
@@ -116,6 +131,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser = null,
   requestedTab = null,
   refreshTrigger = 0,
+  theme = 'dark',
+  onToggleTheme,
   onConfigChanged,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(
@@ -181,9 +198,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [linkParamMode, setLinkParamMode] = useState<'loja' | 'atendimento'>('loja');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Base Route address (gema_endereco_base)
-  const [baseAddress, setBaseAddress] = useState<string>(() => loadSavedBaseAddress());
-  const [savedBaseFeedback, setSavedBaseFeedback] = useState(false);
+  // Personalização do Painel Inicial (localStorage: gema_dashboard_prefs)
+  const [dashboardPrefs, setDashboardPrefs] = useState<DashboardPrefs>(() =>
+    loadDashboardPrefs()
+  );
 
   // Preview simulation modal
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -526,16 +544,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSaveBaseAddress = (e: React.FormEvent) => {
-    e.preventDefault();
-    saveBaseAddress(baseAddress);
-    setSavedBaseFeedback(true);
-    toast.success(
-      baseAddress.trim()
-        ? 'Endereço base da Rota Inteligente salvo!'
-        : 'Endereço base limpo.'
-    );
-    setTimeout(() => setSavedBaseFeedback(false), 2500);
+  const handleToggleDashboardPref = (key: keyof DashboardPrefs) => {
+    const next: DashboardPrefs = { ...dashboardPrefs, [key]: !dashboardPrefs[key] };
+    setDashboardPrefs(next);
+    saveDashboardPrefs(next);
+  };
+
+  const handleResetDashboardPrefs = () => {
+    const defaults = resetDashboardPrefs();
+    setDashboardPrefs(defaults);
+    toast.success('Painel inicial restaurado para a visão operacional padrão.');
   };
 
   const buildPublicLink = (slug: string, param: 'loja' | 'atendimento') =>
@@ -564,7 +582,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h1>
           </div>
           <p className="text-[11px] text-muted truncate">
-            Loja virtual, IA, WhatsApp, taxas por bairro, equipe e endereço base
+            Loja virtual, IA, WhatsApp, taxas por bairro e aparência do painel
           </p>
         </div>
 
@@ -805,68 +823,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </GemaCard>
 
-            {/* Endereço Base da Rota Inteligente (moved into Loja tab) */}
-            <GemaCard padding="sm" className="space-y-2.5">
-              <div className="flex items-center gap-2 pb-2 border-b border-border">
-                <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                  <Compass className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-ink truncate">
-                    Endereço Base da Rota Inteligente
-                  </h2>
-                  <p className="text-[11px] text-muted truncate">
-                    Ponto fixo padrão de partida e retorno das entregas
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <input
-                  type="text"
-                  value={baseAddress}
-                  onChange={(e) => {
-                    setBaseAddress(e.target.value);
-                    if (savedBaseFeedback) setSavedBaseFeedback(false);
-                  }}
-                  placeholder="Ex: Rua XV de Novembro, 1000 - Centro, Curitiba - PR"
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
-                />
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button
-                    type="button"
-                    variant="gradient"
-                    size="md"
-                    onClick={(e) => handleSaveBaseAddress(e as unknown as React.FormEvent)}
-                    leftIcon={
-                      savedBaseFeedback ? (
-                        <Check className="w-4 h-4" />
-                      ) : (
-                        <Save className="w-4 h-4" />
-                      )
-                    }
-                    className="h-10 flex-1 sm:flex-initial"
-                  >
-                    {savedBaseFeedback ? 'Salvo!' : 'Salvar Base'}
-                  </Button>
-                  {baseAddress.trim() && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="md"
-                      onClick={() => {
-                        setBaseAddress('');
-                        saveBaseAddress('');
-                        toast.success('Endereço base removido.');
-                      }}
-                      className="h-10 px-3"
-                    >
-                      Limpar
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </GemaCard>
           </form>
 
           {/* Exclusive Links Generator */}
@@ -1552,6 +1508,150 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 })}
               </div>
             )}
+          </GemaCard>
+        </div>
+      )}
+
+      {/* TAB: Aparência & Painel */}
+      {activeTab === 'aparencia' && (
+        <div className="space-y-3">
+          {/* Tema Claro / Escuro */}
+          <GemaCard padding="sm" className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                  {theme === 'dark' ? (
+                    <Moon className="w-4 h-4" />
+                  ) : (
+                    <Sun className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-ink">
+                    Tema: {theme === 'dark' ? 'Escuro' : 'Claro'}
+                  </h2>
+                  <p className="text-[11px] text-muted">
+                    Alterna o visual do aplicativo entre modo claro e escuro
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme === 'dark'}
+                onClick={() => onToggleTheme?.()}
+                className={`relative inline-flex h-7 w-13 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                  theme === 'dark'
+                    ? 'bg-primary border-primary'
+                    : 'bg-surface-2 border-border'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                    theme === 'dark' ? 'translate-x-7' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          </GemaCard>
+
+          {/* Personalizar Painel Inicial */}
+          <GemaCard padding="sm" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-ink">
+                  Personalizar Painel Inicial
+                </h2>
+                <p className="text-[11px] text-muted">
+                  Escolha exatamente quais blocos aparecem na tela de Painel
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetDashboardPrefs}
+                className="h-8 px-2.5 rounded-lg border border-border bg-surface-2 hover:border-primary/40 text-[11px] font-bold text-muted hover:text-ink inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restaurar Padrão</span>
+              </button>
+            </div>
+
+            <div className="divide-y divide-border/70">
+              {(
+                [
+                  {
+                    key: 'contadores_hoje',
+                    title: 'Contadores rápidos do dia',
+                    desc: 'Pendentes, Em Rota, Próxima e Entregues hoje',
+                  },
+                  {
+                    key: 'volumes_entregar',
+                    title: 'Volumes e unidades a entregar',
+                    desc: 'Total de pedidos e unidades programadas para hoje',
+                  },
+                  {
+                    key: 'lista_pedidos_ativos',
+                    title: 'Lista compacta de pedidos ativos',
+                    desc: 'Mostra vendedor, cliente, bairro/cidade, quantidade e status',
+                  },
+                  {
+                    key: 'acoes_rapidas',
+                    title: 'Ações rápidas',
+                    desc: 'Atalhos + Novo Pedido e Ordem de Saída',
+                  },
+                  {
+                    key: 'resumo_financeiro',
+                    title: 'Resumo financeiro',
+                    desc: 'Cards de Faturamento, Lucro e Projeção do período',
+                  },
+                  {
+                    key: 'ranking_vendedores',
+                    title: 'Ranking rápido de vendedores',
+                    desc: 'Resumo de entregas e vendas por vendedor no período',
+                  },
+                  {
+                    key: 'fiado_aberto',
+                    title: 'Fiado em aberto',
+                    desc: 'Card de Total a Receber (Fiado)',
+                  },
+                ] as Array<{
+                  key: keyof DashboardPrefs;
+                  title: string;
+                  desc: string;
+                }>
+              ).map((item) => {
+                const enabled = dashboardPrefs[item.key];
+                return (
+                  <div
+                    key={item.key}
+                    className="py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-ink">{item.title}</p>
+                      <p className="text-[11px] text-muted">{item.desc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      onClick={() => handleToggleDashboardPref(item.key)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                        enabled
+                          ? 'bg-primary border-primary'
+                          : 'bg-surface-2 border-border'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          enabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </GemaCard>
         </div>
       )}

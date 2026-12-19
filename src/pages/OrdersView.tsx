@@ -3,7 +3,6 @@ import {
   Car,
   ChevronLeft,
   ChevronRight,
-  Compass,
   History,
   Package,
   Plus,
@@ -70,7 +69,6 @@ import {
   ProductDispatchSpec,
 } from '../components/OrderDispatchModal';
 import { OrderQueueCard } from '../components/OrderQueueCard';
-import { RouteOptimizerModal } from '../components/RouteOptimizerModal';
 import { WhatsAppTemplateModal } from '../components/WhatsAppTemplateModal';
 import { Button } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -229,7 +227,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   >({});
   const [loading, setLoading] = useState(true);
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
-  const [routeModalOpen, setRouteModalOpen] = useState(false);
+
 
   const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
   const [queueFilter, setQueueFilter] = useState<OrderStatus>('pendente');
@@ -810,79 +808,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     toast.success('Ordem da fila salva', { id: 'queue-reorder-ok' });
   }, []);
 
-  const handleApplyRouteOrder = useCallback(
-    async (orderedIds: string[]): Promise<boolean> => {
-      if (orderedIds.length === 0) return false;
 
-      const snapshot = ordersRef.current;
-      const orderById = new Map<string, Pedido>();
-      for (const o of snapshot) {
-        orderById.set(o.id, o);
-      }
-
-      const routedSet = new Set(orderedIds);
-      const routedActive: Pedido[] = [];
-      for (const id of orderedIds) {
-        const found = orderById.get(id);
-        if (
-          found &&
-          (found.status === 'pendente' ||
-            found.status === 'em_rota' ||
-            found.status === 'proxima')
-        ) {
-          routedActive.push(found);
-        }
-      }
-
-      const remainingActive = snapshot.filter(
-        (o) =>
-          (o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima') &&
-          !routedSet.has(o.id)
-      );
-      const inactiveOrders = snapshot.filter(
-        (o) =>
-          o.status !== 'pendente' && o.status !== 'em_rota' && o.status !== 'proxima'
-      );
-
-      let seq = 1;
-      const sequencedActive = [...routedActive, ...remainingActive].map((o) => ({
-        ...o,
-        ordem_entrega: seq++,
-      }));
-
-      const nextAllOrders = [...sequencedActive, ...inactiveOrders];
-      setOrders(nextAllOrders);
-
-      const activeIds = sequencedActive.map((o) => o.id);
-      if (activeIds.length > 1) {
-        const { error } = await supabase.rpc('reordenar_pedidos_entrega', {
-          p_ids: activeIds,
-        });
-        if (error) {
-          setOrders(snapshot);
-          setSupabaseError(extractSupabaseError(error));
-          return false;
-        }
-      }
-
-      if (routedActive.length > 0) {
-        const hasPending = routedActive.some((o) => o.status === 'pendente');
-        if (
-          queueFilter !== 'pendente' &&
-          queueFilter !== 'em_rota' &&
-          queueFilter !== 'proxima'
-        ) {
-          setQueueFilter(hasPending ? 'pendente' : 'em_rota');
-        } else if (queueFilter === 'em_rota' && hasPending && !routedActive.some((o) => o.status === 'em_rota')) {
-          setQueueFilter('pendente');
-        }
-      }
-
-      toast.success('Sequência da rota aplicada à fila de entregas!');
-      return true;
-    },
-    [queueFilter]
-  );
 
   const handleStartDrag = useCallback((orderId: string, _clientY: number) => {
     ordersSnapshotRef.current = ordersRef.current;
@@ -1404,7 +1330,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -1412,26 +1338,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 setDispatchModalOpen(true);
               }}
               title="Ordem de Saída e Separação de Carga"
-              className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border border-border bg-surface hover:border-primary/40 text-ink inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0"
+              className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl border border-border bg-surface hover:border-primary/40 text-ink inline-flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0 flex-1 sm:flex-initial"
             >
               <Package className="w-3.5 h-3.5 text-primary shrink-0" />
               <span className="truncate">Ordem de Saída</span>
               <span className="font-mono-num text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-primary-soft text-primary shrink-0">
                 {todayActiveDispatchCount}
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setFiltersOpen(false);
-                setRouteModalOpen(true);
-              }}
-              title="Roteirizador Automático de Entregas (GPS + IA + Google Maps)"
-              className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border border-primary/35 bg-primary-soft/60 hover:bg-primary-soft text-primary inline-flex items-center justify-center gap-1 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap min-w-0"
-            >
-              <Compass className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Rota Inteligente</span>
             </button>
 
             <button
@@ -1956,12 +1869,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         products={products}
       />
 
-      <RouteOptimizerModal
-        open={routeModalOpen}
-        onClose={() => setRouteModalOpen(false)}
-        orders={roleScopedOrders}
-        onApplyRouteOrder={handleApplyRouteOrder}
-      />
+
 
       <WhatsAppTemplateModal
         open={Boolean(waModalState)}
