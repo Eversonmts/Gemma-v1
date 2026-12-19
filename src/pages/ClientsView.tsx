@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ClipboardPaste,
   Edit2,
   MapPin,
   MessageCircle,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   UserCheck,
   UserPlus,
@@ -21,6 +23,7 @@ import {
   formatClientAddress,
   phonesMatch,
 } from '../lib/format';
+import { parseEnderecoBrasileiro } from '../lib/addressParser';
 import { diffClientChanges, recordAuditLog } from '../lib/auditLog';
 import {
   Cliente,
@@ -100,6 +103,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [taxaEntrega, setTaxaEntrega] = useState('');
   const [precoRevenda, setPrecoRevenda] = useState('');
   const [observacoes, setObservacoes] = useState('');
+  const [pasteClientText, setPasteClientText] = useState('');
 
   // Global anti-duplicate lookup by phone
   const [duplicateClient, setDuplicateClient] = useState<Cliente | null>(null);
@@ -254,6 +258,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setTaxaEntrega('');
     setPrecoRevenda('');
     setObservacoes('');
+    setPasteClientText('');
     setModalError(null);
     setIsModalOpen(true);
   };
@@ -286,8 +291,37 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         : ''
     );
     setObservacoes(c.observacoes || '');
+    setPasteClientText('');
     setModalError(null);
     setIsModalOpen(true);
+  };
+
+  const applyParsedClientText = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      toast.error('Cole o texto ou endereço do cliente antes de preencher.');
+      return;
+    }
+    const parsed = parseEnderecoBrasileiro(trimmed);
+    if (!parsed.hasAnyField) {
+      toast.error('Não foi possível identificar campos neste texto.');
+      return;
+    }
+    if (parsed.nome) setNome(parsed.nome);
+    if (parsed.telefone) setTelefone(parsed.telefone);
+    if (parsed.endereco) setEndereco(parsed.endereco);
+    if (parsed.numero) setNumero(parsed.numero);
+    if (parsed.cidade) setCidade(parsed.cidade);
+    if (parsed.bairro) setBairro(parsed.bairro);
+
+    if (parsed.hasAddressField) {
+      toast(
+        'Endereço separado! Confira Rua, Número, Bairro e Cidade antes de salvar.',
+        { icon: '📍' }
+      );
+    } else {
+      toast.success('Dados do cliente preenchidos! Confira antes de salvar.');
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -893,6 +927,46 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           />
 
           <form onSubmit={handleSave} className="space-y-3">
+            {/* Leitor rápido: Colar dados do cliente / endereço do WhatsApp */}
+            <div className="p-2.5 rounded-xl bg-primary-soft/45 border border-primary/25 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink">
+                  <ClipboardPaste className="w-3.5 h-3.5 text-primary shrink-0" />
+                  Colar dados do cliente
+                </label>
+                <span className="text-[10px] text-muted truncate">
+                  Separa Rua, Nº, Bairro e Cidade
+                </span>
+              </div>
+              <div className="flex items-start gap-1.5">
+                <textarea
+                  rows={2}
+                  value={pasteClientText}
+                  onChange={(e) => setPasteClientText(e.target.value)}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text') || '';
+                    if (pasted.trim()) {
+                      e.preventDefault();
+                      setPasteClientText(pasted);
+                      applyParsedClientText(pasted);
+                    }
+                  }}
+                  placeholder="Cole nome, telefone ou endereço (ex: Rua XV de Novembro, 120 - Centro - Pinhais)..."
+                  className="flex-1 min-w-0 px-2.5 py-1.5 bg-surface border border-border rounded-lg text-base sm:text-xs text-ink placeholder:text-muted/70 outline-none focus:border-primary resize-none leading-snug"
+                />
+                <Button
+                  type="button"
+                  variant="gradient"
+                  size="sm"
+                  onClick={() => applyParsedClientText(pasteClientText)}
+                  leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+                  className="h-9 px-2.5 text-xs shrink-0 self-end"
+                >
+                  Preencher
+                </Button>
+              </div>
+            </div>
+
             <div className="space-y-1">
               <label className="block text-[11px] font-semibold text-muted">
                 Telefone / WhatsApp *

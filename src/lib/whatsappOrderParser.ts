@@ -1,12 +1,15 @@
 import { Cliente, PaymentMethod, Produto } from '../types/gema';
 import { cleanPhoneDigits, phonesMatch, shiftISO, todayISO } from './format';
+import { parseEnderecoBrasileiro } from './addressParser';
 
 export interface ParsedWhatsAppOrder {
   cliente_id_existente: string | null;
   cliente_nome: string;
   cliente_telefone: string;
   endereco: string;
+  numero: string;
   bairro: string;
+  cidade: string;
   produto_id: string | null;
   quantidade_itens: number;
   valor_produtos: number;
@@ -378,8 +381,10 @@ export function parseWhatsAppOrderWithRegex(
     }
   }
 
+  const addrFromText = parseEnderecoBrasileiro(rawText);
+
   // Fallback phone extraction anywhere in text if not explicitly labeled
-  let clienteTelefone = (fields.telefone || '').trim();
+  let clienteTelefone = (fields.telefone || addrFromText.telefone || '').trim();
   if (!clienteTelefone) {
     const phoneMatch = rawText.match(/(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?(?:9\s*)?\d{4,5}[-\s]?\d{4}/);
     if (phoneMatch) {
@@ -387,11 +392,21 @@ export function parseWhatsAppOrderWithRegex(
     }
   }
 
-  const clienteNome = (fields.cliente || '').trim();
+  const clienteNome = (fields.cliente || addrFromText.nome || '').trim();
   const rawEndereco = (fields.endereco || '').trim();
-  const parsedAddr = extractBairroFromAddress(rawEndereco);
-  const bairro = (fields.bairro || parsedAddr.bairro || '').trim();
-  const endereco = parsedAddr.enderecoClean;
+  const parsedAddr = rawEndereco
+    ? parseEnderecoBrasileiro(rawEndereco)
+    : addrFromText;
+  const endereco = parsedAddr.endereco || addrFromText.endereco || rawEndereco;
+  const numero = parsedAddr.numero || addrFromText.numero || '';
+  const bairro = (
+    fields.bairro ||
+    parsedAddr.bairro ||
+    addrFromText.bairro ||
+    extractBairroFromAddress(rawEndereco).bairro ||
+    ''
+  ).trim();
+  const cidade = parsedAddr.cidade || addrFromText.cidade || '';
 
   const valorProdutosFromText = parseBRLAmount(fields.valor_produtos);
   const taxaEntrega = parseBRLAmount(fields.taxa_entrega);
@@ -442,7 +457,9 @@ export function parseWhatsAppOrderWithRegex(
     cliente_nome: clienteNome || matchedClient?.nome || '',
     cliente_telefone: clienteTelefone || matchedClient?.telefone || '',
     endereco: endereco || matchedClient?.endereco || '',
+    numero: numero || matchedClient?.numero || '',
     bairro: bairro || matchedClient?.bairro || '',
+    cidade: cidade || matchedClient?.cidade || '',
     produto_id: matchedProduct?.id || null,
     quantidade_itens: quantidadeItens,
     valor_produtos: finalValorProdutos,
@@ -512,10 +529,16 @@ export async function parseWhatsAppOrderSummary(
     const extractedNome = String(extracted.cliente_nome || '').trim() || regexFallback.cliente_nome;
     const extractedTel =
       String(extracted.cliente_telefone || '').trim() || regexFallback.cliente_telefone;
-    const extractedEnd = String(extracted.endereco || '').trim() || regexFallback.endereco;
+    const extractedEndRaw = String(extracted.endereco || '').trim() || regexFallback.endereco;
     const extractedBairroRaw = String(extracted.bairro || '').trim();
-    const addrParsed = extractBairroFromAddress(extractedEnd);
-    const extractedBairro = extractedBairroRaw || addrParsed.bairro || regexFallback.bairro;
+    const addrParsed = parseEnderecoBrasileiro(extractedEndRaw);
+    const extractedEnd = addrParsed.endereco || extractedEndRaw || regexFallback.endereco;
+    const extractedNum =
+      String(extracted.numero || '').trim() || addrParsed.numero || regexFallback.numero;
+    const extractedBairro =
+      extractedBairroRaw || addrParsed.bairro || regexFallback.bairro;
+    const extractedCidade =
+      String(extracted.cidade || '').trim() || addrParsed.cidade || regexFallback.cidade;
 
     const rawClientId = extracted.cliente_id_existente
       ? String(extracted.cliente_id_existente).trim()
@@ -568,7 +591,9 @@ export async function parseWhatsAppOrderSummary(
       cliente_nome: extractedNome || matchedClient?.nome || '',
       cliente_telefone: extractedTel || matchedClient?.telefone || '',
       endereco: extractedEnd || matchedClient?.endereco || '',
+      numero: extractedNum || matchedClient?.numero || '',
       bairro: extractedBairro || matchedClient?.bairro || '',
+      cidade: extractedCidade || matchedClient?.cidade || '',
       produto_id: matchedProduct?.id || null,
       quantidade_itens: quantidadeItens,
       valor_produtos: finalValorProdutos,

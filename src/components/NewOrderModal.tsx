@@ -49,6 +49,7 @@ import {
   ParsedWhatsAppOrder,
   parseWhatsAppOrderSummary,
 } from '../lib/whatsappOrderParser';
+import { parseEnderecoBrasileiro } from '../lib/addressParser';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -116,6 +117,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [newCliCidade, setNewCliCidade] = useState('');
   const [newCliBairro, setNewCliBairro] = useState('');
   const [newCliObs, setNewCliObs] = useState('');
+  const [newCliPasteText, setNewCliPasteText] = useState('');
   const [newCliSaving, setNewCliSaving] = useState(false);
   const [newCliDuplicate, setNewCliDuplicate] = useState<Cliente | null>(null);
   const [newCliDuplicateBlockedRevenda, setNewCliDuplicateBlockedRevenda] = useState(false);
@@ -142,7 +144,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [pendingClientAddressUpdate, setPendingClientAddressUpdate] = useState<{
     id: string;
     endereco: string;
+    numero: string;
     bairro: string;
+    cidade: string;
   } | null>(null);
   const formFieldsAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -322,6 +326,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setNewCliCidade('');
     setNewCliBairro('');
     setNewCliObs('');
+    setNewCliPasteText('');
     setNewCliDuplicate(null);
     setNewCliDuplicateBlockedRevenda(false);
     setJustSavedClientName(null);
@@ -822,19 +827,31 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             parsed.endereco.trim().length > resolvedClient.endereco.trim().length)
             ? parsed.endereco.trim()
             : resolvedClient.endereco || '';
+        const nextNum =
+          parsed.numero && !resolvedClient.numero
+            ? parsed.numero.trim()
+            : resolvedClient.numero || '';
         const nextBairro =
           parsed.bairro && !resolvedClient.bairro
             ? parsed.bairro.trim()
             : resolvedClient.bairro || '';
+        const nextCidade =
+          parsed.cidade && !resolvedClient.cidade
+            ? parsed.cidade.trim()
+            : resolvedClient.cidade || '';
 
         if (
           (nextEnd && nextEnd !== (resolvedClient.endereco || '')) ||
-          (nextBairro && nextBairro !== (resolvedClient.bairro || ''))
+          (nextNum && nextNum !== (resolvedClient.numero || '')) ||
+          (nextBairro && nextBairro !== (resolvedClient.bairro || '')) ||
+          (nextCidade && nextCidade !== (resolvedClient.cidade || ''))
         ) {
           setPendingClientAddressUpdate({
             id: resolvedClient.id,
             endereco: nextEnd,
+            numero: nextNum,
             bairro: nextBairro,
+            cidade: nextCidade,
           });
         } else {
           setPendingClientAddressUpdate(null);
@@ -847,14 +864,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         setPendingClientAddressUpdate(null);
         setNewCliTipo('final');
         setNewCliNome(parsed.cliente_nome || '');
-        setNewCliTelefone(parsed.cliente_telefone || '');
+        setNewCliTelefone((parsed.cliente_telefone || '').replace(/\D/g, ''));
         setNewCliEndereco(parsed.endereco || '');
-        setNewCliNumero('');
-        setNewCliCidade('');
+        setNewCliNumero(parsed.numero || '');
+        setNewCliCidade(parsed.cidade || '');
         setNewCliBairro(parsed.bairro || '');
         setNewCliTaxaEntrega(
           parsed.taxa_entrega > 0 ? String(parsed.taxa_entrega) : ''
         );
+        if (parsed.endereco || parsed.numero || parsed.bairro || parsed.cidade) {
+          toast(
+            'Endereço separado! Confira Rua, Número, Bairro e Cidade antes de salvar.',
+            { icon: '📍' }
+          );
+        }
       }
 
       // 2. Itens do pedido (produto/kit com quantidade e preço corretos)
@@ -1100,8 +1123,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         if (pendingClientAddressUpdate.endereco) {
           updatePayload.endereco = pendingClientAddressUpdate.endereco;
         }
+        if (pendingClientAddressUpdate.numero) {
+          updatePayload.numero = pendingClientAddressUpdate.numero;
+        }
         if (pendingClientAddressUpdate.bairro) {
           updatePayload.bairro = pendingClientAddressUpdate.bairro;
+        }
+        if (pendingClientAddressUpdate.cidade) {
+          updatePayload.cidade = pendingClientAddressUpdate.cidade;
         }
         if (Object.keys(updatePayload).length > 0) {
           await supabase
@@ -1735,10 +1764,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       : formatClientAddress({
                           endereco:
                             pendingClientAddressUpdate?.endereco || selectedClient?.endereco,
-                          numero: selectedClient?.numero,
+                          numero:
+                            pendingClientAddressUpdate?.numero || selectedClient?.numero,
                           bairro:
                             pendingClientAddressUpdate?.bairro || selectedClient?.bairro,
-                          cidade: selectedClient?.cidade,
+                          cidade:
+                            pendingClientAddressUpdate?.cidade || selectedClient?.cidade,
                         }) ||
                         parsedReview.endereco ||
                         'Não informado'}
@@ -1926,6 +1957,89 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             </div>
           ) : (
             <div className="p-4 rounded-2xl bg-surface-2 border border-border space-y-3">
+              {/* Leitor rápido: Colar dados do cliente / endereço do WhatsApp */}
+              <div className="p-2.5 rounded-xl bg-primary-soft/45 border border-primary/25 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink">
+                    <ClipboardPaste className="w-3.5 h-3.5 text-primary shrink-0" />
+                    Colar dados do cliente
+                  </label>
+                  <span className="text-[10px] text-muted truncate">
+                    Separa Rua, Nº, Bairro e Cidade
+                  </span>
+                </div>
+                <div className="flex items-start gap-1.5">
+                  <textarea
+                    rows={2}
+                    value={newCliPasteText}
+                    onChange={(e) => setNewCliPasteText(e.target.value)}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text') || '';
+                      if (pasted.trim()) {
+                        e.preventDefault();
+                        setNewCliPasteText(pasted);
+                        const parsed = parseEnderecoBrasileiro(pasted);
+                        if (!parsed.hasAnyField) {
+                          toast.error('Não foi possível identificar campos neste texto.');
+                          return;
+                        }
+                        if (parsed.nome) setNewCliNome(parsed.nome);
+                        if (parsed.telefone) setNewCliTelefone(parsed.telefone);
+                        if (parsed.endereco) setNewCliEndereco(parsed.endereco);
+                        if (parsed.numero) setNewCliNumero(parsed.numero);
+                        if (parsed.cidade) setNewCliCidade(parsed.cidade);
+                        if (parsed.bairro) setNewCliBairro(parsed.bairro);
+                        if (parsed.hasAddressField) {
+                          toast(
+                            'Endereço separado! Confira Rua, Número, Bairro e Cidade antes de salvar.',
+                            { icon: '📍' }
+                          );
+                        } else {
+                          toast.success('Dados do cliente preenchidos! Confira antes de salvar.');
+                        }
+                      }
+                    }}
+                    placeholder="Cole nome, telefone ou endereço (ex: Rua XV de Novembro, 120 - Centro - Pinhais)..."
+                    className="flex-1 min-w-0 px-2.5 py-1.5 bg-surface border border-border rounded-lg text-base sm:text-xs text-ink placeholder:text-muted/70 outline-none focus:border-primary resize-none leading-snug"
+                  />
+                  <Button
+                    type="button"
+                    variant="gradient"
+                    size="sm"
+                    onClick={() => {
+                      const trimmed = newCliPasteText.trim();
+                      if (!trimmed) {
+                        toast.error('Cole o texto ou endereço do cliente antes de preencher.');
+                        return;
+                      }
+                      const parsed = parseEnderecoBrasileiro(trimmed);
+                      if (!parsed.hasAnyField) {
+                        toast.error('Não foi possível identificar campos neste texto.');
+                        return;
+                      }
+                      if (parsed.nome) setNewCliNome(parsed.nome);
+                      if (parsed.telefone) setNewCliTelefone(parsed.telefone);
+                      if (parsed.endereco) setNewCliEndereco(parsed.endereco);
+                      if (parsed.numero) setNewCliNumero(parsed.numero);
+                      if (parsed.cidade) setNewCliCidade(parsed.cidade);
+                      if (parsed.bairro) setNewCliBairro(parsed.bairro);
+                      if (parsed.hasAddressField) {
+                        toast(
+                          'Endereço separado! Confira Rua, Número, Bairro e Cidade antes de salvar.',
+                          { icon: '📍' }
+                        );
+                      } else {
+                        toast.success('Dados do cliente preenchidos! Confira antes de salvar.');
+                      }
+                    }}
+                    leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+                    className="h-9 px-2.5 text-xs shrink-0 self-end"
+                  >
+                    Preencher
+                  </Button>
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-muted">
                   Telefone / WhatsApp *
