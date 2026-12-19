@@ -1,18 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Edit2,
+  ImagePlus,
   Package,
   PackagePlus,
   Plus,
   Power,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
 import { ProductSaleAudience, ProductType, Produto, UsuarioEquipe } from '../types/gema';
-import { normalizeProductAudience } from '../lib/storefrontApi';
+import { normalizeProductAudience, uploadStoreImage } from '../lib/storefrontApi';
 import {
   canViewProductCost,
   canViewProfit,
@@ -68,13 +70,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [ativo, setAtivo] = useState(true);
   const [exibirLojaVirtual, setExibirLojaVirtual] = useState(true);
   const [tipoVenda, setTipoVenda] = useState<ProductSaleAudience>('ambos');
+  const [imagemUrl, setImagemUrl] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [previewImgError, setPreviewImgError] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
       const selectCols = canSeeCost || canSeeProfit
         ? '*'
-        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda';
+        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url';
       const res = await supabase
         .from('produtos')
         .select(selectCols)
@@ -131,6 +137,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setAtivo(true);
     setExibirLojaVirtual(true);
     setTipoVenda('ambos');
+    setImagemUrl('');
+    setPreviewImgError(false);
     setModalError(null);
     setIsModalOpen(true);
   };
@@ -149,8 +157,37 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setAtivo(p.ativo !== false);
     setExibirLojaVirtual(p.exibir_loja_virtual !== false);
     setTipoVenda(normalizeProductAudience(p.tipo_venda));
+    setImagemUrl(p.imagem_url || '');
+    setPreviewImgError(false);
     setModalError(null);
     setIsModalOpen(true);
+  };
+
+  const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingImage(true);
+    try {
+      const res = await uploadStoreImage(file, 'produtos', {
+        maxWidth: 800,
+        quality: 0.84,
+      });
+      if (!res.ok || !res.data?.url) {
+        toast.error(res.error?.message || 'Não foi possível enviar a foto do produto.');
+        return;
+      }
+      setImagemUrl(res.data.url);
+      setPreviewImgError(false);
+      toast.success(
+        res.data.storageUsed
+          ? 'Foto enviada! Clique em Salvar Produto.'
+          : 'Foto carregada! Clique em Salvar Produto.'
+      );
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -197,6 +234,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               tipo_venda: tipoVenda,
             }
           : {}),
+        imagem_url: imagemUrl.trim() || null,
       };
       if (canSeeCost) {
         payload.preco_custo = cost;
@@ -210,17 +248,44 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           String(err?.code) === '42703' ||
           String(err?.code) === 'PGRST204' ||
           msg.includes('exibir_loja_virtual') ||
-          msg.includes('tipo_venda')
+          msg.includes('tipo_venda') ||
+          msg.includes('imagem_url')
         );
+      };
+
+      const stripMissingCols = (err: any) => {
+        const msg = String(err?.message || '').toLowerCase();
+        if (msg.includes('imagem_url')) {
+          delete payload.imagem_url;
+        }
+        if (msg.includes('exibir_loja_virtual') || msg.includes('tipo_venda')) {
+          delete payload.exibir_loja_virtual;
+          delete payload.tipo_venda;
+        }
+        if (
+          !msg.includes('imagem_url') &&
+          !msg.includes('exibir_loja_virtual') &&
+          !msg.includes('tipo_venda')
+        ) {
+          delete payload.exibir_loja_virtual;
+          delete payload.tipo_venda;
+          delete payload.imagem_url;
+        }
       };
 
       if (editing) {
         let { error } = await supabase.from('produtos').update(payload).eq('id', editing.id);
         if (error && isMissingStoreCols(error)) {
-          delete payload.exibir_loja_virtual;
-          delete payload.tipo_venda;
+          stripMissingCols(error);
           const retry = await supabase.from('produtos').update(payload).eq('id', editing.id);
           error = retry.error;
+        }
+        if (error && isMissingStoreCols(error)) {
+          delete payload.exibir_loja_virtual;
+          delete payload.tipo_venda;
+          delete payload.imagem_url;
+          const retry2 = await supabase.from('produtos').update(payload).eq('id', editing.id);
+          error = retry2.error;
         }
         if (error) {
           const parsed = extractSupabaseError(error);
@@ -232,10 +297,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       } else {
         let { error } = await supabase.from('produtos').insert([payload]);
         if (error && isMissingStoreCols(error)) {
-          delete payload.exibir_loja_virtual;
-          delete payload.tipo_venda;
+          stripMissingCols(error);
           const retry = await supabase.from('produtos').insert([payload]);
           error = retry.error;
+        }
+        if (error && isMissingStoreCols(error)) {
+          delete payload.exibir_loja_virtual;
+          delete payload.tipo_venda;
+          delete payload.imagem_url;
+          const retry2 = await supabase.from('produtos').insert([payload]);
+          error = retry2.error;
         }
         if (error) {
           const parsed = extractSupabaseError(error);
@@ -481,19 +552,28 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   isInactive ? 'opacity-60' : ''
                 }`}
               >
-                {/* Line 1: Name + minimal badge | Sale Price (+ Admin Cost/Margin) */}
+                {/* Line 1: Optional thumbnail + Name + minimal badge | Sale Price (+ Admin Cost/Margin) */}
                 <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    <span className="text-sm font-semibold text-ink truncate leading-tight">
-                      {p.nome}
-                    </span>
-                    <span
-                      className={`text-[10px] font-semibold px-1.5 py-0 rounded shrink-0 ${
-                        isKit
-                          ? 'bg-primary-soft text-primary'
-                          : 'bg-surface-2 text-muted'
-                      }`}
-                    >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {p.imagem_url && (
+                      <img
+                        src={p.imagem_url}
+                        alt={p.nome}
+                        className="w-9 h-9 rounded-lg object-cover border border-border shrink-0 bg-surface-2"
+                        loading="lazy"
+                      />
+                    )}
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+                      <span className="text-sm font-semibold text-ink truncate leading-tight">
+                        {p.nome}
+                      </span>
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0 rounded shrink-0 ${
+                          isKit
+                            ? 'bg-primary-soft text-primary'
+                            : 'bg-surface-2 text-muted'
+                        }`}
+                      >
                       {isKit ? `Kit ${qtyPerKit}un` : 'Unitário'}
                     </span>
                     {isAdmin && p.tipo_venda === 'revenda' && (
@@ -506,11 +586,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         Oculto na Loja
                       </span>
                     )}
-                    {isInactive && (
-                      <span className="text-[10px] font-bold px-1 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shrink-0">
-                        Inativo
-                      </span>
-                    )}
+                      {isInactive && (
+                        <span className="text-[10px] font-bold px-1 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shrink-0">
+                          Inativo
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-baseline gap-1.5 shrink-0">
@@ -749,14 +830,92 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="block text-[11px] font-semibold text-muted">Variação</label>
+            <label className="block text-[11px] font-semibold text-muted">
+              Descrição / Variação (exibida na Loja Virtual)
+            </label>
             <input
               type="text"
-              placeholder="Ex: Bandeja 30 un..."
+              placeholder="Ex: 4 galinhas caipiras legítimas limpas, prontas para preparo"
               value={variacao}
               onChange={(e) => setVariacao(e.target.value)}
               className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
             />
+          </div>
+
+          {/* Imagem do Produto */}
+          <div className="p-3 rounded-xl bg-surface-2/70 border border-border space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-semibold text-muted">
+                Foto do Produto (Loja Virtual)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleProductImageUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingImage}
+                  onClick={() => imageInputRef.current?.click()}
+                  className="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 disabled:opacity-60"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>
+                    {uploadingImage
+                      ? 'Enviando...'
+                      : imagemUrl
+                      ? 'Trocar Foto'
+                      : 'Enviar Foto'}
+                  </span>
+                </button>
+                {imagemUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImagemUrl('');
+                      setPreviewImgError(false);
+                    }}
+                    className="h-7 px-2 rounded-lg border border-border bg-surface text-muted hover:text-rose-500 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Remover</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              {imagemUrl && !previewImgError ? (
+                <img
+                  src={imagemUrl}
+                  alt={nome || 'Prévia do produto'}
+                  onError={() => setPreviewImgError(true)}
+                  className="w-16 h-16 rounded-xl object-cover border border-border bg-surface shrink-0"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-xl border border-dashed border-border bg-surface flex items-center justify-center text-muted shrink-0">
+                  <Package className="w-5 h-5 opacity-60" />
+                </div>
+              )}
+              <div className="flex-1 min-w-0 space-y-1">
+                <input
+                  type="text"
+                  value={imagemUrl}
+                  onChange={(e) => {
+                    setImagemUrl(e.target.value);
+                    setPreviewImgError(false);
+                  }}
+                  placeholder="Ou cole a URL da imagem (https://...)"
+                  className="w-full h-9 px-2.5 bg-surface border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                />
+                <p className="text-[10px] text-muted leading-tight">
+                  Aceita foto do celular ou PC (JPG, PNG, WebP).
+                </p>
+              </div>
+            </div>
           </div>
 
           <div className={canSeeCost ? 'grid grid-cols-2 gap-2.5' : 'space-y-1'}>

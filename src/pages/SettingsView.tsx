@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BadgeCheck,
   Bot,
   Check,
   Copy,
@@ -12,9 +11,7 @@ import {
   MapPin,
   MessageCircle,
   Moon,
-  MoreVertical,
   Pencil,
-  Phone,
   Plus,
   RotateCcw,
   Save,
@@ -45,12 +42,17 @@ import {
   WhatsAppTemplateKey,
 } from '../lib/publicChatApi';
 import {
+  fetchStorefrontSettings,
+  saveStorefrontSettings,
+  uploadStoreImage,
+} from '../lib/storefrontApi';
+import {
   DashboardPrefs,
   loadDashboardPrefs,
   resetDashboardPrefs,
   saveDashboardPrefs,
 } from '../lib/dashboardPrefs';
-import { cleanPhoneDigits, formatBRL } from '../lib/format';
+import { formatBRL } from '../lib/format';
 import { UsuarioEquipe } from '../types/gema';
 import {
   SupabaseErrorAlert,
@@ -146,8 +148,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
   const [slogan, setSlogan] = useState(DEFAULT_CHAT_CONFIG.slogan || '');
   const [fotoPerfilUrl, setFotoPerfilUrl] = useState('');
+  const [bannerUrl, setBannerUrl] = useState('');
+  const [regrasEntrega, setRegrasEntrega] = useState('');
+  const [chavePix, setChavePix] = useState('');
   const [telefoneContato, setTelefoneContato] = useState('');
   const [previewAvatarError, setPreviewAvatarError] = useState(false);
+  const [previewBannerError, setPreviewBannerError] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
 
   const [usarIaGoogle, setUsarIaGoogle] = useState(false);
   const [modeloIa, setModeloIa] = useState(
@@ -160,6 +168,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [promptInstrucoes, setPromptInstrucoes] = useState(DEFAULT_SALES_PROMPT);
   const [taxaFallbackInput, setTaxaFallbackInput] = useState('10');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const bannerInputRef = useRef<HTMLInputElement | null>(null);
 
   // 4 WhatsApp Templates
   const [msgConfirmacao, setMsgConfirmacao] = useState(
@@ -250,8 +259,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLoading(true);
     setErrorState(null);
 
-    const [cfgRes, taxasRes, sellersRes, geminiOk] = await Promise.all([
+    const [cfgRes, storeSettings, taxasRes, sellersRes, geminiOk] = await Promise.all([
       fetchAdminChatConfig(),
+      fetchStorefrontSettings(),
       fetchTaxasEntregaBairros(),
       fetchSellersForChatLinks(),
       fetchServerGeminiStatus(),
@@ -263,6 +273,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setErrorState(cfgRes.error);
     } else if (cfgRes.data) {
       applyConfigToForm(cfgRes.data);
+    }
+
+    if (storeSettings) {
+      setBannerUrl(storeSettings.banner_url || '');
+      setRegrasEntrega(storeSettings.regras_entrega || '');
+      setChavePix(storeSettings.chave_pix || '');
+      setPreviewBannerError(false);
+      if (!cfgRes.data?.foto_perfil_url && storeSettings.logo_url) {
+        setFotoPerfilUrl(storeSettings.logo_url);
+      }
+      if (!cfgRes.data?.slogan && storeSettings.slogan) {
+        setSlogan(storeSettings.slogan);
+      }
     }
 
     if (taxasRes.ok && taxasRes.data) {
@@ -292,66 +315,96 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const safeFallback =
       Number.isFinite(parsedFallback) && parsedFallback >= 0 ? parsedFallback : 0;
 
-    const res = await saveAdminChatConfig({
-      nome_atendente: nomeAtendente,
-      slogan: slogan.trim() || null,
-      foto_perfil_url: fotoPerfilUrl.trim() || null,
-      telefone_contato: telefoneContato.trim() || null,
-      usar_ia_google: usarIaGoogle,
-      modelo_ia: modeloIa,
-      mensagem_boas_vindas: mensagemBoasVindas,
-      prompt_instrucoes_vendas: promptInstrucoes,
-      taxa_entrega_padrao_fallback: safeFallback,
-    });
+    const [res, storeRes] = await Promise.all([
+      saveAdminChatConfig({
+        nome_atendente: nomeAtendente,
+        slogan: slogan.trim() || null,
+        foto_perfil_url: fotoPerfilUrl.trim() || null,
+        telefone_contato: telefoneContato.trim() || null,
+        usar_ia_google: usarIaGoogle,
+        modelo_ia: modeloIa,
+        mensagem_boas_vindas: mensagemBoasVindas,
+        prompt_instrucoes_vendas: promptInstrucoes,
+        taxa_entrega_padrao_fallback: safeFallback,
+      }),
+      saveStorefrontSettings({
+        nome_loja: nomeAtendente,
+        slogan: slogan.trim(),
+        logo_url: fotoPerfilUrl.trim(),
+        banner_url: bannerUrl.trim(),
+        whatsapp_contato: telefoneContato.trim(),
+        taxa_entrega_padrao: safeFallback,
+        regras_entrega: regrasEntrega.trim(),
+        chave_pix: chavePix.trim(),
+      }),
+    ]);
 
     setSavingConfig(false);
 
-    if (!res.ok || !res.data) {
+    if ((!res.ok || !res.data) && !storeRes.ok) {
       setErrorState(
-        res.error || { message: 'Erro ao salvar configurações.', details: null }
+        res.error ||
+          storeRes.error || { message: 'Erro ao salvar configurações.', details: null }
       );
       return;
     }
 
-    applyConfigToForm(res.data);
+    if (res.data) {
+      applyConfigToForm(res.data);
+    }
+    if (storeRes.data) {
+      setBannerUrl(storeRes.data.banner_url || '');
+      setRegrasEntrega(storeRes.data.regras_entrega || '');
+      setChavePix(storeRes.data.chave_pix || '');
+    }
     onConfigChanged();
     toast.success(successMsg);
   };
 
-  const handlePhotoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast.error('Selecione um arquivo de imagem válido (JPG, PNG, WebP).');
-      return;
-    }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxSide = 220;
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.84);
-        setFotoPerfilUrl(compressed);
-        setPreviewAvatarError(false);
-        toast.success('Logo carregada! Clique em Salvar para publicar.');
-      };
-      img.onerror = () => {
-        toast.error('Não foi possível processar esta imagem.');
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
+    setUploadingLogo(true);
+    try {
+      const res = await uploadStoreImage(file, 'loja', {
+        maxWidth: 420,
+        quality: 0.86,
+      });
+      if (!res.ok || !res.data?.url) {
+        toast.error(res.error?.message || 'Não foi possível carregar a logomarca.');
+        return;
+      }
+      setFotoPerfilUrl(res.data.url);
+      setPreviewAvatarError(false);
+      toast.success('Logomarca carregada! Clique em Salvar para publicar.');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleBannerFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingBanner(true);
+    try {
+      const res = await uploadStoreImage(file, 'loja', {
+        maxWidth: 1280,
+        quality: 0.82,
+      });
+      if (!res.ok || !res.data?.url) {
+        toast.error(res.error?.message || 'Não foi possível carregar a imagem de capa.');
+        return;
+      }
+      setBannerUrl(res.data.url);
+      setPreviewBannerError(false);
+      toast.success('Capa carregada! Clique em Salvar para publicar.');
+    } finally {
+      setUploadingBanner(false);
+    }
   };
 
   const handleInsertVariable = (token: string) => {
@@ -701,22 +754,132 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="space-y-1">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
-                  Slogan da Loja (Subtítulo do Cabeçalho)
+                  Slogan / Descrição Curta da Loja
                 </label>
                 <input
                   type="text"
                   value={slogan}
                   onChange={(e) => setSlogan(e.target.value)}
-                  placeholder="Ex: Entrega rápida e atendimento direto"
+                  placeholder="Ex: Sítio & Produção Colonial • Direto do Produtor"
                   className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                 />
               </div>
 
-              {/* Foto / Logo + Live Preview */}
+              {/* Regras / Taxa de Entrega & Chave Pix */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                      Taxa de Entrega Padrão (R$)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('taxas')}
+                      className="text-[10px] font-bold text-primary hover:underline cursor-pointer"
+                    >
+                      Taxas por bairro →
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={taxaFallbackInput}
+                    onChange={(e) => setTaxaFallbackInput(e.target.value)}
+                    placeholder="10,00"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Chave Pix (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={chavePix}
+                    onChange={(e) => setChavePix(e.target.value)}
+                    placeholder="Ex: CNPJ, telefone ou e-mail"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                  Regras & Prazo de Entrega (exibidos na aba Entregas)
+                </label>
+                <textarea
+                  rows={2}
+                  value={regrasEntrega}
+                  onChange={(e) => setRegrasEntrega(e.target.value)}
+                  placeholder="Ex: Entregas em até 3 dias úteis em Pinhais, Curitiba e Região. Sem pagamento antecipado."
+                  className="w-full p-2.5 rounded-xl bg-surface-2 border border-border text-sm text-ink outline-none focus:border-primary resize-none"
+                />
+              </div>
+
+              {/* Imagem de Capa (Banner) */}
+              <div className="p-3 rounded-xl border border-border bg-surface-2/60 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Imagem de Capa (Banner)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={bannerInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleBannerFileUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingBanner}
+                      onClick={() => bannerInputRef.current?.click()}
+                      className="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 disabled:opacity-60"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingBanner
+                          ? 'Enviando...'
+                          : bannerUrl
+                          ? 'Trocar Capa'
+                          : 'Enviar Capa'}
+                      </span>
+                    </button>
+                    {bannerUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBannerUrl('');
+                          setPreviewBannerError(false);
+                        }}
+                        className="h-7 px-2 rounded-lg border border-border bg-surface text-muted hover:text-rose-500 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Limpar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={bannerUrl}
+                  onChange={(e) => {
+                    setBannerUrl(e.target.value);
+                    setPreviewBannerError(false);
+                  }}
+                  placeholder="https://... (cole a URL da capa ou envie uma foto)"
+                  className="w-full h-9 px-3 rounded-xl bg-surface border border-border text-base sm:text-xs text-ink outline-none focus:border-primary"
+                />
+              </div>
+
+              {/* Logomarca + Live Preview do Topo da Loja */}
               <div className="p-3 rounded-xl border border-border bg-surface-2/60 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[11px] font-bold uppercase tracking-wider text-muted">
-                    Foto / Logo (`foto_perfil_url`)
+                    Logomarca da Loja
                   </label>
                   <div className="flex items-center gap-1.5">
                     <input
@@ -728,11 +891,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                     <button
                       type="button"
+                      disabled={uploadingLogo}
                       onClick={() => photoInputRef.current?.click()}
-                      className="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90"
+                      className="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 disabled:opacity-60"
                     >
                       <ImagePlus className="w-3.5 h-3.5" />
-                      <span>Enviar Logo</span>
+                      <span>
+                        {uploadingLogo
+                          ? 'Enviando...'
+                          : fotoPerfilUrl
+                          ? 'Trocar Logo'
+                          : 'Enviar Logo'}
+                      </span>
                     </button>
                     {fotoPerfilUrl && (
                       <button
@@ -761,48 +931,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="w-full h-9 px-3 rounded-xl bg-surface border border-border text-base sm:text-xs text-ink outline-none focus:border-primary"
                 />
 
-                {/* Real-time Preview */}
+                {/* Storefront Header Live Preview */}
                 <div className="space-y-1">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
-                    Preview em Tempo Real
+                    Prévia da Loja Virtual (/lojavirtual)
                   </span>
-                  <div className="rounded-xl overflow-hidden border border-border shadow-xs">
-                    <div className="bg-[#075E54] text-white px-3 py-2 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                  <div className="rounded-2xl overflow-hidden border border-[#EAE5DC] bg-[#FAF8F5] shadow-xs">
+                    <div className="relative h-24 w-full bg-gradient-to-br from-[#3d5a35] via-[#5c743f] to-[#8c6b3f]">
+                      {bannerUrl && !previewBannerError && (
+                        <img
+                          src={bannerUrl}
+                          alt="Prévia da capa"
+                          onError={() => setPreviewBannerError(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/25 to-transparent" />
+                    </div>
+                    <div className="px-3.5 pb-3 pt-0 relative bg-white">
+                      <div className="-mt-7 mb-2 w-14 h-14 rounded-2xl border-2 border-white shadow-md bg-[#FAF8F5] overflow-hidden flex items-center justify-center">
                         {fotoPerfilUrl && !previewAvatarError ? (
                           <img
                             src={fotoPerfilUrl}
                             alt={nomeAtendente || 'Preview'}
                             onError={() => setPreviewAvatarError(true)}
-                            className="w-9 h-9 rounded-full object-cover border border-white/20 shrink-0 bg-emerald-800"
+                            className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="w-9 h-9 rounded-full bg-emerald-600 border border-white/20 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
-                            {(nomeAtendente || 'AT')
+                          <span className="text-sm font-extrabold text-[#166534]">
+                            {(nomeAtendente || 'GM')
                               .trim()
                               .split(/\s+/)
                               .slice(0, 2)
                               .map((w) => w[0]?.toUpperCase() || '')
-                              .join('') || 'AT'}
-                          </div>
+                              .join('') || 'GM'}
+                          </span>
                         )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1 min-w-0">
-                            <p className="text-xs sm:text-sm font-bold leading-tight truncate">
-                              {nomeAtendente.trim() || 'Atendimento Oficial'}
-                            </p>
-                            <BadgeCheck className="w-3.5 h-3.5 text-white fill-[#1D9BF0] shrink-0" />
-                          </div>
-                          <p className="text-[11px] text-emerald-200 leading-tight truncate mt-0.5">
-                            {slogan.trim() || 'online'}
-                          </p>
-                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 text-white/80 shrink-0">
-                        {cleanPhoneDigits(telefoneContato).length >= 8 && (
-                          <Phone className="w-3.5 h-3.5" />
-                        )}
-                        <MoreVertical className="w-3.5 h-3.5" />
+                      <p className="text-sm font-extrabold text-[#1F2421] leading-tight truncate">
+                        {nomeAtendente.trim() || 'GEMA - Galinha Caipira'}
+                      </p>
+                      <p className="text-[11px] text-[#5C645E] leading-tight truncate mt-0.5">
+                        {slogan.trim() || 'Sítio & Produção Colonial • Direto do Produtor'}
+                      </p>
+                      <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#166534] text-[10px] font-bold">
+                        <span>✓ Entrega em até 3 dias • Sem pagamento antecipado</span>
                       </div>
                     </div>
                   </div>

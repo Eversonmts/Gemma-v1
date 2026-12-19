@@ -131,6 +131,7 @@ export interface Produto {
   quantidade_por_kit?: number | null;
   exibir_loja_virtual?: boolean | null;
   tipo_venda?: ProductSaleAudience | null;
+  imagem_url?: string | null;
 }
 
 export interface PedidoItem {

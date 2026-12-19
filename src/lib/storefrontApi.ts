@@ -6,7 +6,11 @@ import {
   UsuarioEquipe,
 } from '../types/gema';
 import { cleanPhoneDigits, getProductAvailableStock, phonesMatch } from './format';
-import { slugifySellerName } from './publicChatApi';
+import {
+  fetchTaxasEntregaBairros,
+  slugifySellerName,
+  TaxaEntregaBairro,
+} from './publicChatApi';
 import { supabase } from './supabase';
 
 export const STOREFRONT_BASE_URL = 'https://gemma-v1-nu.vercel.app/lojavirtual';
@@ -16,18 +20,25 @@ export interface StorefrontSettings {
   loja_ativa: boolean;
   nome_loja: string;
   slogan: string;
+  banner_url: string;
+  logo_url: string;
   chave_pix: string;
   whatsapp_contato: string;
   taxa_entrega_padrao: number;
+  regras_entrega: string;
 }
 
 export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   loja_ativa: true,
-  nome_loja: 'GEMA',
-  slogan: 'Escolha seus produtos e receba em casa com pagamento na entrega',
+  nome_loja: 'GEMA - Galinha Caipira',
+  slogan: 'Sítio & Produção Colonial • Direto do Produtor',
+  banner_url: '',
+  logo_url: '',
   chave_pix: '',
   whatsapp_contato: '',
-  taxa_entrega_padrao: 0,
+  taxa_entrega_padrao: 10,
+  regras_entrega:
+    'Entregas em até 3 dias úteis em Pinhais, Curitiba e Região Metropolitana. Sem pagamento antecipado — você paga somente ao receber.',
 };
 
 export interface StorefrontSellerLink {
@@ -80,6 +91,130 @@ function writeLocalSettings(patch: Partial<StorefrontSettings>): void {
     );
   } catch {
     // ignore storage errors
+  }
+}
+
+/**
+ * Compacta uma imagem escolhida no celular/PC para envio rápido.
+ */
+export function compressImageFile(
+  file: File,
+  maxWidth = 960,
+  quality = 0.82
+): Promise<{ blob: Blob; dataUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo de imagem.'));
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => {
+        // Fallback: retorna o arquivo original caso o navegador não decodifique no canvas
+        resolve({ blob: file, dataUrl: result });
+      };
+      img.onload = () => {
+        try {
+          const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+          const width = Math.max(1, Math.round(img.width * scale));
+          const height = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve({ blob: file, dataUrl: result });
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          canvas.toBlob(
+            (blob) => {
+              resolve({ blob: blob || file, dataUrl });
+            },
+            'image/jpeg',
+            quality
+          );
+        } catch {
+          resolve({ blob: file, dataUrl: result });
+        }
+      };
+      img.src = result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Faz upload de foto de produto, logo ou banner da loja.
+ * Tenta Supabase Storage (`loja-virtual` -> `produtos` -> `fechamentos-anexos` -> `comprovantes-comissao`)
+ * e usa fallback automático em data URL comprimido caso nenhum bucket público exista ainda.
+ */
+export async function uploadStoreImage(
+  file: File,
+  folder: 'produtos' | 'loja',
+  options?: { maxWidth?: number; quality?: number }
+): Promise<StorefrontApiResult<{ url: string; storageUsed: boolean }>> {
+  try {
+    if (!file.type.startsWith('image/')) {
+      return {
+        ok: false,
+        error: { message: 'Selecione um arquivo de imagem válido (JPG, PNG ou WebP).' },
+      };
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      return {
+        ok: false,
+        error: { message: 'A imagem deve ter no máximo 12 MB.' },
+      };
+    }
+
+    const { blob, dataUrl } = await compressImageFile(
+      file,
+      options?.maxWidth ?? (folder === 'loja' ? 1280 : 800),
+      options?.quality ?? 0.82
+    );
+
+    const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+    const buckets = [
+      'loja-virtual',
+      'produtos',
+      'fechamentos-anexos',
+      'comprovantes-comissao',
+    ];
+
+    for (const bucket of buckets) {
+      try {
+        const { error: uploadError } = await supabase.storage
+          .from(bucket)
+          .upload(path, blob, {
+            cacheControl: '3600',
+            contentType: 'image/jpeg',
+            upsert: false,
+          });
+        if (!uploadError) {
+          const { data: pubData } = supabase.storage.from(bucket).getPublicUrl(path);
+          if (pubData?.publicUrl) {
+            return {
+              ok: true,
+              data: { url: pubData.publicUrl, storageUsed: true },
+            };
+          }
+        }
+      } catch {
+        // tenta próximo bucket ou fallback base64
+      }
+    }
+
+    return {
+      ok: true,
+      data: { url: dataUrl, storageUsed: false },
+      usedFallback: true,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao processar imagem.'),
+    };
   }
 }
 
@@ -171,18 +306,30 @@ export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
       slogan:
         String(row.slogan || local.slogan || '').trim() ||
         DEFAULT_STOREFRONT_SETTINGS.slogan,
+      banner_url: String(
+        row.banner_url || row.capa_url || local.banner_url || ''
+      ).trim(),
+      logo_url: String(
+        row.logo_url || row.foto_perfil_url || row.avatar_url || local.logo_url || ''
+      ).trim(),
       chave_pix:
         row.chave_pix !== undefined && row.chave_pix !== null
           ? String(row.chave_pix).trim()
           : String(local.chave_pix || '').trim(),
-      whatsapp_contato:
-        String(
-          row.telefone_contato || row.whatsapp_loja || local.whatsapp_contato || ''
-        ).trim(),
+      whatsapp_contato: String(
+        row.telefone_contato || row.whatsapp_loja || local.whatsapp_contato || ''
+      ).trim(),
       taxa_entrega_padrao: Math.max(
         0,
-        Number(row.taxa_entrega_padrao_fallback ?? local.taxa_entrega_padrao ?? 0) || 0
+        Number(
+          row.taxa_entrega_padrao_fallback ??
+            local.taxa_entrega_padrao ??
+            DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
+        ) || 0
       ),
+      regras_entrega:
+        String(row.regras_entrega || local.regras_entrega || '').trim() ||
+        DEFAULT_STOREFRONT_SETTINGS.regras_entrega,
     };
     writeLocalSettings(next);
     return next;
@@ -205,19 +352,35 @@ export async function saveStorefrontSettings(
   writeLocalSettings(next);
 
   try {
-    const payload: Record<string, any> = {
+    const corePayload: Record<string, any> = {
       id: 1,
+      nome_atendente: next.nome_loja.trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
+      foto_perfil_url: next.logo_url.trim() || null,
+      telefone_contato: next.whatsapp_contato.trim() || null,
+      taxa_entrega_padrao_fallback: Math.max(0, Number(next.taxa_entrega_padrao) || 0),
+    };
+
+    const fullPayload: Record<string, any> = {
+      ...corePayload,
+      slogan: next.slogan.trim() || null,
+      banner_url: next.banner_url.trim() || null,
       loja_ativa: next.loja_ativa,
       chave_pix: next.chave_pix.trim() || null,
+      regras_entrega: next.regras_entrega.trim() || null,
     };
 
     const { error } = await supabase
       .from('configuracao_atendimento_ia')
-      .upsert(payload, { onConflict: 'id' });
+      .upsert(fullPayload, { onConflict: 'id' });
 
     if (error) {
       if (isMissingColumnOrSchemaError(error)) {
-        // Persistido localmente até que as colunas opcionais existam no banco
+        const retry = await supabase
+          .from('configuracao_atendimento_ia')
+          .upsert(corePayload, { onConflict: 'id' });
+        if (retry.error && !isMissingColumnOrSchemaError(retry.error)) {
+          return { ok: false, error: extractSupabaseError(retry.error) };
+        }
         return { ok: true, data: next, usedFallback: true };
       }
       return { ok: false, error: extractSupabaseError(error) };
@@ -301,7 +464,6 @@ export async function resolveSellerByStoreSlug(
       }
     }
 
-    // Fallback when slug_loja column isn't migrated yet
     if (error && isMissingColumnOrSchemaError(error)) {
       const retry = await supabase
         .from('usuarios_equipe')
@@ -336,13 +498,17 @@ export async function fetchPublicStorefrontContext(params: {
   seller: { id: string; nome: string; slug: string } | null;
   allProducts: Produto[];
   visibleProducts: Produto[];
+  deliveryFees: TaxaEntregaBairro[];
   error?: SupabaseErrorState | null;
 }> {
-  const [settings, seller, prodRes] = await Promise.all([
+  const [settings, seller, prodRes, feesRes] = await Promise.all([
     fetchStorefrontSettings(),
     resolveSellerByStoreSlug(params.sellerSlug),
     supabase.from('produtos').select('*').order('nome', { ascending: true }),
+    fetchTaxasEntregaBairros(),
   ]);
+
+  const deliveryFees = feesRes.ok && feesRes.data ? feesRes.data : [];
 
   if (prodRes.error) {
     return {
@@ -350,6 +516,7 @@ export async function fetchPublicStorefrontContext(params: {
       seller,
       allProducts: [],
       visibleProducts: [],
+      deliveryFees,
       error: extractSupabaseError(prodRes.error, 'Erro ao carregar catálogo de produtos.'),
     };
   }
@@ -364,6 +531,7 @@ export async function fetchPublicStorefrontContext(params: {
     seller,
     allProducts,
     visibleProducts,
+    deliveryFees,
     error: null,
   };
 }
@@ -375,6 +543,7 @@ export interface SubmitStorefrontOrderInput {
   numero: string;
   cidade: string;
   bairro: string;
+  formaEntrega?: 'rota' | 'retirada';
   formaPagamento: 'dinheiro' | 'cartao' | 'pix';
   vendedorId?: string | null;
   vendedorNome?: string | null;
@@ -393,11 +562,18 @@ export async function submitPublicStorefrontOrder(
   const cleanNumero = input.numero.trim();
   const cleanCidade = input.cidade.trim();
   const cleanBairro = input.bairro.trim();
+  const isRetirada = input.formaEntrega === 'retirada';
 
-  if (!cleanName || !cleanDigits || !cleanRua || !cleanCidade || !cleanBairro) {
+  if (!cleanName || !cleanDigits) {
     return {
       ok: false,
-      error: { message: 'Preencha nome, telefone e endereço completo.' },
+      error: { message: 'Preencha seu nome e telefone/WhatsApp.' },
+    };
+  }
+  if (!isRetirada && (!cleanRua || !cleanCidade || !cleanBairro)) {
+    return {
+      ok: false,
+      error: { message: 'Preencha Rua/Av., Cidade e Bairro para a entrega.' },
     };
   }
 
@@ -427,10 +603,10 @@ export async function submitPublicStorefrontOrder(
           .from('clientes')
           .update({
             nome: cleanName,
-            endereco: cleanRua,
-            numero: cleanNumero || null,
-            cidade: cleanCidade,
-            bairro: cleanBairro,
+            ...(cleanRua ? { endereco: cleanRua } : {}),
+            ...(cleanNumero ? { numero: cleanNumero } : {}),
+            ...(cleanCidade ? { cidade: cleanCidade } : {}),
+            ...(cleanBairro ? { bairro: cleanBairro } : {}),
             ...(input.isResellerMode ? { tipo_cliente: 'revenda', eh_revenda: true } : {}),
           })
           .eq('id', clienteId)
@@ -440,10 +616,10 @@ export async function submitPublicStorefrontOrder(
                 .from('clientes')
                 .update({
                   nome: cleanName,
-                  endereco: cleanRua,
-                  numero: cleanNumero || null,
-                  cidade: cleanCidade,
-                  bairro: cleanBairro,
+                  ...(cleanRua ? { endereco: cleanRua } : {}),
+                  ...(cleanNumero ? { numero: cleanNumero } : {}),
+                  ...(cleanCidade ? { cidade: cleanCidade } : {}),
+                  ...(cleanBairro ? { bairro: cleanBairro } : {}),
                 })
                 .eq('id', clienteId!);
             }
@@ -455,10 +631,10 @@ export async function submitPublicStorefrontOrder(
       const clientPayload: Record<string, any> = {
         nome: cleanName,
         telefone: cleanDigits,
-        endereco: cleanRua,
+        endereco: cleanRua || null,
         numero: cleanNumero || null,
-        cidade: cleanCidade,
-        bairro: cleanBairro,
+        cidade: cleanCidade || null,
+        bairro: cleanBairro || null,
         tipo_cliente: input.isResellerMode ? 'revenda' : 'final',
         eh_revenda: input.isResellerMode,
         taxa_entrega_padrao: 0,
@@ -518,7 +694,7 @@ export async function submitPublicStorefrontOrder(
         }, 0)
         .toFixed(2)
     );
-    const taxaEntrega = Math.max(0, Number(input.taxaEntrega) || 0);
+    const taxaEntrega = isRetirada ? 0 : Math.max(0, Number(input.taxaEntrega) || 0);
     const valorTotal = Number((valorProdutos + taxaEntrega).toFixed(2));
     const lucroEstimado = Number((valorProdutos - custoTotal).toFixed(2));
 
@@ -531,6 +707,7 @@ export async function submitPublicStorefrontOrder(
 
     const obsParts = [
       `Pedido via Loja Virtual (${input.isResellerMode ? 'Revenda' : 'Consumidor Final'})`,
+      isRetirada ? 'Entrega: Retirada / A combinar' : 'Entrega: Rota da empresa (até 3 dias)',
       `Pagamento na entrega: ${payLabel}`,
       input.vendedorNome ? `Link vendedor: ${input.vendedorNome}` : null,
     ].filter(Boolean);
