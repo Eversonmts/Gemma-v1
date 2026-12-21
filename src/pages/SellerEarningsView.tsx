@@ -52,6 +52,7 @@ import {
 } from '../types/gema';
 import { FechamentoRevisaoChatModal } from '../components/FechamentoRevisaoChatModal';
 import { FechamentoSignatureModal } from '../components/FechamentoSignatureModal';
+import { SellerFinancePanel } from '../components/SellerFinancePanel';
 import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 import { GemaCard, StatCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -274,6 +275,14 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
     return payments.reduce((sum, p) => sum + (Number(p.valor_pago) || 0), 0);
   }, [payments]);
 
+  const totalComissoesGeradas = useMemo(() => {
+    return Number(
+      cycles
+        .reduce((sum, c) => sum + (Number(c.valor_comissao_total) || 0), 0)
+        .toFixed(2)
+    );
+  }, [cycles]);
+
   const tierInfo = useMemo(
     () => resolveSellerTier(activeCycle.pedidos_entregues, faixas, activeCycle),
     [activeCycle, faixas]
@@ -328,10 +337,10 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="min-w-0">
           <h1 className="font-display text-sm sm:text-base font-bold text-ink truncate">
-            Meus Ganhos &amp; Pix
+            Finanças
           </h1>
           <p className="text-[11px] text-muted truncate">
-            Ciclo Qui → Qua · Pix toda Sexta-feira
+            Comissões, adiantamentos, bônus e extrato em tempo real
           </p>
         </div>
 
@@ -351,13 +360,20 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
             type="button"
             onClick={loadData}
             title="Atualizar"
-            aria-label="Atualizar ganhos"
+            aria-label="Atualizar finanças"
             className="w-8 h-8 rounded-lg border border-border bg-surface text-ink inline-flex items-center justify-center cursor-pointer hover:border-primary/40"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
+
+      {/* Resumo Financeiro + Extrato Detalhado (vw_resumo_financeiro_vendedor & vendedor_financeiro_lancamentos) */}
+      <SellerFinancePanel
+        vendedorId={currentUser.id}
+        totalComissoesGeradas={totalComissoesGeradas}
+        refreshTrigger={refreshTrigger}
+      />
 
       {/* Card Destacado: Fechamento Semanal para Conferência */}
       {activeFechamento && (
@@ -727,10 +743,10 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <StatCard
             gradient
-            label="Saldo a Receber"
+            label="Saldo a Receber (Ciclo)"
             value={formatBRL(activeCycle.saldo_a_receber)}
             helper={`Ger: ${formatBRL(activeCycle.valor_comissao_total)} · Pago: ${formatBRL(
               activeCycle.valor_ja_pago
@@ -740,21 +756,7 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
           />
 
           <StatCard
-            label="Previsibilidade"
-            value={formatBRL(activeCycle.ganho_projetado_total)}
-            helper={
-              tierInfo.nextTier
-                ? `Faltam ${tierInfo.pedidosFaltantesProximaFaixa} p/ ${formatBRL(
-                    tierInfo.nextTier.valor_por_pedido
-                  )}`
-                : 'Faixa máxima'
-            }
-            icon={<TrendingUp />}
-            tone="purple"
-          />
-
-          <StatCard
-            label="Já Recebido"
+            label="Já Recebido (Pix)"
             value={formatBRL(totalRecebidoHistorico)}
             helper={`${payments.length} pgto(s) Pix`}
             icon={<CheckCircle2 />}

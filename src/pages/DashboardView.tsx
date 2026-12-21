@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  ChevronRight,
   Clock,
   DollarSign,
   Package,
   Plus,
   TrendingUp,
   Truck,
+  Trophy,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -37,13 +39,13 @@ import {
   fetchComissaoFaixas,
   fetchSellerCommissionPayments,
   fetchSellerWeeklyCommissions,
-  formatTierRangeLabel,
-  getThursdayCycleRange,
-  isCurrentWeeklyCycle,
   matchOrderSeller,
   resolveCommissionOrderDateISO,
-  resolveSellerTier,
 } from '../lib/commissionApi';
+import {
+  computeSellerLevelProgress,
+  getPeriodRangeSP,
+} from '../lib/sellerFinanceApi';
 import {
   fetchPedidosCompletos,
   limparDatasPedidosAtrasados,
@@ -68,6 +70,7 @@ import {
 import { GemaCard, StatCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
+import { ModalShell } from '../components/ui/Modal';
 import { DashboardSkeleton } from '../components/ui/Skeleton';
 import { BarDatum, CapsuleBarChart } from '../components/ui/Charts';
 import {
@@ -151,6 +154,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [sellerPayments, setSellerPayments] = useState<ComissaoPagamento[]>([]);
   const [commissionFaixas, setCommissionFaixas] = useState<ComissaoFaixa[]>([]);
   const [period, setPeriod] = useState<PeriodFilter>('mes');
+  const [sellerDonePeriod, setSellerDonePeriod] = useState<'dia' | 'semana' | 'mes'>('semana');
+  const [sellerActivePeriod, setSellerActivePeriod] = useState<'dia' | 'semana' | 'mes'>('dia');
+  const [levelsModalOpen, setLevelsModalOpen] = useState(false);
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
   const [dashboardPrefs, setDashboardPrefs] = useState<DashboardPrefs>(() =>
     loadDashboardPrefs()
@@ -392,75 +398,77 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, [orders, currentUser?.id, currentUser?.nome]);
 
-  const sellerCommissionSummary = useMemo(() => {
-    const fallbackCycle = getThursdayCycleRange();
-    const activeCycle =
-      sellerCycles.find((c) => isCurrentWeeklyCycle(c.ciclo_inicio, c.ciclo_fim)) ||
-      sellerCycles[0] ||
-      null;
+  const sellerDashboardStats = useMemo(() => {
+    const todaySP = getHojeLocalISO();
+    const doneRange = getPeriodRangeSP(sellerDonePeriod);
+    const activeRange = getPeriodRangeSP(sellerActivePeriod);
+    const weekRange = getPeriodRangeSP('semana');
 
-    const entreguesNoCiclo = activeCycle
-      ? activeCycle.pedidos_entregues
-      : sellerMetrics.ownOrders.filter((o) => {
-          if (o.status !== 'entregue') return false;
-          const d = resolveCommissionOrderDateISO(o);
-          return d >= fallbackCycle.inicio && d <= fallbackCycle.fim;
-        }).length;
+    const deliveredInSelectedPeriod = sellerMetrics.ownOrders.filter((o) => {
+      if (o.status !== 'entregue') return false;
+      const d = resolveCommissionOrderDateISO(o);
+      return d >= doneRange.start && d <= doneRange.end;
+    }).length;
 
-    const pendentes = activeCycle
-      ? activeCycle.pedidos_pendentes
-      : sellerMetrics.pendentes;
-    const emRota = activeCycle ? activeCycle.pedidos_em_rota : sellerMetrics.emRota;
+    const activeOrdersInPeriod = sellerMetrics.ownOrders.filter((o) => {
+      if (o.status !== 'pendente' && o.status !== 'em_rota' && o.status !== 'proxima') {
+        return false;
+      }
+      const d =
+        extractLocalISODate(o.data_entrega) ||
+        extractLocalISODate(o.created_at) ||
+        todaySP;
+      if (sellerActivePeriod === 'dia') {
+        return !extractLocalISODate(o.data_entrega) || d <= todaySP;
+      }
+      return d >= activeRange.start && d <= activeRange.end;
+    });
 
-    const tierInfo = resolveSellerTier(
-      entreguesNoCiclo,
-      commissionFaixas,
-      activeCycle
+    const activePendingCount = activeOrdersInPeriod.filter(
+      (o) => o.status === 'pendente'
+    ).length;
+    const activeRouteCount = activeOrdersInPeriod.filter(
+      (o) => o.status === 'em_rota' || o.status === 'proxima'
+    ).length;
+
+    const analysisCount = sellerMetrics.ownOrders.filter(
+      (o) => o.status === 'analise'
+    ).length;
+
+    const deliveredInCurrentWeek = sellerMetrics.ownOrders.filter((o) => {
+      if (o.status !== 'entregue') return false;
+      const d = resolveCommissionOrderDateISO(o);
+      return d >= weekRange.start && d <= weekRange.end;
+    }).length;
+
+    const levelProgress = computeSellerLevelProgress(
+      deliveredInCurrentWeek,
+      commissionFaixas
     );
-    const valorPorPedido = activeCycle
-      ? activeCycle.valor_por_pedido
-      : tierInfo.currentTier?.valor_por_pedido ?? 0;
-    const comissaoTotal = activeCycle
-      ? activeCycle.valor_comissao_total
-      : Number((entreguesNoCiclo * valorPorPedido).toFixed(2));
-    const saldoAReceber = activeCycle
-      ? activeCycle.saldo_a_receber
-      : comissaoTotal;
-    const ganhoProjetado = activeCycle
-      ? activeCycle.ganho_projetado_total
-      : Math.max(
-          comissaoTotal,
-          Number(((entreguesNoCiclo + pendentes + emRota) * valorPorPedido).toFixed(2))
-        );
-    const totalRecebido = sellerPayments.reduce(
-      (sum, p) => sum + (Number(p.valor_pago) || 0),
-      0
-    );
 
-    const progressPercent = tierInfo.nextTier
-      ? Math.min(
-          100,
-          Math.round((entreguesNoCiclo / Math.max(1, tierInfo.nextTier.qtd_min)) * 100)
-        )
-      : entreguesNoCiclo > 0
-        ? 100
-        : 0;
+    void sellerCycles;
+    void sellerPayments;
 
     return {
-      cicloLabel: activeCycle?.ciclo_label || fallbackCycle.label,
-      entreguesNoCiclo,
-      pendentes,
-      emRota,
-      emAndamento: pendentes + emRota,
-      valorPorPedido,
-      comissaoTotal,
-      saldoAReceber,
-      ganhoProjetado,
-      totalRecebido,
-      tierInfo,
-      progressPercent,
+      doneRange,
+      activeRange,
+      weekRange,
+      deliveredInSelectedPeriod,
+      activeCount: activeOrdersInPeriod.length,
+      activePendingCount,
+      activeRouteCount,
+      analysisCount,
+      deliveredInCurrentWeek,
+      levelProgress,
     };
-  }, [sellerCycles, sellerPayments, commissionFaixas, sellerMetrics]);
+  }, [
+    sellerMetrics.ownOrders,
+    sellerDonePeriod,
+    sellerActivePeriod,
+    commissionFaixas,
+    sellerCycles,
+    sellerPayments,
+  ]);
 
   // Admin lean dashboard KPIs & Today summary
   const adminSummary = useMemo(() => {
@@ -1062,96 +1070,249 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="space-y-3">
           {isSeller ? (
             <>
-              <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
-                <StatCard
-                  gradient
-                  label="A Receber (Ciclo)"
-                  value={formatBRL(sellerCommissionSummary.saldoAReceber)}
-                  helper={`${sellerCommissionSummary.entreguesNoCiclo} × ${formatBRL(
-                    sellerCommissionSummary.valorPorPedido
-                  )}`}
-                  icon={<Wallet />}
-                  actionHint={sellerCommissionSummary.cicloLabel}
-                  onClick={() => (onOpenEarnings || onOpenOrders)?.()}
-                />
+              {/* Quick Alert: Em Análise (Storefront orders awaiting approval) */}
+              {sellerDashboardStats.analysisCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenOrders?.('analise')}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-700/60 flex items-center justify-between gap-2 text-left hover:border-amber-400 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-amber-950 dark:text-amber-100 truncate">
+                        {sellerDashboardStats.analysisCount}{' '}
+                        {sellerDashboardStats.analysisCount === 1
+                          ? 'pedido em análise'
+                          : 'pedidos em análise'}
+                      </p>
+                      <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 truncate">
+                        Aguardando aprovação da Loja Virtual
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-800 dark:text-amber-200 shrink-0">
+                    Ver
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              )}
 
-                <StatCard
-                  label="Finalizados"
-                  value={String(sellerCommissionSummary.entreguesNoCiclo)}
-                  helper={
-                    sellerCommissionSummary.tierInfo.nextTier
-                      ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} p/ próx.`
-                      : 'Faixa máxima'
-                  }
-                  icon={<CheckCircle2 />}
-                  tone="success"
-                  onClick={() => onOpenOrders?.('entregue')}
-                />
+              {/* Independent Order KPI Cards (Dia | Semana | Mês inside EACH card) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* Card 1: Pedidos Finalizados (Entregues) */}
+                <div className="rounded-2xl bg-surface border border-border p-3.5 gema-card-shadow flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenOrders?.('entregue')}
+                      className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
+                    >
+                      <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <CheckCircle2 className="w-5 h-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-ink group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors truncate">
+                          Pedidos Finalizados
+                        </p>
+                        <p className="text-[11px] text-muted truncate">
+                          Entregues · {sellerDashboardStats.doneRange.label}
+                        </p>
+                      </div>
+                    </button>
 
-                <StatCard
-                  label="Previsibilidade"
-                  value={formatBRL(sellerCommissionSummary.ganhoProjetado)}
-                  helper={`${sellerCommissionSummary.tierInfo.rangeLabel} · ${formatBRL(
-                    sellerCommissionSummary.valorPorPedido
-                  )}/ped`}
-                  icon={<Award />}
-                  tone="purple"
-                  actionHint={onOpenEarnings ? 'Ganhos →' : undefined}
-                  onClick={onOpenEarnings}
-                />
+                    <div
+                      role="group"
+                      aria-label="Período de pedidos finalizados"
+                      className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-border shrink-0"
+                    >
+                      {(
+                        [
+                          { id: 'dia', label: 'Dia' },
+                          { id: 'semana', label: 'Sem' },
+                          { id: 'mes', label: 'Mês' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSellerDonePeriod(opt.id)}
+                          aria-pressed={sellerDonePeriod === opt.id}
+                          className={`h-6 px-2 rounded-md text-[10px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                            sellerDonePeriod === opt.id
+                              ? 'gema-gradient text-white shadow-xs'
+                              : 'text-muted hover:text-ink'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                <StatCard
-                  label="Em Andamento"
-                  value={String(sellerCommissionSummary.emAndamento)}
-                  helper={`${sellerCommissionSummary.pendentes} pend · ${sellerCommissionSummary.emRota} rota`}
-                  icon={<Truck />}
-                  tone="warning"
-                  onClick={() => onOpenOrders?.('pendente')}
-                />
+                  <button
+                    type="button"
+                    onClick={() => onOpenOrders?.('entregue')}
+                    className="flex items-end justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="font-display text-3xl font-extrabold font-mono-num text-emerald-600 dark:text-emerald-400 leading-none">
+                      {sellerDashboardStats.deliveredInSelectedPeriod}
+                    </span>
+                    <span className="text-[11px] font-semibold text-muted inline-flex items-center gap-0.5">
+                      Ver entregues
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                </div>
+
+                {/* Card 2: Em Andamento (Pendentes / Em Rota) */}
+                <div className="rounded-2xl bg-surface border border-border p-3.5 gema-card-shadow flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenOrders?.('pendente')}
+                      className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
+                    >
+                      <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                        <Truck className="w-5 h-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-ink group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors truncate">
+                          Em Andamento
+                        </p>
+                        <p className="text-[11px] text-muted truncate">
+                          Ativos · {sellerDashboardStats.activeRange.label}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div
+                      role="group"
+                      aria-label="Período de pedidos em andamento"
+                      className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-border shrink-0"
+                    >
+                      {(
+                        [
+                          { id: 'dia', label: 'Dia' },
+                          { id: 'semana', label: 'Sem' },
+                          { id: 'mes', label: 'Mês' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSellerActivePeriod(opt.id)}
+                          aria-pressed={sellerActivePeriod === opt.id}
+                          className={`h-6 px-2 rounded-md text-[10px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                            sellerActivePeriod === opt.id
+                              ? 'gema-gradient text-white shadow-xs'
+                              : 'text-muted hover:text-ink'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenOrders?.('pendente')}
+                    className="flex items-end justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-display text-3xl font-extrabold font-mono-num text-amber-600 dark:text-amber-400 leading-none">
+                        {sellerDashboardStats.activeCount}
+                      </span>
+                      <span className="text-[11px] font-semibold text-muted">
+                        {sellerDashboardStats.activePendingCount} pend ·{' '}
+                        {sellerDashboardStats.activeRouteCount} rota
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-muted inline-flex items-center gap-0.5">
+                      Ver fila
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              {/* Compact Meta Semanal + 7-day Volume */}
+              {/* Meta Semanal em Formato de Níveis (Clicável) + Seus Pedidos · 7 dias */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
-                <GemaCard padding="sm" className="flex flex-col justify-between gap-2.5">
-                  <div className="space-y-1">
+                <div className="flex flex-col gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setLevelsModalOpen(true)}
+                    className="w-full text-left rounded-2xl bg-surface border border-border hover:border-primary/50 p-4 gema-card-shadow transition-all cursor-pointer flex flex-col justify-between gap-3 group flex-1"
+                  >
                     <div className="flex items-center justify-between gap-2">
-                      <Badge tone="purple">Meta Semanal</Badge>
-                      <span className="text-[11px] font-semibold text-muted">
-                        {sellerCommissionSummary.cicloLabel}
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-primary">
+                        <Trophy className="w-4 h-4 shrink-0" />
+                        <span>Níveis da Semana</span>
+                      </span>
+                      <span className="text-[10px] font-semibold text-muted">
+                        Seg → Dom ({sellerDashboardStats.weekRange.label})
                       </span>
                     </div>
-                    <h2 className="text-sm font-bold text-ink">
-                      {sellerCommissionSummary.tierInfo.nextTier
-                        ? `Faltam ${sellerCommissionSummary.tierInfo.pedidosFaltantesProximaFaixa} entrega(s) p/ subir de faixa`
-                        : sellerCommissionSummary.tierInfo.currentTier
-                          ? 'Faixa máxima atingida!'
-                          : 'Ciclo semanal (Qui → Qua)'}
-                    </h2>
-                    <p className="text-[11px] text-muted">
-                      {sellerCommissionSummary.tierInfo.nextTier
-                        ? `${sellerCommissionSummary.tierInfo.nextTier.qtd_min} entregas = ${formatBRL(
-                            sellerCommissionSummary.tierInfo.nextTier.valor_por_pedido
-                          )}/ped`
-                        : 'Pagamento via Pix toda sexta-feira.'}
-                    </p>
-                  </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-semibold">
-                      <span className="text-muted">Progresso</span>
-                      <span className="font-mono-num text-primary">
-                        {sellerCommissionSummary.tierInfo.nextTier
-                          ? `${sellerCommissionSummary.entreguesNoCiclo}/${sellerCommissionSummary.tierInfo.nextTier.qtd_min}`
-                          : `${sellerCommissionSummary.entreguesNoCiclo} entregues`}
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <p className="font-display text-xl font-extrabold text-ink group-hover:text-primary transition-colors">
+                          {sellerDashboardStats.levelProgress.displayLevelLabel}
+                        </p>
+                        <span className="text-xs font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
+                          {sellerDashboardStats.levelProgress.valorPorPedidoAtual > 0
+                            ? `${formatBRL(
+                                sellerDashboardStats.levelProgress.valorPorPedidoAtual
+                              )} / ped`
+                            : `${sellerDashboardStats.deliveredInCurrentWeek} entr.`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted">
+                        {sellerDashboardStats.levelProgress.nextLevel ? (
+                          <>
+                            Faltam{' '}
+                            <strong className="text-ink font-bold">
+                              {sellerDashboardStats.levelProgress.pedidosFaltantes}{' '}
+                              {sellerDashboardStats.levelProgress.pedidosFaltantes === 1
+                                ? 'pedido'
+                                : 'pedidos'}
+                            </strong>{' '}
+                            para o{' '}
+                            <strong className="text-primary font-bold">
+                              {sellerDashboardStats.levelProgress.nextLevel.label}
+                            </strong>
+                          </>
+                        ) : (
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            Nível máximo atingido nesta semana!
+                          </strong>
+                        )}
+                      </p>
                     </div>
-                    <div className="w-full h-2 rounded-full bg-surface-2 overflow-hidden border border-border">
-                      <div
-                        className="h-full rounded-full gema-gradient transition-all duration-500"
-                        style={{ width: `${sellerCommissionSummary.progressPercent}%` }}
-                      />
+
+                    <div className="space-y-1.5">
+                      <div className="w-full h-2.5 rounded-full bg-surface-2 overflow-hidden border border-border">
+                        <div
+                          className="h-full rounded-full gema-gradient transition-all duration-500"
+                          style={{
+                            width: `${sellerDashboardStats.levelProgress.progressPercent}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span className="text-muted font-mono-num">
+                          {sellerDashboardStats.deliveredInCurrentWeek} entregas na semana
+                        </span>
+                        <span className="text-primary inline-flex items-center gap-0.5">
+                          Ver níveis
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
                     </div>
-                  </div>
+                  </button>
 
                   {onOpenEarnings && (
                     <Button
@@ -1159,43 +1320,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       size="sm"
                       onClick={onOpenEarnings}
                       leftIcon={<Wallet className="w-3.5 h-3.5" />}
-                      className="w-full h-8 text-xs rounded-lg"
+                      className="w-full h-9 text-xs rounded-xl"
                     >
-                      Meus Ganhos &amp; Pix
+                      Abrir Minhas Finanças
                     </Button>
                   )}
+                </div>
 
-                  {commissionFaixas.length > 0 && (
-                    <div className="pt-2 border-t border-border space-y-1">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Faixas Semanais
-                      </p>
-                      <ul className="space-y-1">
-                        {commissionFaixas.map((f) => {
-                          const isCurrent =
-                            sellerCommissionSummary.tierInfo.currentTier?.id === f.id;
-                          return (
-                            <li
-                              key={f.id}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 border ${
-                                isCurrent
-                                  ? 'bg-primary-soft border-primary/40 text-primary font-bold'
-                                  : 'bg-surface-2/60 border-border text-ink'
-                              }`}
-                            >
-                              <span>{formatTierRangeLabel(f)}</span>
-                              <span className="font-mono-num font-bold">
-                                {formatBRL(f.valor_por_pedido)}/ped
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
-                </GemaCard>
-
-                <GemaCard padding="sm" className="lg:col-span-2 flex flex-col justify-between gap-2">
+                <GemaCard padding="sm" className="lg:col-span-2 flex flex-col justify-between gap-2 rounded-2xl">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <h2 className="text-sm font-bold text-ink truncate">
@@ -1214,6 +1346,131 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   />
                 </GemaCard>
               </div>
+
+              {/* Modal: Níveis Semanais */}
+              <ModalShell
+                open={levelsModalOpen}
+                onClose={() => setLevelsModalOpen(false)}
+                title="Níveis da Semana"
+                subtitle={`Segunda a Domingo · ${sellerDashboardStats.weekRange.label}`}
+                icon={<Trophy className="w-5 h-5" />}
+                headerTone="gradient"
+                maxWidth="md"
+              >
+                <div className="p-4 space-y-3">
+                  <div className="p-3 rounded-2xl bg-primary-soft/60 border border-primary/25 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-primary">
+                        Seu progresso atual
+                      </p>
+                      <p className="text-base font-extrabold text-ink">
+                        {sellerDashboardStats.levelProgress.displayLevelLabel} ·{' '}
+                        {sellerDashboardStats.deliveredInCurrentWeek}{' '}
+                        {sellerDashboardStats.deliveredInCurrentWeek === 1
+                          ? 'pedido'
+                          : 'pedidos'}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-semibold text-muted">Valor / pedido</p>
+                      <p className="font-mono-num text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+                        {formatBRL(sellerDashboardStats.levelProgress.valorPorPedidoAtual)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <ul className="space-y-2">
+                    {sellerDashboardStats.levelProgress.levels.map((lv) => {
+                      const isCurrent =
+                        sellerDashboardStats.levelProgress.currentLevel?.level === lv.level;
+                      const isCompleted =
+                        sellerDashboardStats.deliveredInCurrentWeek >= lv.qtdMin &&
+                        !isCurrent;
+
+                      return (
+                        <li
+                          key={lv.level}
+                          className={`p-3 rounded-2xl border flex items-center justify-between gap-3 transition-colors ${
+                            isCurrent
+                              ? 'bg-primary-soft border-primary/50 shadow-xs'
+                              : isCompleted
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/50'
+                                : 'bg-surface-2/60 border-border'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                                isCurrent
+                                  ? 'gema-gradient text-white'
+                                  : isCompleted
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-surface border border-border text-muted'
+                              }`}
+                            >
+                              {isCompleted ? (
+                                <CheckCircle2 className="w-4 h-4" />
+                              ) : (
+                                lv.level
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`text-sm font-bold ${
+                                    isCurrent ? 'text-primary' : 'text-ink'
+                                  }`}
+                                >
+                                  {lv.label}
+                                </span>
+                                {isCurrent && (
+                                  <span className="px-2 py-0.5 rounded-full bg-primary text-white text-[10px] font-bold">
+                                    Atual
+                                  </span>
+                                )}
+                                {isCompleted && (
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                    Concluído
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-muted">{lv.rangeLabel}</p>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <p
+                              className={`font-mono-num text-sm font-extrabold ${
+                                isCurrent
+                                  ? 'text-primary'
+                                  : isCompleted
+                                    ? 'text-emerald-700 dark:text-emerald-300'
+                                    : 'text-ink'
+                              }`}
+                            >
+                              {formatBRL(lv.valorPorPedido)}
+                            </p>
+                            <p className="text-[10px] text-muted">por pedido</p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  <p className="text-[11px] text-muted text-center">
+                    Todos os pedidos entregues de segunda a domingo contam para o seu nível da semana.
+                  </p>
+
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setLevelsModalOpen(false)}
+                    className="w-full h-9 rounded-xl"
+                  >
+                    Fechar
+                  </Button>
+                </div>
+              </ModalShell>
             </>
           ) : (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">

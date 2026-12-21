@@ -66,6 +66,12 @@ import {
   UsuarioEquipe,
   VendedorAnuncio,
 } from '../types/gema';
+import {
+  criarLancamentoFinanceiroVendedor,
+  SELLER_PAYMENT_METHODS,
+  SellerLedgerType,
+} from '../lib/sellerFinanceApi';
+import { AdminSellerLedgerSection } from './AdminSellerLedgerSection';
 import { FechamentoRevisaoChatModal } from './FechamentoRevisaoChatModal';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 import { GemaCard, StatCard } from './ui/Card';
@@ -128,10 +134,18 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   // Payout & Receipt Modal
   const [payoutTarget, setPayoutTarget] = useState<FinanceiroComissaoSemanal | null>(null);
   const [payoutValor, setPayoutValor] = useState('');
+  const [payoutData, setPayoutData] = useState(() => todayISO());
+  const [payoutFormaPagamento, setPayoutFormaPagamento] = useState<string>('Pix');
   const [payoutObs, setPayoutObs] = useState('');
   const [payoutFile, setPayoutFile] = useState<File | null>(null);
   const [paying, setPaying] = useState(false);
   const [payoutModalError, setPayoutModalError] = useState<SupabaseErrorState | null>(null);
+  const [ledgerOpenReq, setLedgerOpenReq] = useState<{
+    sellerId: string;
+    type: SellerLedgerType;
+    key: number;
+  } | null>(null);
+  const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
 
   // Sponsored Ads & Seller ROI (Monthly)
   const [roiMesRef, setRoiMesRef] = useState<string>(() => currentMonthISO());
@@ -383,6 +397,8 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         : seller.valor_comissao_total;
     setPayoutTarget(seller);
     setPayoutValor(suggested > 0 ? suggested.toFixed(2) : '');
+    setPayoutData(todayISO());
+    setPayoutFormaPagamento('Pix');
     setPayoutObs('Pix pago sexta-feira');
     setPayoutFile(null);
     setPayoutModalError(null);
@@ -430,18 +446,38 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
       observacao: payoutObs.trim() || null,
     });
 
+    // Mirror payout directly into public.vendedor_financeiro_lancamentos
+    const ledgerRes = await criarLancamentoFinanceiroVendedor({
+      vendedorId: payoutTarget.vendedor_id,
+      tipo: 'comissao',
+      descricao: `Comissão · ${payoutTarget.ciclo_label}`,
+      valor: numericValor,
+      dataLancamento: payoutData || todayISO(),
+      formaPagamento: payoutFormaPagamento || 'Pix',
+      observacao: payoutObs.trim() || null,
+    });
+
     setPaying(false);
 
-    if (!payRes.ok) {
-      if (payRes.error) setPayoutModalError(payRes.error);
+    if (!payRes.ok && !ledgerRes.ok) {
+      if (ledgerRes.error || payRes.error) {
+        setPayoutModalError(ledgerRes.error || payRes.error || null);
+      }
       return;
     }
 
-    toast.success(
-      `Pagamento de ${formatBRL(numericValor)} registrado para ${payoutTarget.vendedor_nome}!`
-    );
+    if (!ledgerRes.ok && ledgerRes.error) {
+      toast.error(
+        `Comissão registrada no ciclo, mas falhou ao espelhar no extrato Finanças: ${ledgerRes.error.message}`
+      );
+    } else {
+      toast.success(
+        `Pagamento de ${formatBRL(numericValor)} registrado para ${payoutTarget.vendedor_nome}!`
+      );
+    }
     setPayoutTarget(null);
     setPayoutFile(null);
+    setLedgerRefreshKey((n) => n + 1);
     await loadCommissions();
     onCommissionChanged?.();
   };
@@ -1090,7 +1126,23 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLedgerOpenReq({
+                            sellerId: s.vendedor_id,
+                            type: 'adiantamento',
+                            key: Date.now(),
+                          })
+                        }
+                        title="Lançar adiantamento, bônus ou estorno"
+                        className="h-7 px-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-amber-500/20 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3 h-3 shrink-0" />
+                        <span>Lanç.</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => openAdSpendModal(s.vendedor_id)}
@@ -1429,6 +1481,17 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
         )}
       </GemaCard>
 
+      {/* Conta Corrente & Lançamentos Financeiros dos Vendedores (Sincronizado com aba Finanças) */}
+      <AdminSellerLedgerSection
+        sellers={activeSellers}
+        refreshTrigger={refreshTrigger + ledgerRefreshKey}
+        externalOpenRequest={ledgerOpenReq}
+        onChanged={() => {
+          void loadCommissions();
+          onCommissionChanged?.();
+        }}
+      />
+
       {/* Modal: Pagar Comissão & Enviar Comprovante */}
       <ModalShell
         open={Boolean(payoutTarget)}
@@ -1497,21 +1560,58 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Valor Pago (R$) *
+                </label>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  value={payoutValor}
+                  onChange={(e) => setPayoutValor(e.target.value)}
+                  className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Data do Pagamento *
+                </label>
+                <input
+                  required
+                  type="date"
+                  value={payoutData}
+                  onChange={(e) => setPayoutData(e.target.value)}
+                  className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
             <div className="space-y-1">
               <label className="block text-[11px] font-semibold text-muted">
-                Valor Pago (R$) *
+                Forma de Pagamento
               </label>
-              <input
-                required
-                type="number"
-                step="0.01"
-                min="0.01"
-                inputMode="decimal"
-                placeholder="0,00"
-                value={payoutValor}
-                onChange={(e) => setPayoutValor(e.target.value)}
-                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
-              />
+              <div className="grid grid-cols-4 gap-1.5">
+                {SELLER_PAYMENT_METHODS.map((pm) => (
+                  <button
+                    key={pm}
+                    type="button"
+                    onClick={() => setPayoutFormaPagamento(pm)}
+                    className={`h-8 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                      payoutFormaPagamento === pm
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-surface-2 border-border text-ink hover:border-primary/40'
+                    }`}
+                  >
+                    {pm}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="space-y-1">

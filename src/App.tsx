@@ -1515,8 +1515,8 @@ export default function App() {
           },
           {
             id: 'ganhos' as AppTab,
-            label: 'Meus Ganhos',
-            mobileLabel: 'Ganhos',
+            label: 'Finanças',
+            mobileLabel: 'Finanças',
             group: 'Gestão' as const,
             icon: Wallet,
           },
@@ -1845,7 +1845,7 @@ export default function App() {
     if (allowedTabs.includes('ganhos')) {
       sellerEntries.push({
         id: 'ganhos',
-        label: 'Meus Ganhos',
+        label: 'Finanças',
         icon: Wallet,
         active: activeTab === 'ganhos',
         onClick: () => setActiveTab('ganhos'),
