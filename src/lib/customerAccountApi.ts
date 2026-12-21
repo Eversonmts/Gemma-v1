@@ -232,8 +232,7 @@ export function isMissingCustomerMigrationError(err: any): boolean {
     code === 'PGRST205' ||
     (msg.includes('function') && msg.includes('does not exist')) ||
     msg.includes('could not find the function') ||
-    (msg.includes('relation') && msg.includes('does not exist')) ||
-    msg.includes('loja_cliente_')
+    (msg.includes('relation') && msg.includes('does not exist'))
   );
 }
 
