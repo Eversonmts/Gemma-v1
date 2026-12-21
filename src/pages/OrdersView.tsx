@@ -91,7 +91,7 @@ interface OrdersViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
   orderFocus?: { date: string | null; key: number } | null;
-  statusFocus?: { status: OrderStatus; key: number } | null;
+  statusFocus?: { status: OrderStatus; dateMode?: 'hoje' | 'todos' | null; key: number } | null;
   externalDateFilter?: string | null;
   onExternalDateFilterChange?: (date: string | null) => void;
   onOpenNewOrder: () => void;
@@ -499,9 +499,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   useEffect(() => {
     if (!statusFocus) return;
-    setCalendarDateFilter(null);
+    if (statusFocus.dateMode === 'hoje') {
+      setShowAllClosedDates(false);
+      setCalendarDateFilter(getHojeServidorISO());
+    } else if (statusFocus.dateMode === 'todos') {
+      setCalendarDateFilter(null);
+      setShowAllClosedDates(true);
+    } else {
+      setCalendarDateFilter(null);
+    }
     setQueueFilter(statusFocus.status);
-  }, [statusFocus?.key, statusFocus?.status]);
+  }, [statusFocus?.key, statusFocus?.status, statusFocus?.dateMode, setCalendarDateFilter]);
 
   const driverNameMap = useMemo(() => {
     const map = new Map<string, string>();

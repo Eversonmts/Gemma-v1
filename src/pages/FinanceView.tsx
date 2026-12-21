@@ -41,6 +41,8 @@ import {
   fetchFinanceiroSaldos,
   fetchFinanceiroSaldosFiado,
   fetchFinanceiroValorEstoque,
+  fetchPedidosFiadoCliente,
+  fetchResumoFiado,
   lancarMovimentacaoManual,
   registrarPagamentoFiado,
 } from '../lib/financeApi';
@@ -71,6 +73,7 @@ import { Button } from '../components/ui/Button';
 import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
+import { FinanceFiadoTab } from '../components/FinanceFiadoTab';
 
 export type FinanceSubTab = 'extrato' | 'fiado' | 'vendedores';
 
@@ -192,8 +195,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [reversing, setReversing] = useState(false);
   const [detailError, setDetailError] = useState<SupabaseErrorState | null>(null);
 
+  const [fiadoBadgeCount, setFiadoBadgeCount] = useState<number | null>(null);
+
   // Modal: Receber Fiado
   const [fiadoTarget, setFiadoTarget] = useState<FinanceiroSaldoFiado | null>(null);
+  const [fiadoOrders, setFiadoOrders] = useState<Pedido[]>([]);
+  const [fiadoPedidoId, setFiadoPedidoId] = useState('');
   const [fiadoValor, setFiadoValor] = useState('');
   const [fiadoData, setFiadoData] = useState(todayISO());
   const [fiadoObs, setFiadoObs] = useState('');
@@ -238,6 +245,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         estoqueRes,
         extratoRes,
         fiadoRes,
+        resumoFiadoRes,
         pedRes,
         sellersRes,
         fechamentosRes,
@@ -247,6 +255,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         fetchFinanceiroValorEstoque(),
         fetchFinanceiroExtrato({ limit: 400 }),
         fetchFinanceiroSaldosFiado(),
+        fetchResumoFiado(),
         fetchPedidosCompletos({
           excludeCanceled: true,
           orderBy: 'delivery_desc',
@@ -283,6 +292,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setValorEstoque(estoqueRes.data || EMPTY_FINANCEIRO_VALOR_ESTOQUE);
       setExtrato(extratoRes.data || []);
       setSaldosFiado(fiadoRes.data || []);
+      if (resumoFiadoRes.ok && resumoFiadoRes.data) {
+        setFiadoBadgeCount(resumoFiadoRes.data.qtd_clientes);
+      }
       setSellerWeeklyRows(sellersRes.ok ? sellersRes.data || [] : []);
       setFechamentos(fechamentosRes.ok && fechamentosRes.data ? fechamentosRes.data : []);
       if (!pedRes.error && pedRes.data) {
@@ -513,7 +525,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       return;
     }
 
-    toast.success('Estorno compensatório registrado no livro-razão');
+    const updatedStatus = res.data?.updatedOrderStatusPagamento;
+    const statusHint =
+      updatedStatus === 'fiado'
+        ? ' • Pedido voltou para Fiado'
+        : updatedStatus === 'parcial'
+          ? ' • Pedido atualizado para Parcial'
+          : updatedStatus === 'pago'
+            ? ' • Pedido permanece Pago'
+            : '';
+
+    toast.success(`Estorno compensatório registrado no livro-razão${statusHint}`);
     setSelectedMov(null);
     setShowEstornoForm(false);
     setEstornoMotivo('');
@@ -542,12 +564,21 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   const openReceiveFiadoModal = (row: FinanceiroSaldoFiado) => {
     setFiadoTarget(row);
+    setFiadoOrders([]);
+    setFiadoPedidoId('');
     setFiadoValor(
       Number(row.saldo_aberto) > 0 ? String(Number(row.saldo_aberto).toFixed(2)) : ''
     );
     setFiadoData(todayISO());
     setFiadoObs('');
     setFiadoModalError(null);
+
+    void fetchPedidosFiadoCliente(row.cliente_id).then((res) => {
+      if (res.ok && Array.isArray(res.data)) {
+        const openOrders = res.data.filter((o) => o.status_pagamento !== 'pago');
+        setFiadoOrders(openOrders);
+      }
+    });
   };
 
   const handleConfirmReceiveFiado = async (e: React.FormEvent) => {
@@ -564,6 +595,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     const res = await registrarPagamentoFiado(
       {
         clienteId: fiadoTarget.cliente_id,
+        pedidoId: fiadoPedidoId || null,
         valor: Number(numericVal.toFixed(2)),
         data: fiadoData || todayISO(),
         observacao: fiadoObs.trim() || null,
@@ -577,8 +609,21 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       return;
     }
 
-    toast.success(`Recebido: ${formatBRL(numericVal)} na conta Mercadorias`);
+    const quitadosCount = res.data?.pedidosQuitados.length || 0;
+    const parciaisCount = res.data?.pedidosParciais.length || 0;
+    const statusHint =
+      quitadosCount > 0 && parciaisCount > 0
+        ? ` • ${quitadosCount} quitado(s), ${parciaisCount} parcial(is)`
+        : quitadosCount > 0
+          ? ` • ${quitadosCount} pedido(s) marcado(s) como pago`
+          : parciaisCount > 0
+            ? ` • ${parciaisCount} pedido(s) marcado(s) como parcial`
+            : '';
+
+    toast.success(`Recebido: ${formatBRL(numericVal)} na conta Mercadorias${statusHint}`);
     setFiadoTarget(null);
+    setFiadoOrders([]);
+    setFiadoPedidoId('');
     await loadData();
     onDataChanged();
   };
@@ -634,7 +679,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       id: 'fiado',
       label: 'Fiado / A Receber',
       shortLabel: 'Fiado',
-      badge: String(openFiadoList.length),
+      badge: String(fiadoBadgeCount !== null ? fiadoBadgeCount : openFiadoList.length),
       icon: <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />,
     },
     ...(isAdmin
@@ -1291,102 +1336,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       {/* TAB 2: FIADO / A RECEBER */}
       {activeSubTab === 'fiado' && (
-        <GemaCard padding="none" className="overflow-hidden">
-          <div className="px-3 py-2.5 border-b border-border flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="font-display text-sm font-bold text-ink truncate">
-                Fiado / A Receber ({openFiadoList.length} em aberto)
-              </h2>
-              <p className="text-[11px] text-muted truncate">
-                Total em aberto:{' '}
-                <strong className="font-mono-num text-amber-600 dark:text-amber-400">
-                  {formatBRL(saldos.total_a_receber)}
-                </strong>{' '}
-                · Baixa FIFO automática
-              </p>
-            </div>
-            {canOpenResellers && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={onOpenResellers}
-                className="h-7 px-2 text-[11px] shrink-0"
-              >
-                Carteiras →
-              </Button>
-            )}
-          </div>
-
-          {saldosFiado.length === 0 ? (
-            <div className="p-4">
-              <EmptyState
-                icon={<Wallet className="w-4 h-4" />}
-                title="Nenhum saldo devedor registrado"
-              />
-            </div>
-          ) : (
-            <ul className="divide-y divide-border">
-              {saldosFiado.map((row) => {
-                const hasDebt = Number(row.saldo_aberto) > 0;
-                const pctPaid =
-                  row.valor_original > 0
-                    ? Math.min(100, Math.round((row.valor_pago / row.valor_original) * 100))
-                    : 100;
-
-                return (
-                  <li
-                    key={row.cliente_id}
-                    className="py-2 px-2.5 flex items-center justify-between gap-2 hover:bg-surface-2/40 transition-colors"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <p className="text-xs font-bold text-ink truncate">
-                          {row.cliente_nome}
-                        </p>
-                        <span className="text-[10px] font-mono-num text-muted shrink-0">
-                          ({pctPaid}%)
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-muted tabular-nums truncate">
-                        Merc: {formatBRL(row.mercadorias_aberto)}
-                        {row.entregas_aberto > 0
-                          ? ` · Entr: ${formatBRL(row.entregas_aberto)}`
-                          : ''}
-                      </p>
-                      <div className="w-full max-w-[180px] h-1 rounded-full bg-surface-2 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-primary transition-all"
-                          style={{ width: `${pctPaid}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <strong
-                        className={`font-mono-num text-xs font-bold ${
-                          hasDebt ? 'text-danger' : 'text-success'
-                        }`}
-                      >
-                        {formatBRL(row.saldo_aberto)}
-                      </strong>
-
-                      {hasDebt && canOperate && (
-                        <button
-                          type="button"
-                          onClick={() => openReceiveFiadoModal(row)}
-                          className="h-7 px-2 rounded-md gema-gradient text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3 h-3" />
-                          Receber
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </GemaCard>
+        <FinanceFiadoTab
+          refreshTrigger={refreshTrigger}
+          currentUser={currentUser}
+          canOperate={canOperate}
+          canOpenResellers={canOpenResellers}
+          onOpenResellers={onOpenResellers}
+          onDataChanged={() => {
+            void loadData();
+            onDataChanged();
+          }}
+        />
       )}
 
       {/* TAB 3: VENDEDORES & COMISSÕES (ADMIN ONLY) */}
@@ -1791,6 +1751,39 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 {formatBRL(fiadoTarget.entregas_aberto)}
               </p>
             </div>
+
+            {fiadoOrders.length > 0 && (
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Vincular ao Pedido (opcional)
+                </label>
+                <select
+                  value={fiadoPedidoId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setFiadoPedidoId(pid);
+                    if (pid) {
+                      const ord = fiadoOrders.find((o) => o.id === pid);
+                      if (ord && Number(ord.valor_total) > 0) {
+                        setFiadoValor(String(Number(ord.valor_total).toFixed(2)));
+                      }
+                    } else if (Number(fiadoTarget.saldo_aberto) > 0) {
+                      setFiadoValor(String(Number(fiadoTarget.saldo_aberto).toFixed(2)));
+                    }
+                  }}
+                  className="w-full h-9 px-2.5 bg-surface-2/60 border border-border rounded-lg text-base sm:text-xs text-ink outline-none focus:border-primary"
+                >
+                  <option value="">Baixa automática (mais antigo primeiro)</option>
+                  {fiadoOrders.map((ord) => (
+                    <option key={ord.id} value={ord.id}>
+                      #{ord.id.slice(0, 8)} · {formatShortDate(ord.data_entrega || ord.created_at)} ·{' '}
+                      {formatBRL(ord.valor_total)}
+                      {ord.status_pagamento === 'parcial' ? ' (Parcial)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1 min-w-0">

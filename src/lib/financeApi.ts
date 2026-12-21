@@ -26,6 +26,34 @@ export interface FinanceApiResult<T> {
   error?: SupabaseErrorState;
 }
 
+export interface ResumoFiadoRow {
+  saldo_devedor: number;
+  cliente_id?: string | null;
+  cliente_nome?: string | null;
+  telefone?: string | null;
+  cliente_telefone?: string | null;
+  pedido_id?: string | null;
+  id?: string | null;
+  valor_total?: number | null;
+  total_pago?: number | null;
+  data_pedido?: string | null;
+  data_entrega?: string | null;
+  created_at?: string | null;
+  data_vencimento_fiado?: string | null;
+  obs_cobranca_fiado?: string | null;
+  situacao_vencimento?: string | null;
+  status_pagamento?: string | null;
+  [key: string]: unknown;
+}
+
+export interface ResumoFiadoResult {
+  total_a_receber: number;
+  qtd_em_aberto: number;
+  qtd_clientes: number;
+  rows: ResumoFiadoRow[];
+  source: 'vw_resumo_fiado' | 'fallback';
+}
+
 export const EMPTY_FINANCEIRO_SALDOS: FinanceiroSaldos = {
   receitas_mercadorias: 0,
   despesas_mercadorias: 0,
@@ -261,13 +289,249 @@ export async function fetchFinanceiroValorEstoque(): Promise<
   }
 }
 
+export async function fetchResumoFiado(): Promise<
+  FinanceApiResult<ResumoFiadoResult>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('vw_resumo_fiado')
+      .select('*')
+      .gt('saldo_devedor', 0);
+
+    if (!error && Array.isArray(data)) {
+      const rows = (data as ResumoFiadoRow[]).filter(
+        (r) => (Number(r.saldo_devedor) || 0) > 0
+      );
+      const totalAReceber = roundMoney(
+        rows.reduce((sum, r) => sum + Math.max(0, Number(r.saldo_devedor) || 0), 0)
+      );
+      const clientSet = new Set<string>();
+      for (const r of rows) {
+        if (r.cliente_id) clientSet.add(String(r.cliente_id));
+      }
+      return {
+        ok: true,
+        data: {
+          total_a_receber: totalAReceber,
+          qtd_em_aberto: rows.length,
+          qtd_clientes: clientSet.size || rows.length,
+          rows,
+          source: 'vw_resumo_fiado',
+        },
+      };
+    }
+
+    // Fallback caso vw_resumo_fiado não esteja acessível pelo perfil atual
+    const [fiadoViewRes, clientesRes] = await Promise.all([
+      supabase.from('financeiro_saldos_fiado').select('saldo_aberto'),
+      supabase
+        .from('clientes')
+        .select('saldo_devedor')
+        .eq('tipo_cliente', 'revenda'),
+    ]);
+
+    if (!fiadoViewRes.error && Array.isArray(fiadoViewRes.data)) {
+      const openRows = (
+        fiadoViewRes.data as Array<{ saldo_aberto?: number | null }>
+      ).filter((r) => (Number(r.saldo_aberto) || 0) > 0);
+      const totalAReceber = roundMoney(
+        openRows.reduce(
+          (sum, r) => sum + Math.max(0, Number(r.saldo_aberto) || 0),
+          0
+        )
+      );
+      return {
+        ok: true,
+        data: {
+          total_a_receber: totalAReceber,
+          qtd_em_aberto: openRows.length,
+          qtd_clientes: openRows.length,
+          rows: openRows.map((r) => ({ saldo_devedor: Number(r.saldo_aberto) || 0 })),
+          source: 'fallback',
+        },
+      };
+    }
+
+    if (clientesRes.error) {
+      return { ok: false, error: extractSupabaseError(clientesRes.error) };
+    }
+
+    const openClients = (
+      (clientesRes.data || []) as Array<{ saldo_devedor?: number | null }>
+    ).filter((c) => (Number(c.saldo_devedor) || 0) > 0);
+    const totalAReceber = roundMoney(
+      openClients.reduce(
+        (sum, c) => sum + Math.max(0, Number(c.saldo_devedor) || 0),
+        0
+      )
+    );
+    return {
+      ok: true,
+      data: {
+        total_a_receber: totalAReceber,
+        qtd_em_aberto: openClients.length,
+        qtd_clientes: openClients.length,
+        rows: openClients.map((c) => ({
+          saldo_devedor: Number(c.saldo_devedor) || 0,
+        })),
+        source: 'fallback',
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao consultar resumo de fiado'),
+    };
+  }
+}
+
+export async function fetchVwResumoFiadoAll(): Promise<
+  FinanceApiResult<ResumoFiadoRow[]>
+> {
+  try {
+    const [vwRes, clientsRes] = await Promise.all([
+      supabase.from('vw_resumo_fiado').select('*'),
+      supabase.from('clientes').select('id, nome, telefone'),
+    ]);
+
+    if (vwRes.error) {
+      return { ok: false, error: extractSupabaseError(vwRes.error) };
+    }
+
+    const clientMap = new Map<string, { nome: string; telefone: string | null }>();
+    if (!clientsRes.error && Array.isArray(clientsRes.data)) {
+      for (const c of clientsRes.data as Array<{
+        id: string;
+        nome: string;
+        telefone?: string | null;
+      }>) {
+        clientMap.set(c.id, { nome: c.nome, telefone: c.telefone ?? null });
+      }
+    }
+
+    const rawRows = (vwRes.data || []) as ResumoFiadoRow[];
+    const today = getHojeLocalISO();
+
+    const enriched = rawRows.map((row) => {
+      const cliId = row.cliente_id ? String(row.cliente_id) : null;
+      const cliInfo = cliId ? clientMap.get(cliId) : undefined;
+      const saldoDevedor = roundMoney(Math.max(0, Number(row.saldo_devedor) || 0));
+      const dueDate = extractLocalISODate(
+        typeof row.data_vencimento_fiado === 'string' ? row.data_vencimento_fiado : null
+      );
+
+      let situacao =
+        typeof row.situacao_vencimento === 'string' && row.situacao_vencimento.trim()
+          ? row.situacao_vencimento.trim().toLowerCase()
+          : '';
+
+      if (!situacao) {
+        if (saldoDevedor <= 0.009) {
+          situacao = 'quitado';
+        } else if (!dueDate) {
+          situacao = 'sem_data';
+        } else if (dueDate < today) {
+          situacao = 'vencido';
+        } else if (dueDate === today) {
+          situacao = 'vence_hoje';
+        } else {
+          situacao = 'no_prazo';
+        }
+      } else if (saldoDevedor <= 0.009 && situacao !== 'quitado') {
+        situacao = 'quitado';
+      }
+
+      const rawPhone =
+        (typeof row.telefone === 'string' && row.telefone.trim()
+          ? row.telefone
+          : null) ||
+        (typeof row.cliente_telefone === 'string' && row.cliente_telefone.trim()
+          ? row.cliente_telefone
+          : null) ||
+        cliInfo?.telefone ||
+        null;
+
+      const rawName =
+        (typeof row.cliente_nome === 'string' && row.cliente_nome.trim()
+          ? row.cliente_nome
+          : null) ||
+        cliInfo?.nome ||
+        'Cliente';
+
+      return {
+        ...row,
+        cliente_id: cliId,
+        cliente_nome: rawName,
+        telefone: rawPhone,
+        pedido_id: row.pedido_id ? String(row.pedido_id) : row.id ? String(row.id) : null,
+        valor_total: roundMoney(Math.max(0, Number(row.valor_total) || 0)),
+        total_pago: roundMoney(Math.max(0, Number(row.total_pago) || 0)),
+        saldo_devedor: saldoDevedor,
+        data_vencimento_fiado: dueDate || null,
+        obs_cobranca_fiado:
+          typeof row.obs_cobranca_fiado === 'string' && row.obs_cobranca_fiado.trim()
+            ? row.obs_cobranca_fiado.trim()
+            : null,
+        situacao_vencimento: situacao,
+      };
+    });
+
+    return { ok: true, data: enriched };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao consultar vw_resumo_fiado'),
+    };
+  }
+}
+
+export async function updateFiadoDueDateAndNote(params: {
+  pedidoIds: string[];
+  dataVencimentoFiado: string | null;
+  obsCobrancaFiado: string | null;
+}): Promise<FinanceApiResult<null>> {
+  const cleanIds = params.pedidoIds.filter(Boolean);
+  if (cleanIds.length === 0) {
+    return {
+      ok: false,
+      error: { message: 'Nenhum pedido selecionado para atualizar o prazo.', details: null },
+    };
+  }
+
+  const cleanDate = params.dataVencimentoFiado
+    ? extractLocalISODate(params.dataVencimentoFiado) || null
+    : null;
+  const cleanObs = params.obsCobrancaFiado?.trim() || null;
+
+  try {
+    const { error } = await supabase
+      .from('pedidos')
+      .update({
+        data_vencimento_fiado: cleanDate,
+        obs_cobranca_fiado: cleanObs,
+      })
+      .in('id', cleanIds);
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    return { ok: true, data: null };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao atualizar prazo de cobrança do fiado'),
+    };
+  }
+}
+
 export async function fetchFinanceiroSaldos(): Promise<
   FinanceApiResult<FinanceiroSaldos>
 > {
   try {
-    const [saldosViewRes, fiadoViewRes, extratoRes, clientesRes] = await Promise.all([
+    const [saldosViewRes, resumoFiadoRes, extratoRes, clientesRes] = await Promise.all([
       supabase.from('financeiro_saldos').select('*'),
-      supabase.from('financeiro_saldos_fiado').select('saldo_aberto'),
+      fetchResumoFiado(),
       supabase
         .from('financeiro_extrato')
         .select('id, tipo, conta_financeira, descricao, valor, estornado_de_id'),
@@ -310,16 +574,10 @@ export async function fetchFinanceiroSaldos(): Promise<
       }
     }
 
-    let totalAReceber = computed.total_a_receber;
-    if (!fiadoViewRes.error && Array.isArray(fiadoViewRes.data)) {
-      const viewSum = roundMoney(
-        (fiadoViewRes.data as Array<{ saldo_aberto?: number | null }>).reduce(
-          (sum, row) => sum + Math.max(0, Number(row.saldo_aberto) || 0),
-          0
-        )
-      );
-      totalAReceber = viewSum;
-    }
+    const totalAReceber =
+      resumoFiadoRes.ok && resumoFiadoRes.data
+        ? resumoFiadoRes.data.total_a_receber
+        : computed.total_a_receber;
 
     return {
       ok: true,
@@ -563,7 +821,13 @@ export async function fetchFinanceiroSaldosFiado(): Promise<
     const fiadoOrdersByClient = new Map<string, Pedido[]>();
     for (const o of orders) {
       if (!o.cliente_id) continue;
-      if (o.status_pagamento !== 'fiado' && o.forma_pagamento !== 'fiado') continue;
+      if (
+        o.status_pagamento !== 'fiado' &&
+        o.status_pagamento !== 'parcial' &&
+        o.forma_pagamento !== 'fiado'
+      ) {
+        continue;
+      }
       const list = fiadoOrdersByClient.get(o.cliente_id) || [];
       list.push(o);
       fiadoOrdersByClient.set(o.cliente_id, list);
@@ -641,7 +905,10 @@ export async function fetchFinanceiroSaldoFiadoByCliente(
     }
 
     const fiadoOrders = ((ordersRes.data || []) as Pedido[]).filter(
-      (o) => o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado'
+      (o) =>
+        o.status_pagamento === 'fiado' ||
+        o.status_pagamento === 'parcial' ||
+        o.forma_pagamento === 'fiado'
     );
 
     return {
@@ -715,7 +982,10 @@ export async function fetchPedidosFiadoCliente(
     }
 
     const rows = ((data || []) as Pedido[]).filter(
-      (o) => o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado'
+      (o) =>
+        o.status_pagamento === 'fiado' ||
+        o.status_pagamento === 'parcial' ||
+        o.forma_pagamento === 'fiado'
     );
     return { ok: true, data: rows };
   } catch (err: any) {
@@ -1302,14 +1572,149 @@ export async function estornarPedidoNoFinanceiro(
   }
 }
 
+async function recalculatePedidoPaymentStatus(
+  pedidoId: string
+): Promise<{
+  ok: boolean;
+  totalPago: number;
+  valorTotal: number;
+  nextStatusPagamento: PaymentStatus | null;
+  orderFormaPagamento: string | null;
+  orderClienteId: string | null;
+  error?: SupabaseErrorState;
+}> {
+  const [{ data: orderData, error: orderErr }, { data: movRows, error: movErr }] =
+    await Promise.all([
+      supabase
+        .from('pedidos')
+        .select('id, valor_total, status_pagamento, forma_pagamento, cliente_id')
+        .eq('id', pedidoId)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from('movimentacoes_financeiras')
+        .select('id, tipo, valor, descricao, estornado_de_id')
+        .eq('pedido_id', pedidoId),
+    ]);
+
+  if (orderErr) {
+    return {
+      ok: false,
+      totalPago: 0,
+      valorTotal: 0,
+      nextStatusPagamento: null,
+      orderFormaPagamento: null,
+      orderClienteId: null,
+      error: extractSupabaseError(orderErr),
+    };
+  }
+  if (movErr) {
+    return {
+      ok: false,
+      totalPago: 0,
+      valorTotal: 0,
+      nextStatusPagamento: null,
+      orderFormaPagamento: null,
+      orderClienteId: null,
+      error: extractSupabaseError(movErr),
+    };
+  }
+  if (!orderData) {
+    return {
+      ok: true,
+      totalPago: 0,
+      valorTotal: 0,
+      nextStatusPagamento: null,
+      orderFormaPagamento: null,
+      orderClienteId: null,
+    };
+  }
+
+  const rows = (movRows || []) as Array<{
+    id?: string | null;
+    tipo?: string | null;
+    valor?: number | null;
+    descricao?: string | null;
+    estornado_de_id?: string | null;
+  }>;
+
+  const byId = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    if (r.id) byId.set(String(r.id), r);
+  }
+
+  let totalEntradas = 0;
+  let totalEstornosEntrada = 0;
+  for (const r of rows) {
+    const val = Math.max(0, Number(r.valor) || 0);
+    if (r.tipo === 'entrada') {
+      totalEntradas = roundMoney(totalEntradas + val);
+    } else if (r.tipo === 'estorno') {
+      const orig = r.estornado_de_id ? byId.get(String(r.estornado_de_id)) : undefined;
+      if (orig) {
+        if (orig.tipo === 'entrada') {
+          totalEstornosEntrada = roundMoney(totalEstornosEntrada + val);
+        }
+      } else {
+        const desc = String(r.descricao || '').toLowerCase();
+        if (!desc.includes('custo') && !desc.includes('despesa')) {
+          totalEstornosEntrada = roundMoney(totalEstornosEntrada + val);
+        }
+      }
+    }
+  }
+
+  const totalPago = Math.max(0, roundMoney(totalEntradas - totalEstornosEntrada));
+  const valorTotal = roundMoney(Math.max(0, Number(orderData.valor_total) || 0));
+
+  const nextStatusPagamento: PaymentStatus =
+    totalPago <= 0.009
+      ? 'fiado'
+      : valorTotal > 0 && totalPago + 0.009 < valorTotal
+        ? 'parcial'
+        : 'pago';
+
+  const { error: updErr } = await supabase
+    .from('pedidos')
+    .update({ status_pagamento: nextStatusPagamento })
+    .eq('id', pedidoId);
+
+  if (updErr) {
+    return {
+      ok: false,
+      totalPago,
+      valorTotal,
+      nextStatusPagamento,
+      orderFormaPagamento: orderData.forma_pagamento ?? null,
+      orderClienteId: orderData.cliente_id ?? null,
+      error: extractSupabaseError(updErr),
+    };
+  }
+
+  return {
+    ok: true,
+    totalPago,
+    valorTotal,
+    nextStatusPagamento,
+    orderFormaPagamento: orderData.forma_pagamento ?? null,
+    orderClienteId: orderData.cliente_id ?? null,
+  };
+}
+
 export async function estornarLancamentoFinanceiro(
   lancamento: Pick<
     FinanceiroExtratoRow,
-    'id' | 'tipo' | 'conta_financeira' | 'descricao' | 'valor' | 'pedido_id'
+    'id' | 'tipo' | 'conta_financeira' | 'categoria' | 'descricao' | 'valor' | 'pedido_id'
   >,
   motivo: string,
   currentUser?: UsuarioEquipe | null
-): Promise<FinanceApiResult<FinanceiroExtratoRow | null>> {
+): Promise<
+  FinanceApiResult<{
+    estorno: FinanceiroExtratoRow | null;
+    updatedOrderStatusPagamento: PaymentStatus | null;
+    totalPagoPedido: number | null;
+  }>
+> {
   const cleanMotivo = motivo.trim();
   if (!cleanMotivo) {
     return {
@@ -1350,6 +1755,8 @@ export async function estornarLancamentoFinanceiro(
       };
     }
 
+    const valorEstornado = roundMoney(Math.max(0, Number(lancamento.valor) || 0));
+
     const { data, error } = await supabase
       .from('movimentacoes_financeiras')
       .insert([
@@ -1364,7 +1771,7 @@ export async function estornarLancamentoFinanceiro(
               : 'mercadorias',
           categoria: 'Estorno',
           descricao: `Estorno: ${lancamento.descricao} — ${cleanMotivo}`,
-          valor: roundMoney(Number(lancamento.valor) || 0),
+          valor: valorEstornado,
           data_movimentacao: getHojeLocalISO(),
           pedido_id: lancamento.pedido_id || null,
           origem_lancamento: 'estorno_manual',
@@ -1379,7 +1786,52 @@ export async function estornarLancamentoFinanceiro(
       return { ok: false, error: extractSupabaseError(error) };
     }
 
-    return { ok: true, data: (data as FinanceiroExtratoRow | null) ?? null };
+    let updatedOrderStatusPagamento: PaymentStatus | null = null;
+    let totalPagoPedido: number | null = null;
+
+    if (lancamento.pedido_id && lancamento.tipo === 'entrada') {
+      const recalc = await recalculatePedidoPaymentStatus(lancamento.pedido_id);
+      if (!recalc.ok && recalc.error) {
+        return { ok: false, error: recalc.error };
+      }
+
+      updatedOrderStatusPagamento = recalc.nextStatusPagamento;
+      totalPagoPedido = recalc.totalPago;
+
+      // Se o estorno for de pagamento de fiado, recompõe o saldo_devedor do cliente
+      const isFiadoReversal =
+        (lancamento.categoria || '').toLowerCase().includes('fiado') ||
+        recalc.orderFormaPagamento === 'fiado';
+
+      if (isFiadoReversal && recalc.orderClienteId && valorEstornado > 0) {
+        const { data: cliData } = await supabase
+          .from('clientes')
+          .select('saldo_devedor')
+          .eq('id', recalc.orderClienteId)
+          .limit(1)
+          .maybeSingle();
+
+        if (cliData) {
+          const nextDebt = Math.max(
+            0,
+            roundMoney((Number(cliData.saldo_devedor) || 0) + valorEstornado)
+          );
+          await supabase
+            .from('clientes')
+            .update({ saldo_devedor: nextDebt })
+            .eq('id', recalc.orderClienteId);
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        estorno: (data as FinanceiroExtratoRow | null) ?? null,
+        updatedOrderStatusPagamento,
+        totalPagoPedido,
+      },
+    };
   } catch (err: any) {
     return {
       ok: false,
@@ -1388,15 +1840,68 @@ export async function estornarLancamentoFinanceiro(
   }
 }
 
+async function fetchActiveEntradasByPedidoIds(
+  pedidoIds: string[]
+): Promise<{ ok: boolean; map: Map<string, number>; error?: SupabaseErrorState }> {
+  const map = new Map<string, number>();
+  if (pedidoIds.length === 0) return { ok: true, map };
+
+  const { data, error } = await supabase
+    .from('movimentacoes_financeiras')
+    .select('id, pedido_id, tipo, valor, estornado_de_id')
+    .in('pedido_id', pedidoIds);
+
+  if (error) {
+    return { ok: false, map, error: extractSupabaseError(error) };
+  }
+
+  const rows = (data || []) as Array<{
+    id?: string | null;
+    pedido_id?: string | null;
+    tipo?: string | null;
+    valor?: number | null;
+    estornado_de_id?: string | null;
+  }>;
+
+  const reversedIds = new Set<string>();
+  for (const row of rows) {
+    if (row.estornado_de_id) {
+      reversedIds.add(String(row.estornado_de_id));
+    }
+  }
+
+  for (const row of rows) {
+    const pid = row.pedido_id ? String(row.pedido_id) : null;
+    if (!pid) continue;
+    if (row.tipo !== 'entrada') continue;
+    if (row.id && reversedIds.has(String(row.id))) continue;
+    map.set(pid, roundMoney((map.get(pid) || 0) + Math.max(0, Number(row.valor) || 0)));
+  }
+
+  return { ok: true, map };
+}
+
 export async function registrarPagamentoFiado(
   params: {
     clienteId: string;
+    pedidoId?: string | null;
     valor: number;
     data: string;
     observacao?: string | null;
+    formaPagamentoLabel?: string | null;
   },
   currentUser?: UsuarioEquipe | null
-): Promise<FinanceApiResult<{ valorRecebido: number; novoSaldoDevedor: number }>> {
+): Promise<
+  FinanceApiResult<{
+    valorRecebido: number;
+    saldoAnterior: number;
+    novoSaldoDevedor: number;
+    pedidosQuitados: string[];
+    pedidosParciais: string[];
+    formaPagamentoLabel: string;
+    dataPagamento: string;
+  }>
+> {
   const valorRecebido = roundMoney(params.valor);
   if (!valorRecebido || valorRecebido <= 0) {
     return {
@@ -1406,7 +1911,13 @@ export async function registrarPagamentoFiado(
   }
 
   const effectiveDate = params.data || getHojeLocalISO();
-  const obs = params.observacao?.trim() || null;
+  const formaLabel = params.formaPagamentoLabel?.trim() || 'Pix';
+  const obsRaw = params.observacao?.trim() || null;
+  const obs = obsRaw
+    ? obsRaw.toLowerCase().includes(formaLabel.toLowerCase())
+      ? obsRaw
+      : `${formaLabel} • ${obsRaw}`
+    : params.formaPagamentoLabel?.trim() || null;
 
   try {
     const { data: cliData, error: cliErr } = await supabase
@@ -1426,23 +1937,177 @@ export async function registrarPagamentoFiado(
       };
     }
 
-    const { error: ledErr } = await supabase.from('revenda_pagamentos').insert([
-      {
-        cliente_id: params.clienteId,
-        pedido_id: null,
-        tipo_lancamento: 'pagamento',
-        valor: valorRecebido,
-        data_pagamento: effectiveDate,
-        observacoes: obs,
-      },
-    ]);
+    // Buscar pedidos de fiado em aberto para vincular pedido_id corretamente
+    let candidateOrdersQuery = supabase
+      .from('pedidos')
+      .select('id, valor_total, status, status_pagamento, forma_pagamento, data_entrega, created_at')
+      .eq('cliente_id', params.clienteId)
+      .neq('status', 'cancelado');
 
-    if (ledErr) {
-      return { ok: false, error: extractSupabaseError(ledErr) };
+    if (params.pedidoId) {
+      candidateOrdersQuery = candidateOrdersQuery.eq('id', params.pedidoId);
+    } else {
+      candidateOrdersQuery = candidateOrdersQuery
+        .order('data_entrega', { ascending: true, nullsFirst: false })
+        .order('created_at', { ascending: true });
     }
 
-    const currentDebt = Number(cliData.saldo_devedor) || 0;
-    const novoSaldoDevedor = Math.max(0, roundMoney(currentDebt - valorRecebido));
+    const { data: rawOrders, error: ordersErr } = await candidateOrdersQuery;
+    if (ordersErr) {
+      return { ok: false, error: extractSupabaseError(ordersErr) };
+    }
+
+    const fiadoOrders = (
+      (rawOrders || []) as Array<{
+        id: string;
+        valor_total: number | null;
+        status: string;
+        status_pagamento: string | null;
+        forma_pagamento: string | null;
+        data_entrega: string | null;
+        created_at: string;
+      }>
+    ).filter((o) => {
+      if (params.pedidoId) return o.id === params.pedidoId;
+      if (o.status_pagamento === 'pago') return false;
+      return (
+        o.status_pagamento === 'fiado' ||
+        o.status_pagamento === 'parcial' ||
+        o.forma_pagamento === 'fiado'
+      );
+    });
+
+    const pedidoIds = fiadoOrders.map((o) => o.id);
+    const entradasRes = await fetchActiveEntradasByPedidoIds(pedidoIds);
+    if (!entradasRes.ok && entradasRes.error) {
+      return { ok: false, error: entradasRes.error };
+    }
+
+    const paidMap = entradasRes.map;
+    const allocations: Array<{
+      pedidoId: string | null;
+      valor: number;
+      valorTotalPedido: number;
+    }> = [];
+
+    let remaining = valorRecebido;
+
+    for (const order of fiadoOrders) {
+      if (remaining <= 0) break;
+      const valorTotal = roundMoney(Math.max(0, Number(order.valor_total) || 0));
+      const jaPago = paidMap.get(order.id) || 0;
+      const aberto = roundMoney(Math.max(0, valorTotal - jaPago));
+
+      if (params.pedidoId) {
+        // Pagamento explícito vinculado ao pedido escolhido
+        const alocado = roundMoney(remaining);
+        allocations.push({
+          pedidoId: order.id,
+          valor: alocado,
+          valorTotalPedido: valorTotal,
+        });
+        remaining = 0;
+        break;
+      }
+
+      if (aberto <= 0) continue;
+      const alocado = roundMoney(Math.min(remaining, aberto));
+      if (alocado <= 0) continue;
+
+      allocations.push({
+        pedidoId: order.id,
+        valor: alocado,
+        valorTotalPedido: valorTotal,
+      });
+      remaining = roundMoney(Math.max(0, remaining - alocado));
+    }
+
+    // Saldo residual sem pedido vinculado (ex.: dívida legada ou pagamento excedente)
+    if (remaining > 0) {
+      allocations.push({
+        pedidoId: params.pedidoId || null,
+        valor: roundMoney(remaining),
+        valorTotalPedido: 0,
+      });
+    }
+
+    const pedidosQuitados: string[] = [];
+    const pedidosParciais: string[] = [];
+
+    for (const alloc of allocations) {
+      const descricaoBase = alloc.pedidoId
+        ? `Recebimento fiado - ${cliData.nome} (Pedido #${alloc.pedidoId.slice(0, 8)})`
+        : `Recebimento fiado - ${cliData.nome}`;
+      const descricao = obs ? `${descricaoBase} (${obs})` : descricaoBase;
+
+      const { error: ledErr } = await supabase.from('revenda_pagamentos').insert([
+        {
+          cliente_id: params.clienteId,
+          pedido_id: alloc.pedidoId,
+          tipo_lancamento: 'pagamento',
+          valor: alloc.valor,
+          data_pagamento: effectiveDate,
+          observacoes: obs,
+        },
+      ]);
+
+      if (ledErr) {
+        return { ok: false, error: extractSupabaseError(ledErr) };
+      }
+
+      const { error: extErr } = await supabase.from('movimentacoes_financeiras').insert([
+        {
+          tipo: 'entrada',
+          conta_financeira: 'mercadorias',
+          componente: 'mercadorias',
+          categoria: 'Recebimento Fiado',
+          descricao,
+          valor: alloc.valor,
+          data_movimentacao: effectiveDate,
+          pedido_id: alloc.pedidoId,
+          origem_lancamento: 'manual',
+          estornado_de_id: null,
+          usuario_id: currentUser?.id || null,
+        },
+      ]);
+
+      if (extErr) {
+        return { ok: false, error: extractSupabaseError(extErr) };
+      }
+
+      if (alloc.pedidoId && alloc.valorTotalPedido > 0) {
+        // Recalcula o total real de entradas ativas vinculadas ao pedido_id
+        const recheckRes = await fetchActiveEntradasByPedidoIds([alloc.pedidoId]);
+        const totalPagoPedido = recheckRes.ok
+          ? recheckRes.map.get(alloc.pedidoId) || 0
+          : roundMoney((paidMap.get(alloc.pedidoId) || 0) + alloc.valor);
+
+        paidMap.set(alloc.pedidoId, totalPagoPedido);
+
+        const nextStatusPagamento: PaymentStatus =
+          totalPagoPedido + 0.009 >= alloc.valorTotalPedido ? 'pago' : 'parcial';
+
+        const { error: pedUpdErr } = await supabase
+          .from('pedidos')
+          .update({ status_pagamento: nextStatusPagamento })
+          .eq('id', alloc.pedidoId);
+
+        if (pedUpdErr) {
+          return { ok: false, error: extractSupabaseError(pedUpdErr) };
+        }
+
+        if (nextStatusPagamento === 'pago') {
+          if (!pedidosQuitados.includes(alloc.pedidoId)) {
+            pedidosQuitados.push(alloc.pedidoId);
+          }
+        } else if (!pedidosParciais.includes(alloc.pedidoId)) {
+          pedidosParciais.push(alloc.pedidoId);
+        }
+      }
+    }
+
+    const saldoAnterior = roundMoney(Math.max(0, Number(cliData.saldo_devedor) || 0));
+    const novoSaldoDevedor = Math.max(0, roundMoney(saldoAnterior - valorRecebido));
 
     const { error: cliUpdErr } = await supabase
       .from('clientes')
@@ -1453,33 +2118,17 @@ export async function registrarPagamentoFiado(
       return { ok: false, error: extractSupabaseError(cliUpdErr) };
     }
 
-    const descricao = obs
-      ? `Recebimento fiado - ${cliData.nome} (${obs})`
-      : `Recebimento fiado - ${cliData.nome}`;
-
-    const { error: extErr } = await supabase.from('movimentacoes_financeiras').insert([
-      {
-        tipo: 'entrada',
-        conta_financeira: 'mercadorias',
-        componente: 'mercadorias',
-        categoria: 'Recebimento Fiado',
-        descricao,
-        valor: valorRecebido,
-        data_movimentacao: effectiveDate,
-        pedido_id: null,
-        origem_lancamento: 'manual',
-        estornado_de_id: null,
-        usuario_id: currentUser?.id || null,
-      },
-    ]);
-
-    if (extErr) {
-      return { ok: false, error: extractSupabaseError(extErr) };
-    }
-
     return {
       ok: true,
-      data: { valorRecebido, novoSaldoDevedor },
+      data: {
+        valorRecebido,
+        saldoAnterior,
+        novoSaldoDevedor,
+        pedidosQuitados,
+        pedidosParciais,
+        formaPagamentoLabel: formaLabel,
+        dataPagamento: effectiveDate,
+      },
     };
   } catch (err: any) {
     return {

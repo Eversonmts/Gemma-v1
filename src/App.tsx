@@ -6,26 +6,36 @@ import {
   Bell,
   BellOff,
   Bot,
+  Boxes,
   Calendar,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   DollarSign,
   History,
+  Home,
   Link2,
+  List,
   LogOut,
+  MapPin,
+  Menu,
+  MessageCircle,
   MessageSquare,
-  MoreVertical,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Receipt,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Store,
   TrendingUp,
   Truck,
+  UserCheck,
+  UserPlus,
   Users,
   Wallet,
   X,
@@ -68,8 +78,8 @@ import { DashboardView } from './pages/DashboardView';
 import { FinanceSubTab, FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
 import { HistoryView } from './pages/HistoryView';
-import { ProductsView } from './pages/ProductsView';
-import { ClientsView } from './pages/ClientsView';
+import { ProductTabFilter, ProductsView } from './pages/ProductsView';
+import { ClientFilterTab, ClientsView } from './pages/ClientsView';
 import { EquipeView } from './pages/EquipeView';
 import { SellerPerformanceView } from './pages/SellerPerformanceView';
 import { SellerEarningsView } from './pages/SellerEarningsView';
@@ -77,6 +87,12 @@ import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { PublicStorefrontView } from './pages/PublicStorefrontView';
 import { StorefrontAdminView } from './pages/StorefrontAdminView';
+import {
+  AccordionMenuKey,
+  AccordionNavEntry,
+  AccordionNavSection,
+  SidebarAccordionNav,
+} from './components/SidebarAccordionNav';
 import { NewOrderModal } from './components/NewOrderModal';
 import { OrderSuccessModal } from './components/OrderSuccessModal';
 import { LiveChatDrawer } from './components/LiveChatDrawer';
@@ -303,7 +319,13 @@ export default function App() {
   const [createdOrderSummary, setCreatedOrderSummary] =
     useState<CreatedOrderSummary | null>(null);
   const [orderFocus, setOrderFocus] = useState<{ date: string | null; key: number } | null>(null);
-  const [orderStatusFocus, setOrderStatusFocus] = useState<{ status: OrderStatus; key: number } | null>(null);
+  const [orderStatusFocus, setOrderStatusFocus] = useState<{
+    status: OrderStatus;
+    dateMode?: 'hoje' | 'todos' | null;
+    key: number;
+  } | null>(null);
+  const [activeOrderSubHint, setActiveOrderSubHint] = useState<'analise' | 'hoje' | 'todos'>('todos');
+  const [analysisOrdersCount, setAnalysisOrdersCount] = useState(0);
   const [settingsTabState, setSettingsTabState] = useState<{ tab: SettingsTab; key: number }>({
     tab: 'loja',
     key: 0,
@@ -315,6 +337,18 @@ export default function App() {
     tab: FinanceSubTab;
     key: number;
   } | null>(null);
+  const [activeFinanceSubHint, setActiveFinanceSubHint] = useState<FinanceSubTab>('extrato');
+  const [clientsFilterRequest, setClientsFilterRequest] = useState<{
+    tab: ClientFilterTab;
+    key: number;
+  } | null>(null);
+  const [clientCreateRequest, setClientCreateRequest] = useState(0);
+  const [productsTabRequest, setProductsTabRequest] = useState<{
+    tab: ProductTabFilter;
+    key: number;
+  } | null>(null);
+  const [activeProductSubHint, setActiveProductSubHint] = useState<ProductTabFilter>('todos');
+  const [productCreateRequest, setProductCreateRequest] = useState(0);
   const [adminClosingAlerts, setAdminClosingAlerts] = useState<
     FechamentoSemanalVendedor[]
   >([]);
@@ -325,18 +359,12 @@ export default function App() {
   const [isHeaderDatePopoverOpen, setIsHeaderDatePopoverOpen] = useState(false);
   const headerDatePopoverRef = useRef<HTMLDivElement | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
-  const [equipeMenuExpanded, setEquipeMenuExpanded] = useState(true);
-  const [lojaVirtualMenuExpanded, setLojaVirtualMenuExpanded] = useState(true);
-  const lojaVirtualDesktopRef = useRef<HTMLDivElement | null>(null);
-  const equipeDesktopRef = useRef<HTMLDivElement | null>(null);
-  const lojaVirtualMobileRef = useRef<HTMLDivElement | null>(null);
-  const equipeMobileRef = useRef<HTMLDivElement | null>(null);
-
-  const scrollAccordionIntoView = (ref: React.RefObject<HTMLDivElement | null>) => {
-    window.setTimeout(() => {
-      ref.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 60);
-  };
+  const [openAccordion, setOpenAccordion] = useState<AccordionMenuKey | null>(null);
+  const handleToggleAccordion = useCallback((key: AccordionMenuKey) => {
+    setOpenAccordion((prev) => (prev === key ? null : key));
+  }, []);
+  const handleClientCreateHandled = useCallback(() => setClientCreateRequest(0), []);
+  const handleProductCreateHandled = useCallback(() => setProductCreateRequest(0), []);
   const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
   const [serverTimeTick, setServerTimeTick] = useState(0);
 
@@ -1190,6 +1218,45 @@ export default function App() {
     }
   }, [refreshTrigger, currentUser?.perfil, loadAdminClosingAlerts]);
 
+  // Live count of orders in 'analise' for the Pedidos sidebar badge
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentUser?.id) {
+      setAnalysisOrdersCount(0);
+      return;
+    }
+    let active = true;
+    const fetchAnalysisCount = async () => {
+      try {
+        let query = supabase
+          .from('pedidos')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'analise');
+        if (currentUser.perfil === 'entregador') {
+          query = query.eq('entregador_id', currentUser.id);
+        } else if (
+          currentUser.perfil === 'vendedor' ||
+          !currentUser.ver_todos_clientes
+        ) {
+          query = query.eq('vendedor_id', currentUser.id);
+        }
+        const { count, error } = await query;
+        if (!active || error) return;
+        setAnalysisOrdersCount(count ?? 0);
+      } catch {
+        // ignore transient count fetch errors
+      }
+    };
+    void fetchAnalysisCount();
+    return () => {
+      active = false;
+    };
+  }, [
+    currentUser?.id,
+    currentUser?.perfil,
+    currentUser?.ver_todos_clientes,
+    refreshTrigger,
+  ]);
+
   useEffect(() => {
     if (!isClosingAlertsOpen && !isHeaderDatePopoverOpen) return;
     const handleOutside = (e: MouseEvent) => {
@@ -1508,15 +1575,410 @@ export default function App() {
 
   const openTeamClosingsShortcut = () => {
     setFinanceFocusTab({ tab: 'vendedores', key: Date.now() });
+    setActiveFinanceSubHint('vendedores');
     setActiveTab('financeiro');
+    setOpenAccordion('financeiro');
     setIsMobileDrawerOpen(false);
   };
 
   const openSellerPerformance = (sellerId?: string | null) => {
     setPerformanceFocusSellerId(sellerId || null);
     setActiveTab('vendedores_dashboard');
+    setOpenAccordion('configuracoes');
     setIsMobileDrawerOpen(false);
   };
+
+  const canCreateClientsNav =
+    isAdmin || isSeller || Boolean(currentUser.cadastrar_clientes);
+  const canEditProductsNav =
+    isAdmin ||
+    Boolean(currentUser.editar_produtos_estoque || currentUser.gerenciar_produtos);
+
+  const navigateOrdersSub = (mode: 'analise' | 'hoje' | 'todos') => {
+    setActiveOrderSubHint(mode);
+    if (mode === 'analise') {
+      setGlobalOrderDateFilter(null);
+      setOrderStatusFocus({ status: 'analise', dateMode: 'todos', key: Date.now() });
+    } else if (mode === 'hoje') {
+      setGlobalOrderDateFilter(todayLocalISO);
+      setOrderStatusFocus({ status: 'pendente', dateMode: 'hoje', key: Date.now() });
+    } else {
+      setGlobalOrderDateFilter(null);
+      setOrderStatusFocus({ status: 'pendente', dateMode: 'todos', key: Date.now() });
+    }
+    setActiveTab('pedidos');
+  };
+
+  const navigateFinanceSub = (sub: FinanceSubTab) => {
+    setActiveFinanceSubHint(sub);
+    setFinanceFocusTab({ tab: sub, key: Date.now() });
+    setActiveTab('financeiro');
+  };
+
+  const navigateClientsSub = (tab: ClientFilterTab) => {
+    setClientCreateRequest(0);
+    setClientsSubTab(tab === 'revenda' ? 'revenda' : 'final');
+    setClientsFilterRequest({ tab, key: Date.now() });
+    setActiveTab('clientes');
+  };
+
+  const openNewClientFromNav = () => {
+    if (!canCreateClientsNav) return;
+    setActiveTab('clientes');
+    setClientCreateRequest((n) => n + 1);
+  };
+
+  const navigateProductsSub = (tab: ProductTabFilter) => {
+    setProductCreateRequest(0);
+    setActiveProductSubHint(tab);
+    setProductsTabRequest({ tab, key: Date.now() });
+    setActiveTab('produtos');
+  };
+
+  const openNewProductFromNav = () => {
+    if (!canEditProductsNav) return;
+    setActiveTab('produtos');
+    setProductCreateRequest((n) => n + 1);
+  };
+
+  const navigateSettingsSub = (tab: SettingsTab) => {
+    setSettingsTabState({ tab, key: Date.now() });
+    setActiveTab('configuracoes');
+  };
+
+  const sidebarSections: AccordionNavSection[] = [];
+
+  const principalEntries: AccordionNavEntry[] = [];
+  if (canSeeDashboard) {
+    principalEntries.push({
+      id: 'painel',
+      label: 'Painel',
+      icon: Home,
+      active: activeTab === 'painel',
+      onClick: () => setActiveTab('painel'),
+    });
+  }
+  if (canSeeOrders) {
+    principalEntries.push({
+      id: 'pedidos',
+      accordionKey: 'pedidos',
+      label: 'Pedidos',
+      icon: Package,
+      active: activeTab === 'pedidos' || activeTab === 'historico',
+      badge: analysisOrdersCount,
+      badgeTone: 'rose',
+      subItems: [
+        {
+          id: 'pedidos-analise',
+          label: 'Em Análise',
+          icon: Clock,
+          badge: analysisOrdersCount,
+          badgeTone: 'rose',
+          active: activeTab === 'pedidos' && activeOrderSubHint === 'analise',
+          onClick: () => navigateOrdersSub('analise'),
+        },
+        {
+          id: 'pedidos-hoje',
+          label: 'Hoje (Rota do Dia)',
+          icon: Calendar,
+          active: activeTab === 'pedidos' && activeOrderSubHint === 'hoje',
+          onClick: () => navigateOrdersSub('hoje'),
+        },
+        {
+          id: 'pedidos-todos',
+          label: 'Todos os Pedidos',
+          icon: List,
+          active: activeTab === 'pedidos' && activeOrderSubHint === 'todos',
+          onClick: () => navigateOrdersSub('todos'),
+        },
+        ...(canCreateOrders
+          ? [
+              {
+                id: 'pedidos-novo',
+                label: 'Novo Pedido',
+                icon: Plus,
+                dividerBefore: true,
+                onClick: () => openNewOrder(null),
+              },
+            ]
+          : []),
+      ],
+    });
+  }
+  if (canSeeFinance) {
+    principalEntries.push({
+      id: 'financeiro',
+      accordionKey: 'financeiro',
+      label: 'Financeiro',
+      icon: DollarSign,
+      active: activeTab === 'financeiro',
+      badge: isAdmin && adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
+      badgeTone: 'amber',
+      subItems: [
+        {
+          id: 'fin-extrato',
+          label: 'Caixa & Extrato',
+          icon: Receipt,
+          active: activeTab === 'financeiro' && activeFinanceSubHint === 'extrato',
+          onClick: () => navigateFinanceSub('extrato'),
+        },
+        {
+          id: 'fin-fiado',
+          label: 'Fiado / A Receber',
+          icon: Wallet,
+          active: activeTab === 'financeiro' && activeFinanceSubHint === 'fiado',
+          onClick: () => navigateFinanceSub('fiado'),
+        },
+        ...(isAdmin
+          ? [
+              {
+                id: 'fin-vendedores',
+                label: 'Vendedores & Comissões',
+                icon: ClipboardCheck,
+                badge: adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
+                badgeTone: 'rose' as const,
+                active:
+                  activeTab === 'financeiro' && activeFinanceSubHint === 'vendedores',
+                onClick: () => navigateFinanceSub('vendedores'),
+              },
+            ]
+          : []),
+      ],
+    });
+  }
+  if (canSeeClients) {
+    principalEntries.push({
+      id: 'clientes',
+      accordionKey: 'clientes',
+      label: 'Clientes',
+      icon: Users,
+      active: activeTab === 'clientes',
+      subItems: [
+        {
+          id: 'cli-ativos',
+          label: 'Clientes Ativos',
+          icon: UserCheck,
+          active:
+            activeTab === 'clientes' &&
+            (clientsFilterRequest?.tab || clientsSubTab) !== 'revenda',
+          onClick: () => navigateClientsSub('todos'),
+        },
+        ...(!isSeller
+          ? [
+              {
+                id: 'cli-revenda',
+                label: 'Clientes Revenda',
+                icon: Users,
+                active:
+                  activeTab === 'clientes' &&
+                  (clientsFilterRequest?.tab || clientsSubTab) === 'revenda',
+                onClick: () => navigateClientsSub('revenda'),
+              },
+            ]
+          : []),
+        ...(canCreateClientsNav
+          ? [
+              {
+                id: 'cli-novo',
+                label: 'Novo Cliente',
+                icon: UserPlus,
+                dividerBefore: true,
+                onClick: openNewClientFromNav,
+              },
+            ]
+          : []),
+      ],
+    });
+  }
+  if (canSeeProducts) {
+    principalEntries.push({
+      id: 'produtos',
+      accordionKey: 'produtos',
+      label: 'Produtos',
+      icon: Boxes,
+      active: activeTab === 'produtos',
+      subItems: [
+        {
+          id: 'prod-lista',
+          label: 'Lista de Produtos',
+          icon: List,
+          active: activeTab === 'produtos' && activeProductSubHint !== 'estoque',
+          onClick: () => navigateProductsSub('todos'),
+        },
+        ...(canEditProductsNav
+          ? [
+              {
+                id: 'prod-estoque',
+                label: 'Controle de Estoque',
+                icon: Package,
+                active: activeTab === 'produtos' && activeProductSubHint === 'estoque',
+                onClick: () => navigateProductsSub('estoque'),
+              },
+              {
+                id: 'prod-novo',
+                label: 'Criar Produto',
+                icon: Plus,
+                dividerBefore: true,
+                onClick: openNewProductFromNav,
+              },
+            ]
+          : []),
+      ],
+    });
+  }
+
+  if (principalEntries.length > 0) {
+    sidebarSections.push({ title: 'Menu', items: principalEntries });
+  }
+
+  if (isSeller) {
+    const sellerEntries: AccordionNavEntry[] = [];
+    if (allowedTabs.includes('minha_loja')) {
+      sellerEntries.push({
+        id: 'minha_loja',
+        label: 'Minha Loja Virtual',
+        icon: Store,
+        active: activeTab === 'minha_loja',
+        onClick: () => setActiveTab('minha_loja'),
+      });
+    }
+    if (allowedTabs.includes('ganhos')) {
+      sellerEntries.push({
+        id: 'ganhos',
+        label: 'Meus Ganhos',
+        icon: Wallet,
+        active: activeTab === 'ganhos',
+        onClick: () => setActiveTab('ganhos'),
+      });
+    }
+    if (allowedTabs.includes('historico')) {
+      sellerEntries.push({
+        id: 'historico',
+        label: 'Histórico',
+        icon: History,
+        active: activeTab === 'historico',
+        onClick: () => setActiveTab('historico'),
+      });
+    }
+    if (sellerEntries.length > 0) {
+      sidebarSections.push({ title: 'Vendedor', items: sellerEntries });
+    }
+  }
+
+  if (isAdmin) {
+    sidebarSections.push({
+      title: 'Canais & Sistema',
+      items: [
+        {
+          id: 'loja_virtual',
+          accordionKey: 'loja_virtual',
+          label: 'Loja Virtual',
+          icon: Store,
+          active:
+            activeTab === 'loja_online' ||
+            activeTab === 'agente_ia' ||
+            activeTab === 'links_vendedores' ||
+            (activeTab === 'configuracoes' &&
+              (settingsTabState.tab === 'loja' || settingsTabState.tab === 'taxas')),
+          subItems: [
+            {
+              id: 'loja-config',
+              label: 'Configurações da Loja',
+              icon: Store,
+              active:
+                activeTab === 'configuracoes' && settingsTabState.tab === 'loja',
+              onClick: () => navigateSettingsSub('loja'),
+            },
+            {
+              id: 'loja-taxas',
+              label: 'Taxas de Entrega',
+              icon: MapPin,
+              active:
+                activeTab === 'configuracoes' && settingsTabState.tab === 'taxas',
+              onClick: () => navigateSettingsSub('taxas'),
+            },
+            {
+              id: 'loja-publica',
+              label: 'Ver Loja Pública',
+              icon: Store,
+              href: '/lojavirtual',
+              external: true,
+            },
+            {
+              id: 'loja-catalogo',
+              label: 'Loja Online & Status',
+              icon: Boxes,
+              dividerBefore: true,
+              active: activeTab === 'loja_online',
+              onClick: () => setActiveTab('loja_online'),
+            },
+            {
+              id: 'loja-links',
+              label: 'Links dos Vendedores',
+              icon: Link2,
+              active: activeTab === 'links_vendedores',
+              onClick: () => setActiveTab('links_vendedores'),
+            },
+          ],
+        },
+        {
+          id: 'configuracoes',
+          accordionKey: 'configuracoes',
+          label: 'Configurações',
+          icon: Settings,
+          active:
+            activeTab === 'equipe' ||
+            activeTab === 'vendedores_dashboard' ||
+            (activeTab === 'configuracoes' &&
+              (settingsTabState.tab === 'aparencia' ||
+                settingsTabState.tab === 'whatsapp' ||
+                settingsTabState.tab === 'ia')),
+          subItems: [
+            {
+              id: 'cfg-geral',
+              label: 'Geral & Aparência',
+              icon: SlidersHorizontal,
+              active:
+                activeTab === 'configuracoes' &&
+                settingsTabState.tab === 'aparencia',
+              onClick: () => navigateSettingsSub('aparencia'),
+            },
+            {
+              id: 'cfg-equipe',
+              label: 'Equipe & Vendedores',
+              icon: ShieldCheck,
+              active: activeTab === 'equipe',
+              onClick: () => setActiveTab('equipe'),
+            },
+            {
+              id: 'cfg-whatsapp',
+              label: 'WhatsApp & Mensagens',
+              icon: MessageCircle,
+              active:
+                activeTab === 'configuracoes' &&
+                settingsTabState.tab === 'whatsapp',
+              onClick: () => navigateSettingsSub('whatsapp'),
+            },
+            {
+              id: 'cfg-ia',
+              label: 'Agente de IA',
+              icon: Bot,
+              dividerBefore: true,
+              active: activeTab === 'agente_ia',
+              onClick: () => setActiveTab('agente_ia'),
+            },
+            {
+              id: 'cfg-dash-vendedores',
+              label: 'Desempenho Vendedores',
+              icon: TrendingUp,
+              active: activeTab === 'vendedores_dashboard',
+              onClick: () => openSellerPerformance(null),
+            },
+          ],
+        },
+      ],
+    });
+  }
 
   const userInitials = (currentUser.nome || 'G')
     .trim()
@@ -1583,274 +2045,14 @@ export default function App() {
           </div>
         )}
 
-        {/* Navigation Groups */}
-        <nav
-          aria-label="Navegação principal"
-          className="min-h-0 flex-1 overflow-y-auto px-3 py-5 space-y-5"
-        >
-          {principalNavItems.length > 0 && (
-            <div className="space-y-1.5">
-              {!sidebarCollapsed && (
-                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/55">
-                  Principal
-                </p>
-              )}
-              {principalNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    title={sidebarCollapsed ? item.label : undefined}
-                    className={`w-full flex items-center ${
-                      sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
-                    } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                        : 'text-white/80 hover:text-white hover:bg-white/12'
-                    }`}
-                  >
-                    <Icon className="w-[18px] h-[18px] shrink-0" />
-                    {!sidebarCollapsed && <span>{item.label}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {gestaoNavItems.length > 0 && (
-            <div className="space-y-1.5">
-              {!sidebarCollapsed && (
-                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/55">
-                  Gestão
-                </p>
-              )}
-              {gestaoNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    title={sidebarCollapsed ? item.label : undefined}
-                    className={`w-full flex items-center ${
-                      sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
-                    } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                        : 'text-white/80 hover:text-white hover:bg-white/12'
-                    }`}
-                  >
-                    <Icon className="w-[18px] h-[18px] shrink-0" />
-                    {!sidebarCollapsed && <span>{item.label}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {isAdmin && (
-            <div className="space-y-1.5">
-              {!sidebarCollapsed && (
-                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/55">
-                  Sistema
-                </p>
-              )}
-
-              {/* Expandable Loja Virtual Accordion */}
-              <div ref={lojaVirtualDesktopRef} className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (sidebarCollapsed) {
-                      setSidebarCollapsed(false);
-                      setLojaVirtualMenuExpanded(true);
-                      scrollAccordionIntoView(lojaVirtualDesktopRef);
-                    } else {
-                      setLojaVirtualMenuExpanded((prev) => {
-                        const next = !prev;
-                        if (next) scrollAccordionIntoView(lojaVirtualDesktopRef);
-                        return next;
-                      });
-                    }
-                  }}
-                  aria-expanded={!sidebarCollapsed && lojaVirtualMenuExpanded}
-                  title={sidebarCollapsed ? 'Loja Virtual' : undefined}
-                  className={`w-full flex items-center ${
-                    sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
-                  } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                    activeTab === 'loja_online' ||
-                    activeTab === 'agente_ia' ||
-                    activeTab === 'links_vendedores'
-                      ? 'bg-white/20 text-white shadow-sm'
-                      : 'text-white/80 hover:text-white hover:bg-white/12'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-3 min-w-0">
-                    <Store className="w-[18px] h-[18px] shrink-0" />
-                    {!sidebarCollapsed && <span>Loja Virtual</span>}
-                  </span>
-                  {!sidebarCollapsed && (
-                    <ChevronDown
-                      className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                        lojaVirtualMenuExpanded ? 'rotate-180' : ''
-                      }`}
-                    />
-                  )}
-                </button>
-
-                {!sidebarCollapsed && lojaVirtualMenuExpanded && (
-                  <div className="pl-4 ml-3 border-l border-white/20 space-y-1 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('loja_online')}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        activeTab === 'loja_online'
-                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                          : 'text-white/80 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <Store className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Loja Online</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('agente_ia')}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        activeTab === 'agente_ia'
-                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                          : 'text-white/80 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <Bot className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Agente de IA</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('links_vendedores')}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        activeTab === 'links_vendedores'
-                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                          : 'text-white/80 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <Link2 className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Links dos Vendedores</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Expandable Equipe Accordion */}
-              <div ref={equipeDesktopRef} className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (sidebarCollapsed) {
-                      setSidebarCollapsed(false);
-                      setEquipeMenuExpanded(true);
-                      scrollAccordionIntoView(equipeDesktopRef);
-                    } else {
-                      setEquipeMenuExpanded((prev) => {
-                        const next = !prev;
-                        if (next) scrollAccordionIntoView(equipeDesktopRef);
-                        return next;
-                      });
-                    }
-                  }}
-                  aria-expanded={!sidebarCollapsed && equipeMenuExpanded}
-                  title={sidebarCollapsed ? 'Equipe' : undefined}
-                  className={`w-full flex items-center ${
-                    sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
-                  } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                    activeTab === 'equipe' || activeTab === 'vendedores_dashboard'
-                      ? 'bg-white/20 text-white shadow-sm'
-                      : 'text-white/80 hover:text-white hover:bg-white/12'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-3 min-w-0">
-                    <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
-                    {!sidebarCollapsed && <span>Equipe</span>}
-                  </span>
-                  {!sidebarCollapsed && (
-                    <ChevronDown
-                      className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                        equipeMenuExpanded ? 'rotate-180' : ''
-                      }`}
-                    />
-                  )}
-                </button>
-
-                {!sidebarCollapsed && equipeMenuExpanded && (
-                  <div className="pl-4 ml-3 border-l border-white/20 space-y-1 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => openSellerPerformance(null)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        activeTab === 'vendedores_dashboard'
-                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                          : 'text-white/80 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Dashboard de Vendedores</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('equipe')}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        activeTab === 'equipe'
-                          ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                          : 'text-white/80 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <Users className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Membros &amp; Permissões</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={openTeamClosingsShortcut}
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-white/80 hover:text-white hover:bg-white/12 transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      <span className="inline-flex items-center gap-2.5 min-w-0">
-                        <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">Fechamentos Semanais</span>
-                      </span>
-                      {adminClosingAlerts.length > 0 && (
-                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
-                          {adminClosingAlerts.length}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => openSettingsTab(settingsTabState.tab)}
-                title={sidebarCollapsed ? 'Configurações' : undefined}
-                className={`w-full flex items-center ${
-                  sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
-                } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'configuracoes'
-                    ? 'bg-white text-[#4B0BDB] shadow-md shadow-black/15'
-                    : 'text-white/80 hover:text-white hover:bg-white/12'
-                }`}
-              >
-                <Settings className="w-[18px] h-[18px] shrink-0" />
-                {!sidebarCollapsed && <span>Configurações</span>}
-              </button>
-            </div>
-          )}
-        </nav>
+        {/* Shared Accordion Navigation */}
+        <SidebarAccordionNav
+          sections={sidebarSections}
+          openKey={openAccordion}
+          collapsed={sidebarCollapsed}
+          onToggleKey={handleToggleAccordion}
+          onRequestExpandSidebar={() => setSidebarCollapsed(false)}
+        />
 
         {/* Bottom Workspace / Quick Action Card */}
         <div className="p-3 border-t border-white/10 space-y-2.5 shrink-0">
@@ -1912,16 +2114,21 @@ export default function App() {
         {/* Top Bar */}
         <header className="sticky top-0 z-20 w-full max-w-full bg-surface/85 backdrop-blur-md border-b border-border">
           <div className="max-w-7xl mx-auto px-3 md:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-3 min-w-0">
-            {/* Mobile Brand: 3-dots Drawer Button + Clean GEMA logo */}
+            {/* Mobile Brand: Hamburger Menu (☰) Drawer Button + Clean GEMA logo */}
             <div className="flex md:hidden items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsMobileDrawerOpen(true)}
                 aria-label="Abrir menu"
                 title="Menu"
-                className="h-9 w-9 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                className="relative h-9 w-9 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 inline-flex items-center justify-center shrink-0 cursor-pointer"
               >
-                <MoreVertical className="w-4 h-4" />
+                <Menu className="w-4 h-4" />
+                {analysisOrdersCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center ring-2 ring-surface">
+                    {analysisOrdersCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -2304,6 +2511,7 @@ export default function App() {
                 onOpenOrders={(status) => {
                   if (canSeeOrders) {
                     if (status) {
+                      setActiveOrderSubHint(status === 'analise' ? 'analise' : 'todos');
                       setOrderStatusFocus({ status, key: Date.now() });
                     }
                     setActiveTab('pedidos');
@@ -2318,6 +2526,7 @@ export default function App() {
                 onOpenResellers={() => {
                   if (canSeeClients) {
                     setClientsSubTab('revenda');
+                    setClientsFilterRequest({ tab: 'revenda', key: Date.now() });
                     setActiveTab('clientes');
                   }
                 }}
@@ -2374,6 +2583,9 @@ export default function App() {
             <ProductsView
               refreshTrigger={refreshTrigger}
               currentUser={currentUser}
+              requestedTab={productsTabRequest}
+              openCreateRequest={productCreateRequest}
+              onCreateRequestHandled={handleProductCreateHandled}
               onProductsChanged={triggerRefresh}
             />
           )}
@@ -2383,7 +2595,13 @@ export default function App() {
               refreshTrigger={refreshTrigger}
               subTab={clientsSubTab}
               currentUser={currentUser}
-              onSubTabChange={setClientsSubTab}
+              filterRequest={clientsFilterRequest}
+              openCreateRequest={clientCreateRequest}
+              onCreateRequestHandled={handleClientCreateHandled}
+              onSubTabChange={(next) => {
+                setClientsSubTab(next);
+                setClientsFilterRequest({ tab: next, key: Date.now() });
+              }}
               onStartOrderForClient={(client) => openNewOrder(client)}
               onClientsChanged={triggerRefresh}
             />
@@ -2495,214 +2713,12 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
-              {desktopNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setIsMobileDrawerOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
-                      active
-                        ? 'bg-white text-[#4B0BDB] shadow-md'
-                        : 'text-white/85 hover:text-white hover:bg-white/12'
-                    }`}
-                  >
-                    <Icon className="w-[18px] h-[18px] shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-
-              {isAdmin && (
-                <>
-                  {/* Expandable Loja Virtual Accordion (Mobile Drawer) */}
-                  <div ref={lojaVirtualMobileRef} className="space-y-1 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLojaVirtualMenuExpanded((prev) => {
-                          const next = !prev;
-                          if (next) scrollAccordionIntoView(lojaVirtualMobileRef);
-                          return next;
-                        });
-                      }}
-                      aria-expanded={lojaVirtualMenuExpanded}
-                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
-                        activeTab === 'loja_online' ||
-                        activeTab === 'agente_ia' ||
-                        activeTab === 'links_vendedores'
-                          ? 'bg-white/20 text-white'
-                          : 'text-white/85 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-3">
-                        <Store className="w-[18px] h-[18px] shrink-0" />
-                        <span>Loja Virtual</span>
-                      </span>
-                      <ChevronDown
-                        className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                          lojaVirtualMenuExpanded ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {lojaVirtualMenuExpanded && (
-                      <div className="pl-4 ml-3 border-l border-white/25 space-y-1 py-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab('loja_online');
-                            setIsMobileDrawerOpen(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                            activeTab === 'loja_online'
-                              ? 'bg-white text-[#4B0BDB] shadow-md'
-                              : 'text-white/85 hover:text-white hover:bg-white/12'
-                          }`}
-                        >
-                          <Store className="w-3.5 h-3.5 shrink-0" />
-                          <span>Loja Online</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab('agente_ia');
-                            setIsMobileDrawerOpen(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                            activeTab === 'agente_ia'
-                              ? 'bg-white text-[#4B0BDB] shadow-md'
-                              : 'text-white/85 hover:text-white hover:bg-white/12'
-                          }`}
-                        >
-                          <Bot className="w-3.5 h-3.5 shrink-0" />
-                          <span>Agente de IA</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab('links_vendedores');
-                            setIsMobileDrawerOpen(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                            activeTab === 'links_vendedores'
-                              ? 'bg-white text-[#4B0BDB] shadow-md'
-                              : 'text-white/85 hover:text-white hover:bg-white/12'
-                          }`}
-                        >
-                          <Link2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Links dos Vendedores</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div ref={equipeMobileRef} className="space-y-1 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEquipeMenuExpanded((prev) => {
-                          const next = !prev;
-                          if (next) scrollAccordionIntoView(equipeMobileRef);
-                          return next;
-                        });
-                      }}
-                      aria-expanded={equipeMenuExpanded}
-                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer ${
-                        activeTab === 'equipe' || activeTab === 'vendedores_dashboard'
-                          ? 'bg-white/20 text-white'
-                          : 'text-white/85 hover:text-white hover:bg-white/12'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-3">
-                        <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
-                        <span>Equipe</span>
-                      </span>
-                      <ChevronDown
-                        className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                          equipeMenuExpanded ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {equipeMenuExpanded && (
-                      <div className="pl-4 ml-3 border-l border-white/25 space-y-1 py-0.5">
-                        <button
-                          type="button"
-                          onClick={() => openSellerPerformance(null)}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                            activeTab === 'vendedores_dashboard'
-                              ? 'bg-white text-[#4B0BDB] shadow-md'
-                              : 'text-white/85 hover:text-white hover:bg-white/12'
-                          }`}
-                        >
-                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-                          <span>Dashboard de Vendedores</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab('equipe');
-                            setIsMobileDrawerOpen(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                            activeTab === 'equipe'
-                              ? 'bg-white text-[#4B0BDB] shadow-md'
-                              : 'text-white/85 hover:text-white hover:bg-white/12'
-                          }`}
-                        >
-                          <Users className="w-3.5 h-3.5 shrink-0" />
-                          <span>Membros &amp; Permissões</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={openTeamClosingsShortcut}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-white/85 hover:text-white hover:bg-white/12 cursor-pointer"
-                        >
-                          <span className="inline-flex items-center gap-2.5">
-                            <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-                            <span>Fechamentos Semanais</span>
-                          </span>
-                          {adminClosingAlerts.length > 0 && (
-                            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center">
-                              {adminClosingAlerts.length}
-                            </span>
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="my-2 border-t border-white/15" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openSettingsTab('loja');
-                      setIsMobileDrawerOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-semibold cursor-pointer ${
-                      activeTab === 'configuracoes'
-                        ? 'bg-white text-[#4B0BDB] shadow-md'
-                        : 'text-white/85 hover:text-white hover:bg-white/12'
-                    }`}
-                  >
-                    <Settings className="w-[18px] h-[18px] shrink-0" />
-                    <span>Configurações</span>
-                  </button>
-                </>
-              )}
-            </nav>
+            <SidebarAccordionNav
+              sections={sidebarSections}
+              openKey={openAccordion}
+              onToggleKey={handleToggleAccordion}
+              onLeafClick={() => setIsMobileDrawerOpen(false)}
+            />
 
             <div className="p-3 border-t border-white/15 space-y-2 shrink-0">
               <div className="flex items-center gap-2.5 px-2">

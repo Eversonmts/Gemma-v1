@@ -46,6 +46,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
 
   const [showPayForm, setShowPayForm] = useState(false);
+  const [selectedPedidoId, setSelectedPedidoId] = useState('');
   const [payValue, setPayValue] = useState('');
   const [payDate, setPayDate] = useState(todayISO());
   const [payNote, setPayNote] = useState('');
@@ -99,6 +100,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
     if (!client) return;
     setFreshClient(client);
     setShowPayForm(false);
+    setSelectedPedidoId('');
     setPayValue('');
     setPayDate(todayISO());
     setPayNote('');
@@ -123,6 +125,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
   );
 
   const handleOpenPayment = () => {
+    setSelectedPedidoId('');
     setPayValue(currentBalance > 0 ? String(currentBalance.toFixed(2)) : '');
     setPayDate(todayISO());
     setPayNote('');
@@ -144,6 +147,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
       const res = await registrarPagamentoFiado(
         {
           clienteId: activeClient.id,
+          pedidoId: selectedPedidoId || null,
           valor: Number(numericVal.toFixed(2)),
           data: payDate || todayISO(),
           observacao: payNote.trim() || null,
@@ -160,6 +164,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
         `Recebimento de ${formatBRL(numericVal)} registrado na conta Mercadorias`
       );
       setShowPayForm(false);
+      setSelectedPedidoId('');
       setPayValue('');
       setPayNote('');
       await loadWallet(activeClient.id);
@@ -271,6 +276,42 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
               Abate do saldo devedor do cliente e registra entrada automática na conta
               Mercadorias do financeiro.
             </p>
+
+            {fiadoOrders.some((o) => o.status_pagamento !== 'pago') && (
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-muted">
+                  Vincular ao Pedido (opcional)
+                </label>
+                <select
+                  value={selectedPedidoId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setSelectedPedidoId(pid);
+                    if (pid) {
+                      const ord = fiadoOrders.find((o) => o.id === pid);
+                      if (ord && Number(ord.valor_total) > 0) {
+                        setPayValue(String(Number(ord.valor_total).toFixed(2)));
+                      }
+                    } else if (currentBalance > 0) {
+                      setPayValue(String(currentBalance.toFixed(2)));
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
+                >
+                  <option value="">Baixa automática (mais antigo primeiro)</option>
+                  {fiadoOrders
+                    .filter((o) => o.status_pagamento !== 'pago')
+                    .map((ord) => (
+                      <option key={ord.id} value={ord.id}>
+                        #{ord.id.slice(0, 8)} ·{' '}
+                        {formatShortDate(ord.data_entrega || ord.created_at)} ·{' '}
+                        {formatBRL(ord.valor_total)}
+                        {ord.status_pagamento === 'parcial' ? ' (Parcial)' : ''}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1 min-w-0">
@@ -387,6 +428,7 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
                     </p>
                     <p className="text-[10px] uppercase font-semibold text-muted">
                       {ord.status}
+                      {ord.status_pagamento ? ` · ${ord.status_pagamento}` : ''}
                     </p>
                   </div>
                 </li>

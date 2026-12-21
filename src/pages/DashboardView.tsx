@@ -29,7 +29,9 @@ import {
   fetchFinanceiroExtrato,
   fetchFinanceiroSaldos,
   fetchFinanceiroSaldosFiado,
+  fetchResumoFiado,
   FinanceApiResult,
+  ResumoFiadoResult,
 } from '../lib/financeApi';
 import {
   fetchComissaoFaixas,
@@ -137,6 +139,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [products, setProducts] = useState<ProductDispatchSpec[]>([]);
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
   const [saldosFiado, setSaldosFiado] = useState<FinanceiroSaldoFiado[]>([]);
+  const [resumoFiado, setResumoFiado] = useState<ResumoFiadoResult>({
+    total_a_receber: 0,
+    qtd_em_aberto: 0,
+    qtd_clientes: 0,
+    rows: [],
+    source: 'vw_resumo_fiado',
+  });
   const [extrato, setExtrato] = useState<FinanceiroExtratoItem[]>([]);
   const [sellerCycles, setSellerCycles] = useState<FinanceiroComissaoSemanal[]>([]);
   const [sellerPayments, setSellerPayments] = useState<ComissaoPagamento[]>([]);
@@ -181,6 +190,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           setProducts([]);
           setSaldos(EMPTY_FINANCEIRO_SALDOS);
           setSaldosFiado([]);
+          setResumoFiado({
+            total_a_receber: 0,
+            qtd_em_aberto: 0,
+            qtd_clientes: 0,
+            rows: [],
+            source: 'vw_resumo_fiado',
+          });
           setExtrato([]);
           setSellerCycles([]);
           setSellerPayments([]);
@@ -214,6 +230,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         setProducts([]);
         setSaldos(EMPTY_FINANCEIRO_SALDOS);
         setSaldosFiado([]);
+        setResumoFiado({
+          total_a_receber: 0,
+          qtd_em_aberto: 0,
+          qtd_clientes: 0,
+          rows: [],
+          source: 'vw_resumo_fiado',
+        });
         setExtrato([]);
         setSellerCycles(cyclesRes.ok ? cyclesRes.data ?? [] : []);
         setSellerPayments(paymentsRes.ok ? paymentsRes.data ?? [] : []);
@@ -222,34 +245,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
 
       await limparDatasPedidosAtrasados();
-      const [ordersRes, productsRes, saldosRes, fiadoRes, extratoRes] = await Promise.all([
-        fetchPedidosCompletos({
-          orderBy: 'queue',
-          limit: 1500,
-        }),
-        supabase
-          .from('produtos')
-          .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit')
-          .eq('ativo', true),
-        canSeeFinance
-          ? fetchFinanceiroSaldos()
-          : Promise.resolve<FinanceApiResult<FinanceiroSaldos>>({
-              ok: true,
-              data: EMPTY_FINANCEIRO_SALDOS,
-            }),
-        canSeeFinance || canOpenClientsOrFiado
-          ? fetchFinanceiroSaldosFiado()
-          : Promise.resolve<FinanceApiResult<FinanceiroSaldoFiado[]>>({
-              ok: true,
-              data: [],
-            }),
-        canSeeFinance
-          ? fetchFinanceiroExtrato({ limit: 1500 })
-          : Promise.resolve<FinanceApiResult<FinanceiroExtratoItem[]>>({
-              ok: true,
-              data: [],
-            }),
-      ]);
+      const [ordersRes, productsRes, saldosRes, fiadoRes, resumoFiadoRes, extratoRes] =
+        await Promise.all([
+          fetchPedidosCompletos({
+            orderBy: 'queue',
+            limit: 1500,
+          }),
+          supabase
+            .from('produtos')
+            .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit')
+            .eq('ativo', true),
+          canSeeFinance
+            ? fetchFinanceiroSaldos()
+            : Promise.resolve<FinanceApiResult<FinanceiroSaldos>>({
+                ok: true,
+                data: EMPTY_FINANCEIRO_SALDOS,
+              }),
+          canSeeFinance || canOpenClientsOrFiado
+            ? fetchFinanceiroSaldosFiado()
+            : Promise.resolve<FinanceApiResult<FinanceiroSaldoFiado[]>>({
+                ok: true,
+                data: [],
+              }),
+          canSeeFinance || canOpenClientsOrFiado
+            ? fetchResumoFiado()
+            : Promise.resolve<FinanceApiResult<ResumoFiadoResult>>({
+                ok: true,
+                data: {
+                  total_a_receber: 0,
+                  qtd_em_aberto: 0,
+                  qtd_clientes: 0,
+                  rows: [],
+                  source: 'vw_resumo_fiado',
+                },
+              }),
+          canSeeFinance
+            ? fetchFinanceiroExtrato({ limit: 1500 })
+            : Promise.resolve<FinanceApiResult<FinanceiroExtratoItem[]>>({
+                ok: true,
+                data: [],
+              }),
+        ]);
 
       if (ordersRes.error) {
         setSupabaseError(extractSupabaseError(ordersRes.error));
@@ -263,12 +299,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         setSupabaseError(fiadoRes.error);
         return;
       }
+      if (!resumoFiadoRes.ok && resumoFiadoRes.error) {
+        setSupabaseError(resumoFiadoRes.error);
+        return;
+      }
 
       setSupabaseError(null);
       setOrders((ordersRes.data || []) as Pedido[]);
       setProducts((productsRes.data || []) as ProductDispatchSpec[]);
       setSaldos(saldosRes.data || EMPTY_FINANCEIRO_SALDOS);
       setSaldosFiado(fiadoRes.data || []);
+      setResumoFiado(
+        resumoFiadoRes.data || {
+          total_a_receber: 0,
+          qtd_em_aberto: 0,
+          qtd_clientes: 0,
+          rows: [],
+          source: 'vw_resumo_fiado',
+        }
+      );
       setExtrato(extratoRes.ok ? extratoRes.data || [] : []);
       setSellerCycles([]);
       setSellerPayments([]);
@@ -429,7 +478,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       0
     );
     const faturamentoFiadoPeriodo = periodDeliveredOrders.reduce((sum, o) => {
-      const isFiado = o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
+      const isFiado =
+        o.status_pagamento === 'fiado' ||
+        o.status_pagamento === 'parcial' ||
+        (o.forma_pagamento === 'fiado' && o.status_pagamento !== 'pago');
       return isFiado ? sum + (Number(o.valor_total) || 0) : sum;
     }, 0);
     const faturamentoRecebidoPeriodo = Math.max(
@@ -530,9 +582,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ...emRotaAll,
     ].slice(0, 8);
 
-    const resellersWithDebt = saldosFiado.filter(
-      (c) => (Number(c.saldo_aberto) || 0) > 0
-    ).length;
+    const resellersWithDebt =
+      resumoFiado.source === 'vw_resumo_fiado'
+        ? resumoFiado.qtd_em_aberto
+        : resumoFiado.qtd_em_aberto ||
+          saldosFiado.filter((c) => (Number(c.saldo_aberto) || 0) > 0).length;
+    const totalFiadoAReceber = resumoFiado.total_a_receber;
 
     return {
       faturamentoPeriodo,
@@ -557,8 +612,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       upcomingQueue,
       sellerRanking,
       resellersWithDebt,
+      totalFiadoAReceber,
     };
-  }, [orders, products, extrato, saldosFiado, period]);
+  }, [orders, products, extrato, saldosFiado, resumoFiado, period]);
 
   const sevenDays = useMemo(() => getLastNDays(7), []);
   const sellerChartData: BarDatum[] = useMemo(() => {
@@ -837,12 +893,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     Total a Receber (Fiado)
                   </p>
                   <p className="text-[10px] text-muted leading-snug">
-                    {adminSummary.resellersWithDebt} cliente(s) em aberto • Incluído no faturamento entregue, mas ainda fora do caixa
+                    {adminSummary.resellersWithDebt} cliente(s)/cobrança(s) em aberto • Incluído no faturamento entregue, mas ainda fora do caixa
                   </p>
                 </div>
               </div>
               <span className="font-mono-num text-base font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                {formatBRL(saldos.total_a_receber)}
+                {formatBRL(adminSummary.totalFiadoAReceber)}
               </span>
             </button>
           )}

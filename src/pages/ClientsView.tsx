@@ -42,21 +42,27 @@ import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
+export type ClientFilterTab = 'todos' | 'final' | 'revenda';
+
 interface ClientsViewProps {
   refreshTrigger: number;
   subTab: ClientType;
   currentUser?: UsuarioEquipe | null;
+  filterRequest?: { tab: ClientFilterTab; key: number } | null;
+  openCreateRequest?: number;
+  onCreateRequestHandled?: () => void;
   onSubTabChange: (tab: ClientType) => void;
   onStartOrderForClient: (client: Cliente) => void;
   onClientsChanged: () => void;
 }
 
-type ClientFilterTab = 'todos' | 'final' | 'revenda';
-
 export const ClientsView: React.FC<ClientsViewProps> = ({
   refreshTrigger,
   subTab,
   currentUser = null,
+  filterRequest = null,
+  openCreateRequest = 0,
+  onCreateRequestHandled,
   onSubTabChange,
   onStartOrderForClient,
   onClientsChanged,
@@ -116,6 +122,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       setTypeFilter('revenda');
     }
   }, [subTab, isSeller]);
+
+  useEffect(() => {
+    if (!filterRequest) return;
+    if (isSeller && filterRequest.tab === 'revenda') {
+      setTypeFilter('todos');
+      return;
+    }
+    setTypeFilter(filterRequest.tab);
+  }, [filterRequest?.key, filterRequest?.tab, isSeller]);
 
   const loadClients = useCallback(async () => {
     setLoading(true);
@@ -244,7 +259,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     };
   }, [telefone, isModalOpen, editing, isSeller]);
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
     setEditing(null);
     setDuplicateClient(null);
     setDuplicateBlockedRevenda(false);
@@ -261,7 +276,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setPasteClientText('');
     setModalError(null);
     setIsModalOpen(true);
-  };
+  }, [isSeller, typeFilter]);
+
+  useEffect(() => {
+    if (!openCreateRequest || !canCreateClients) return;
+    openCreate();
+    onCreateRequestHandled?.();
+  }, [openCreateRequest, canCreateClients, openCreate, onCreateRequestHandled]);
 
   const openEdit = (c: Cliente) => {
     if (!canEditClients || (isSeller && c.vendedor_id !== currentUser?.id)) {

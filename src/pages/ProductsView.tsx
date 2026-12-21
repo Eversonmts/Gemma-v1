@@ -29,17 +29,23 @@ import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
+export type ProductTabFilter = 'todos' | 'unitarios' | 'kits' | 'estoque';
+
 interface ProductsViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
+  requestedTab?: { tab: ProductTabFilter; key: number } | null;
+  openCreateRequest?: number;
+  onCreateRequestHandled?: () => void;
   onProductsChanged: () => void;
 }
-
-type ProductTabFilter = 'todos' | 'unitarios' | 'kits';
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
   refreshTrigger,
   currentUser = null,
+  requestedTab = null,
+  openCreateRequest = 0,
+  onCreateRequestHandled,
   onProductsChanged,
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
@@ -124,7 +130,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     [products]
   );
 
-  const openCreate = () => {
+  useEffect(() => {
+    if (!requestedTab) return;
+    if (requestedTab.tab === 'estoque' && !canEditProducts) {
+      setFilterMode('todos');
+      return;
+    }
+    setFilterMode(requestedTab.tab);
+  }, [requestedTab?.key, requestedTab?.tab, canEditProducts]);
+
+  const openCreate = useCallback(() => {
     setEditing(null);
     setTipoProduto('raiz');
     setProdutoRaizId(rootProducts[0]?.id || '');
@@ -141,7 +156,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setPreviewImgError(false);
     setModalError(null);
     setIsModalOpen(true);
-  };
+  }, [rootProducts]);
+
+  useEffect(() => {
+    if (!openCreateRequest || !canEditProducts) return;
+    openCreate();
+    onCreateRequestHandled?.();
+  }, [openCreateRequest, canEditProducts, openCreate, onCreateRequestHandled]);
 
   const openEdit = (p: Produto) => {
     const isKit = p.tipo_produto === 'kit';
@@ -413,7 +434,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    const list = products.filter((p) => {
       if (!isAdmin && (p.ativo === false || p.tipo_venda === 'revenda')) return false;
       const isKit = p.tipo_produto === 'kit';
       if (filterMode === 'unitarios' && isKit) return false;
@@ -424,6 +445,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         (p.variacao || '').toLowerCase().includes(q)
       );
     });
+    if (filterMode === 'estoque') {
+      return [...list].sort((a, b) => {
+        const aStock = getProductAvailableStock(a, products);
+        const bStock = getProductAvailableStock(b, products);
+        if (aStock !== bStock) return aStock - bStock;
+        return a.nome.localeCompare(b.nome);
+      });
+    }
+    return list;
   }, [products, search, filterMode, isAdmin]);
 
   const previewVirtualStock = useMemo(() => {
@@ -477,7 +507,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               { id: 'todos', label: `Todos (${counts.todos})` },
               { id: 'unitarios', label: `Unitários (${counts.unitarios})` },
               { id: 'kits', label: `Kits (${counts.kits})` },
-            ] as const
+              ...(canEditProducts
+                ? [{ id: 'estoque' as const, label: 'Estoque' }]
+                : []),
+            ] as ReadonlyArray<{ id: ProductTabFilter; label: string }>
           ).map((tab) => (
             <button
               key={tab.id}
@@ -543,7 +576,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 ? 'text-amber-600 dark:text-amber-400'
                 : 'text-emerald-600 dark:text-emerald-400';
 
-            const isQuickAdjustOpen = quickStockId === p.id;
+            const isQuickAdjustOpen =
+              filterMode === 'estoque' || quickStockId === p.id;
 
             return (
               <div
