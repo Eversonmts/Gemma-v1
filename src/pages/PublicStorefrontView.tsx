@@ -9,6 +9,7 @@ import {
   CreditCard,
   Info,
   Lock,
+  LogIn,
   LogOut,
   MapPin,
   MessageCircle,
@@ -130,7 +131,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [deliveryFees, setDeliveryFees] = useState<TaxaEntregaBairro[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
 
-  // Identificação & Rastreio / Área Minha Conta (autenticada por Telefone + PIN, sem SMS)
+  // Identificação & Rastreio / Área Minha Conta (login rápido por telefone, isolado por empresa)
   const [lookupPhoneInput, setLookupPhoneInput] = useState('');
   const [identifiedClient, setIdentifiedClient] =
     useState<IdentifiedStorefrontClient | null>(null);
@@ -359,9 +360,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     });
   };
 
-  // Restaura somente sessão autenticada em memória (Telefone + PIN) da loja atual.
+  // Restaura somente a sessão local da loja atual (isolada por empresaSlug).
   useEffect(() => {
     let active = true;
+    // Ao trocar de loja, limpa imediatamente qualquer conta/dado da loja anterior.
+    setCustomerAccount(null);
+    setIdentifiedClient(null);
+    setIdentifiedPhone('');
+    setLookupPhoneInput('');
+    setIsAccountModalOpen(false);
+    setIsTrackerOpen(false);
+
     const loadAuthenticatedCustomer = async () => {
       if (!empresaSlug) return;
       const session = await getCustomerSession(empresaSlug);
@@ -421,7 +430,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   };
 
   const handleCustomerSignOut = async () => {
-    await signOutCustomerAccount();
+    await signOutCustomerAccount(empresaSlug);
     clearSavedStorefrontPhone(empresaId || empresaSlug);
     setCustomerAccount(null);
     setIdentifiedClient(null);
@@ -889,6 +898,29 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {customerAccount ? (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAccountTab('perfil')}
+                      className="h-9 px-3 rounded-xl border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-white text-[#1F2421] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
+                    >
+                      <User className="w-3.5 h-3.5" style={{ color: storePrimary }} />
+                      <span className="max-w-[120px] truncate">
+                        {(customerAccount.nome || 'Minha conta').split(' ')[0]}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuthModal('account')}
+                      className="h-9 px-4 rounded-xl text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 shadow-sm hover:opacity-95"
+                      style={{ backgroundColor: storePrimary }}
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Entrar</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="mt-2.5 space-y-1">
@@ -959,7 +991,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </span>
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#065F46]">
                               <ShieldCheck className="w-3 h-3" />
-                              Acesso PIN
+                              {customerAccount.auth_metodo === 'telefone_simples'
+                                ? 'Conectado'
+                                : 'Acesso PIN'}
                             </span>
                           </p>
                         </div>
@@ -1020,8 +1054,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       className="h-9 px-3.5 rounded-xl text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs hover:opacity-95"
                       style={{ backgroundColor: storePrimary }}
                     >
-                      <User className="w-3.5 h-3.5" />
-                      <span>Minha conta</span>
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Entrar</span>
                     </button>
                     <button
                       type="button"
@@ -1964,7 +1998,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         }}
       />
 
-      {/* Modal de autenticação por Telefone + PIN (sem SMS) */}
+      {/* Modal de entrada rápida por telefone (sem senha, isolado por empresa) */}
       <CustomerPhoneAuthModal
         open={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
@@ -1973,6 +2007,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         primaryColor={storePrimary}
         secondaryColor={storeSecondary}
         purpose={authModalPurpose}
+        sellerId={seller?.id || null}
+        requiresCep={requiresCep}
         onAuthenticated={(account) => {
           if (account) {
             applyCustomerAccountToForm(account);

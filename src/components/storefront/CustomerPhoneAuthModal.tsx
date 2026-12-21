@@ -1,13 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Lock,
-  Mail,
+  ArrowLeft,
+  LogIn,
+  MapPin,
   Phone,
-  ShieldCheck,
   User,
   UserPlus,
   X,
@@ -15,15 +12,17 @@ import {
 import toast from 'react-hot-toast';
 import {
   CustomerAccount,
-  isWeakClientPin,
-  loginCustomerWithPin,
-  registerCustomerWithPin,
+  loginOrCheckCustomerByPhone,
+  registerCustomerByPhone,
 } from '../../lib/customerAccountApi';
 import {
+  BRAZIL_UFS,
   formatBrazilianWhatsAppMask,
+  inferUfFromCity,
   normalizeBrazilianWhatsApp,
 } from '../../lib/storefrontTracking';
-import { cleanPhoneDigits } from '../../lib/format';
+import { COMMON_CITIES } from '../../lib/format';
+import { formatCepMask } from '../../lib/storefrontConfig';
 import { useBodyScrollLock } from '../../lib/scrollLock';
 
 interface CustomerPhoneAuthModalProps {
@@ -34,20 +33,12 @@ interface CustomerPhoneAuthModalProps {
   primaryColor: string;
   secondaryColor: string;
   purpose?: 'account' | 'track';
+  sellerId?: string | null;
+  requiresCep?: boolean;
   onAuthenticated: (account: CustomerAccount | null, phoneDigits: string) => void;
 }
 
-type AuthMode = 'login' | 'register' | 'pending_review';
-
-function formatCountdown(seconds: number): string {
-  const s = Math.max(0, Math.ceil(seconds));
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  if (mins > 0) {
-    return `${mins}m ${String(rem).padStart(2, '0')}s`;
-  }
-  return `${rem}s`;
-}
+type AuthStep = 'phone' | 'register';
 
 export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
   open,
@@ -57,61 +48,48 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
   primaryColor,
   secondaryColor,
   purpose = 'account',
+  sellerId = null,
+  requiresCep = false,
   onAuthenticated,
 }) => {
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [step, setStep] = useState<AuthStep>('phone');
   const [phoneInput, setPhoneInput] = useState('');
-  const [pinInput, setPinInput] = useState('');
-  const [confirmPinInput, setConfirmPinInput] = useState('');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [showPin, setShowPin] = useState(false);
+  const [cep, setCep] = useState('');
+  const [endereco, setEndereco] = useState('');
+  const [numero, setNumero] = useState('');
+  const [complemento, setComplemento] = useState('');
+  const [bairro, setBairro] = useState('');
+  const [cidade, setCidade] = useState('');
+  const [estado, setEstado] = useState('');
+  const [pontoReferencia, setPontoReferencia] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [missingMigration, setMissingMigration] = useState(false);
-  const [lockSeconds, setLockSeconds] = useState(0);
-  const [pendingAccount, setPendingAccount] = useState<CustomerAccount | null>(null);
 
   useBodyScrollLock(open);
 
   useEffect(() => {
     if (!open) return;
-    setMode('login');
-    setPinInput('');
-    setConfirmPinInput('');
-    setFullName('');
-    setEmail('');
-    setShowPin(false);
+    setStep('phone');
     setErrorMsg(null);
     setMissingMigration(false);
-    setLockSeconds(0);
-    setPendingAccount(null);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || lockSeconds <= 0) return;
-    const t = window.setInterval(() => {
-      setLockSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [open, lockSeconds]);
+    setFullName('');
+    setCep('');
+    setEndereco('');
+    setNumero('');
+    setComplemento('');
+    setBairro('');
+    setCidade('');
+    setEstado('');
+    setPontoReferencia('');
+  }, [open, empresaSlug]);
 
   if (!open) return null;
 
   const normalizedPhone = normalizeBrazilianWhatsApp(phoneInput);
-  const cleanPin = cleanPhoneDigits(pinInput).slice(0, 6);
-  const cleanConfirmPin = cleanPhoneDigits(confirmPinInput).slice(0, 6);
 
-  const switchMode = (next: 'login' | 'register') => {
-    if (loading) return;
-    setMode(next);
-    setPinInput('');
-    setConfirmPinInput('');
-    setErrorMsg(null);
-    setMissingMigration(false);
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleCheckPhone = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setMissingMigration(false);
@@ -120,36 +98,27 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
       setErrorMsg('Informe um número de telefone válido com DDD.');
       return;
     }
-    if (cleanPin.length !== 6) {
-      setErrorMsg('Digite seu PIN de 6 dígitos numéricos.');
-      return;
-    }
 
     setPhoneInput(formatBrazilianWhatsAppMask(normalizedPhone));
     setLoading(true);
     try {
-      const res = await loginCustomerWithPin(empresaSlug, normalizedPhone, cleanPin);
+      const res = await loginOrCheckCustomerByPhone(empresaSlug, normalizedPhone);
       if (!res.ok || !res.data) {
-        setErrorMsg(res.error || 'Telefone ou PIN inválido.');
+        setErrorMsg(res.error || 'Não foi possível verificar seu telefone agora.');
         setMissingMigration(Boolean(res.missingMigration));
-        if (res.retryAfterSeconds && res.retryAfterSeconds > 0) {
-          setLockSeconds(res.retryAfterSeconds);
-        }
-        setPinInput('');
         return;
       }
 
-      const account = res.data;
-      if (account.status_vinculo === 'pendente_revisao') {
-        setPendingAccount(account);
-        setMode('pending_review');
+      if (res.data.found) {
+        const account = res.data.account;
+        toast.success(`Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`);
         onAuthenticated(account, normalizedPhone);
+        onClose();
         return;
       }
 
-      toast.success(`Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`);
-      onAuthenticated(account, normalizedPhone);
-      onClose();
+      // Telefone ainda não existe nesta loja -> avança para criar conta
+      setStep('register');
     } finally {
       setLoading(false);
     }
@@ -162,56 +131,52 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
 
     if (normalizedPhone.length < 10) {
       setErrorMsg('Informe um número de telefone válido com DDD.');
+      setStep('phone');
       return;
     }
     if (fullName.trim().length < 2) {
-      setErrorMsg('Informe seu nome completo para criar seu acesso.');
+      setErrorMsg('Informe seu nome completo para criar sua conta.');
       return;
     }
-    if (cleanPin.length !== 6) {
-      setErrorMsg('Crie um PIN de exatamente 6 dígitos numéricos.');
+    if (requiresCep && cep.replace(/\D/g, '').length < 8) {
+      setErrorMsg('Informe um CEP válido com 8 dígitos.');
       return;
     }
-    if (cleanPin !== cleanConfirmPin) {
-      setErrorMsg('A confirmação do PIN não confere.');
-      return;
-    }
-    if (isWeakClientPin(cleanPin, normalizedPhone)) {
-      setErrorMsg(
-        'Escolha um PIN mais seguro (evite números repetidos, sequências como 123456 ou parte do seu telefone).'
-      );
+    if (!endereco.trim() || !bairro.trim() || !cidade.trim()) {
+      setErrorMsg('Preencha Rua/Logradouro, Bairro e Cidade.');
       return;
     }
 
-    setPhoneInput(formatBrazilianWhatsAppMask(normalizedPhone));
+    const finalUf = (estado || inferUfFromCity(cidade) || '').trim().toUpperCase().slice(0, 2);
+
     setLoading(true);
     try {
-      const res = await registerCustomerWithPin(empresaSlug, {
+      const res = await registerCustomerByPhone(empresaSlug, {
         phone: normalizedPhone,
-        pin: cleanPin,
-        confirmPin: cleanConfirmPin,
         nome: fullName.trim(),
-        email: email.trim() || null,
+        endereco: endereco.trim(),
+        numero: numero.trim() || 'S/N',
+        bairro: bairro.trim(),
+        cidade: cidade.trim(),
+        estado: finalUf || null,
+        cep: cep.trim() || null,
+        complemento: complemento.trim() || null,
+        ponto_referencia: pontoReferencia.trim() || null,
+        vendedorId: sellerId || null,
       });
 
       if (!res.ok || !res.data) {
-        setErrorMsg(res.error || 'Não foi possível criar seu acesso agora.');
+        setErrorMsg(res.error || 'Não foi possível criar sua conta agora.');
         setMissingMigration(Boolean(res.missingMigration));
-        if (res.retryAfterSeconds && res.retryAfterSeconds > 0) {
-          setLockSeconds(res.retryAfterSeconds);
-        }
         return;
       }
 
-      const account = res.data;
-      if (account.status_vinculo === 'pendente_revisao') {
-        setPendingAccount(account);
-        setMode('pending_review');
-        onAuthenticated(account, normalizedPhone);
-        return;
-      }
-
-      toast.success('Acesso criado com sucesso!');
+      const { account, alreadyRegistered } = res.data;
+      toast.success(
+        alreadyRegistered
+          ? `Conta encontrada! Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`
+          : `Conta criada! Bem-vindo(a), ${(account.nome || fullName).split(' ')[0]}!`
+      );
       onAuthenticated(account, normalizedPhone);
       onClose();
     } finally {
@@ -219,19 +184,12 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
     }
   };
 
-  const handleLeavePending = () => {
-    if (pendingAccount) {
-      onAuthenticated(pendingAccount, normalizedPhone);
-    }
-    onClose();
-  };
-
   return (
     <div
       className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Acessar Minha Conta com telefone e PIN"
+      aria-label="Entrar na loja"
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) {
           onClose();
@@ -240,14 +198,18 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
     >
       <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-[#EAE5DC] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div
-          className="px-5 py-4 text-white flex items-center justify-between gap-3"
+          className="px-5 py-4 text-white flex items-center justify-between gap-3 shrink-0"
           style={{
             background: `linear-gradient(135deg, ${primaryColor} 0%, ${secondaryColor} 100%)`,
           }}
         >
           <div className="min-w-0">
             <h2 className="text-base font-extrabold leading-tight truncate">
-              {purpose === 'track' ? 'Acompanhar Pedido' : 'Minha Conta'}
+              {step === 'register'
+                ? 'Criar minha conta'
+                : purpose === 'track'
+                  ? 'Acompanhar pedido'
+                  : 'Entrar'}
             </h2>
             <p className="text-xs text-white/85 truncate">{empresaNome}</p>
           </div>
@@ -262,46 +224,10 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
-          {mode !== 'pending_review' && (
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC]">
-              <button
-                type="button"
-                onClick={() => switchMode('login')}
-                disabled={loading}
-                className={`h-9 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                  mode === 'login'
-                    ? 'bg-white text-[#1F2421] shadow-sm'
-                    : 'text-[#5C645E] hover:text-[#1F2421]'
-                }`}
-              >
-                Entrar
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('register')}
-                disabled={loading}
-                className={`h-9 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                  mode === 'register'
-                    ? 'bg-white text-[#1F2421] shadow-sm'
-                    : 'text-[#5C645E] hover:text-[#1F2421]'
-                }`}
-              >
-                Criar acesso
-              </button>
-            </div>
-          )}
-
           {errorMsg && (
             <div className="p-3 rounded-2xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-start gap-2 leading-relaxed">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              <div className="space-y-1">
-                <span>{errorMsg}</span>
-                {lockSeconds > 0 && (
-                  <p className="font-mono font-bold text-rose-900">
-                    Tempo restante: {formatCountdown(lockSeconds)}
-                  </p>
-                )}
-              </div>
+              <span>{errorMsg}</span>
             </div>
           )}
 
@@ -309,25 +235,25 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
             <div className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 text-xs space-y-1 leading-relaxed">
               <p className="font-extrabold">Atualização de banco necessária</p>
               <p>
-                A estrutura segura de autenticação por PIN ainda não foi aplicada no Supabase.
-                Execute o arquivo <code>supabase_migracao_fase2_minha_conta_pin.sql</code> no SQL
-                Editor.
+                Execute o script <code>supabase_migracao_loja_login_telefone.sql</code> no SQL
+                Editor do Supabase para ativar o login e cadastro por telefone.
               </p>
             </div>
           )}
 
-          {mode === 'login' && (
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div className="flex items-start gap-3 p-3 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC]">
+          {step === 'phone' && (
+            <form onSubmit={handleCheckPhone} className="space-y-4">
+              <div className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC]">
                 <div
                   className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0"
                   style={{ backgroundColor: primaryColor }}
                 >
-                  <ShieldCheck className="w-4 h-4" />
+                  <Phone className="w-4 h-4" />
                 </div>
                 <p className="text-xs text-[#4A524C] leading-relaxed">
-                  Acesse com seu telefone e seu PIN de 6 dígitos cadastrado nesta loja. Seus dados e
-                  pedidos ficam protegidos por autenticação segura no servidor.
+                  Digite seu telefone com DDD. Se você já tem conta em{' '}
+                  <strong className="text-[#1F2421]">{empresaNome}</strong>, entra na hora. Se for
+                  sua primeira vez, criamos sua conta em segundos!
                 </p>
               </div>
 
@@ -345,6 +271,7 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
                     type="tel"
                     inputMode="numeric"
                     autoComplete="tel"
+                    autoFocus
                     required
                     value={phoneInput}
                     onChange={(e) => {
@@ -352,109 +279,57 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
                       setPhoneInput(formatBrazilianWhatsAppMask(e.target.value));
                     }}
                     placeholder="(41) 99999-9999"
-                    className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono font-semibold text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                    className="w-full h-12 pl-10 pr-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-base font-mono font-semibold text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
                   />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="customer-auth-pin"
-                  className="block text-xs font-extrabold text-[#1F2421]"
-                >
-                  PIN de 6 dígitos
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-[#8C938E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="customer-auth-pin"
-                    type={showPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    autoComplete="current-password"
-                    maxLength={6}
-                    required
-                    value={pinInput}
-                    onChange={(e) => {
-                      setErrorMsg(null);
-                      setPinInput(cleanPhoneDigits(e.target.value).slice(0, 6));
-                    }}
-                    placeholder="••••••"
-                    className="w-full h-11 pl-10 pr-11 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-base font-mono font-extrabold tracking-[0.3em] text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPin((v) => !v)}
-                    aria-label={showPin ? 'Ocultar PIN' : 'Mostrar PIN'}
-                    className="w-9 h-9 rounded-lg text-[#5C645E] hover:text-[#1F2421] inline-flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
-                  >
-                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
                 </div>
               </div>
 
               <button
                 type="submit"
-                disabled={loading || normalizedPhone.length < 10 || cleanPin.length !== 6 || lockSeconds > 0}
-                className="w-full h-11 rounded-xl text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer shadow-sm transition-opacity hover:opacity-95"
+                disabled={loading || normalizedPhone.length < 10}
+                className="w-full h-12 rounded-xl text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer shadow-sm transition-opacity hover:opacity-95"
                 style={{ backgroundColor: primaryColor }}
               >
-                <KeyRound className="w-4 h-4" />
-                <span>{loading ? 'Entrando...' : 'Entrar'}</span>
+                <LogIn className="w-4 h-4" />
+                <span>{loading ? 'Verificando...' : 'Entrar'}</span>
               </button>
 
-              <div className="pt-1 text-center space-y-2">
-                <p className="text-xs text-[#5C645E]">
-                  Primeiro acesso?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('register')}
-                    disabled={loading}
-                    className="font-extrabold underline underline-offset-2 cursor-pointer hover:opacity-80"
-                    style={{ color: primaryColor }}
-                  >
-                    Criar acesso
-                  </button>
-                </p>
-                <p className="text-[11px] text-[#7A827C] leading-relaxed">
-                  Esqueceu seu PIN ou já tinha conta antiga? Fale com a equipe da loja para validar
-                  seu cadastro com segurança.
-                </p>
-              </div>
+              <p className="text-[11px] text-center text-[#7A827C] leading-relaxed">
+                Sua conta fica vinculada exclusivamente à loja{' '}
+                <strong className="text-[#4A524C]">{empresaNome}</strong>.
+              </p>
             </form>
           )}
 
-          {mode === 'register' && (
+          {step === 'register' && (
             <form onSubmit={handleRegister} className="space-y-3.5">
-              <div className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] text-xs text-[#4A524C] leading-relaxed">
-                Cadastre seu telefone e crie um PIN numérico de 6 dígitos para acessar sua área
-                pessoal nesta loja.
+              <div className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#7A827C]">
+                    Telefone informado
+                  </p>
+                  <p className="text-sm font-mono font-extrabold text-[#1F2421] truncate">
+                    {formatBrazilianWhatsAppMask(normalizedPhone)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('phone');
+                    setErrorMsg(null);
+                  }}
+                  disabled={loading}
+                  className="h-8 px-2.5 rounded-lg border border-[#DDD6C9] bg-white hover:bg-[#F5F1EA] text-[11px] font-bold text-[#1F2421] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  <span>Trocar</span>
+                </button>
               </div>
 
-              <div className="space-y-1">
-                <label
-                  htmlFor="customer-reg-phone"
-                  className="block text-xs font-extrabold text-[#1F2421]"
-                >
-                  Telefone / WhatsApp com DDD *
-                </label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-[#8C938E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="customer-reg-phone"
-                    type="tel"
-                    inputMode="numeric"
-                    autoComplete="tel"
-                    required
-                    value={phoneInput}
-                    onChange={(e) => {
-                      setErrorMsg(null);
-                      setPhoneInput(formatBrazilianWhatsAppMask(e.target.value));
-                    }}
-                    placeholder="(41) 99999-9999"
-                    className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono font-semibold text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
-                  />
-                </div>
-              </div>
+              <p className="text-xs text-[#4A524C] leading-relaxed">
+                Não encontramos esse número em <strong className="text-[#1F2421]">{empresaNome}</strong>.
+                Complete seu nome e endereço para criar sua conta e já entrar:
+              </p>
 
               <div className="space-y-1">
                 <label
@@ -469,6 +344,7 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
                     id="customer-reg-name"
                     type="text"
                     autoComplete="name"
+                    autoFocus
                     required
                     maxLength={120}
                     value={fullName}
@@ -482,153 +358,149 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label
-                  htmlFor="customer-reg-email"
-                  className="block text-xs font-extrabold text-[#1F2421]"
-                >
-                  E-mail <span className="font-normal text-[#5C645E]">(opcional)</span>
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-[#8C938E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="customer-reg-email"
-                    type="email"
-                    autoComplete="email"
-                    maxLength={180}
-                    value={email}
-                    onChange={(e) => {
-                      setErrorMsg(null);
-                      setEmail(e.target.value);
-                    }}
-                    placeholder="voce@exemplo.com"
-                    className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
-                  />
-                </div>
+              <div className="pt-1 flex items-center gap-1.5 text-xs font-extrabold text-[#1F2421]">
+                <MapPin className="w-3.5 h-3.5" style={{ color: primaryColor }} />
+                <span>Endereço de entrega</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label
-                    htmlFor="customer-reg-pin"
-                    className="block text-xs font-extrabold text-[#1F2421]"
-                  >
-                    Criar PIN (6 dígitos) *
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="customer-reg-pin"
-                      type={showPin ? 'text' : 'password'}
-                      inputMode="numeric"
-                      autoComplete="new-password"
-                      maxLength={6}
-                      required
-                      value={pinInput}
-                      onChange={(e) => {
-                        setErrorMsg(null);
-                        setPinInput(cleanPhoneDigits(e.target.value).slice(0, 6));
-                      }}
-                      placeholder="••••••"
-                      className="w-full h-11 px-3 pr-10 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-base font-mono font-extrabold tracking-[0.25em] text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPin((v) => !v)}
-                      aria-label={showPin ? 'Ocultar PIN' : 'Mostrar PIN'}
-                      className="w-8 h-8 rounded-lg text-[#5C645E] hover:text-[#1F2421] inline-flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
-                    >
-                      {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="customer-reg-confirm-pin"
-                    className="block text-xs font-extrabold text-[#1F2421]"
-                  >
-                    Confirmar PIN *
+              <div className="grid grid-cols-12 gap-2.5">
+                <div className="col-span-8 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Rua / Logradouro *
                   </label>
                   <input
-                    id="customer-reg-confirm-pin"
-                    type={showPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    maxLength={6}
+                    type="text"
                     required
-                    value={confirmPinInput}
-                    onChange={(e) => {
-                      setErrorMsg(null);
-                      setConfirmPinInput(cleanPhoneDigits(e.target.value).slice(0, 6));
-                    }}
-                    placeholder="••••••"
-                    className="w-full h-11 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-base font-mono font-extrabold tracking-[0.25em] text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                    autoComplete="street-address"
+                    value={endereco}
+                    onChange={(e) => setEndereco(e.target.value)}
+                    placeholder="Ex.: Rua das Flores"
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  />
+                </div>
+                <div className="col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">Número *</label>
+                  <input
+                    type="text"
+                    required
+                    value={numero}
+                    onChange={(e) => setNumero(e.target.value)}
+                    placeholder="123"
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
                   />
                 </div>
               </div>
 
-              <p className="text-[11px] text-[#7A827C] leading-relaxed">
-                Evite PINs fáceis como 123456, dígitos repetidos ou parte do seu telefone.
-              </p>
+              <div className="grid grid-cols-12 gap-2.5">
+                <div className="col-span-6 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">Bairro *</label>
+                  <input
+                    type="text"
+                    required
+                    value={bairro}
+                    onChange={(e) => setBairro(e.target.value)}
+                    placeholder="Ex.: Centro"
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  />
+                </div>
+                <div className="col-span-6 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Complemento <span className="font-normal text-[#7A827C]">(opc.)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={complemento}
+                    onChange={(e) => setComplemento(e.target.value)}
+                    placeholder="Apto, casa..."
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2.5">
+                <div className="col-span-8 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">Cidade *</label>
+                  <input
+                    type="text"
+                    required
+                    list="customer-reg-cities"
+                    value={cidade}
+                    onChange={(e) => {
+                      setCidade(e.target.value);
+                      const uf = inferUfFromCity(e.target.value);
+                      if (uf) setEstado(uf);
+                    }}
+                    placeholder="Ex.: Curitiba"
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  />
+                  <datalist id="customer-reg-cities">
+                    {COMMON_CITIES.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">UF</label>
+                  <select
+                    value={estado}
+                    onChange={(e) => setEstado(e.target.value)}
+                    className="w-full h-10 px-2 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-semibold text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  >
+                    <option value="">UF</option>
+                    {BRAZIL_UFS.map((uf) => (
+                      <option key={uf} value={uf}>
+                        {uf}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2.5">
+                <div className="col-span-5 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    CEP {requiresCep ? '*' : <span className="font-normal text-[#7A827C]">(opc.)</span>}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required={requiresCep}
+                    value={cep}
+                    onChange={(e) => setCep(formatCepMask(e.target.value))}
+                    placeholder="00000-000"
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  />
+                </div>
+                <div className="col-span-7 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Ponto de ref. <span className="font-normal text-[#7A827C]">(opc.)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={pontoReferencia}
+                    onChange={(e) => setPontoReferencia(e.target.value)}
+                    placeholder="Perto do mercado..."
+                    className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                  />
+                </div>
+              </div>
 
               <button
                 type="submit"
                 disabled={
                   loading ||
-                  normalizedPhone.length < 10 ||
                   fullName.trim().length < 2 ||
-                  cleanPin.length !== 6 ||
-                  cleanConfirmPin.length !== 6 ||
-                  lockSeconds > 0
+                  !endereco.trim() ||
+                  !bairro.trim() ||
+                  !cidade.trim()
                 }
-                className="w-full h-11 rounded-xl text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer shadow-sm transition-opacity hover:opacity-95"
+                className="w-full h-12 rounded-xl text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer shadow-sm transition-opacity hover:opacity-95 mt-1"
                 style={{ backgroundColor: primaryColor }}
               >
                 <UserPlus className="w-4 h-4" />
-                <span>{loading ? 'Criando acesso...' : 'Criar acesso'}</span>
+                <span>{loading ? 'Criando conta...' : 'Criar conta e entrar'}</span>
               </button>
-
-              <p className="text-center text-xs text-[#5C645E]">
-                Já possui acesso?{' '}
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  disabled={loading}
-                  className="font-extrabold underline underline-offset-2 cursor-pointer hover:opacity-80"
-                  style={{ color: primaryColor }}
-                >
-                  Entrar
-                </button>
-              </p>
             </form>
-          )}
-
-          {mode === 'pending_review' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50 text-amber-950 text-xs space-y-2 leading-relaxed">
-                <p className="font-extrabold text-sm">
-                  Confirmação necessária pela loja
-                </p>
-                <p>
-                  Seu acesso com PIN foi criado. Por segurança, identificamos um cadastro anterior
-                  associado a este número e <strong>não vinculamos o histórico automaticamente</strong>{' '}
-                  para proteger seus dados.
-                </p>
-                <p>
-                  A equipe da loja poderá confirmar seu vínculo para liberar o histórico de
-                  pedidos. Enquanto isso, você pode continuar comprando normalmente.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleLeavePending}
-                className="w-full h-11 rounded-xl text-white text-sm font-extrabold cursor-pointer"
-                style={{ backgroundColor: primaryColor }}
-              >
-                Ir para Minha Conta
-              </button>
-            </div>
           )}
         </div>
       </div>

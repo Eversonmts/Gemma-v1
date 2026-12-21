@@ -431,7 +431,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
               <span className="font-mono font-semibold">{formattedPhone}</span>
               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 rounded-full">
                 <ShieldCheck className="w-3 h-3" />
-                Verificado
+                {account.auth_metodo === 'telefone_simples' ? 'Conectado' : 'Verificado'}
               </span>
             </p>
             <p className="text-[11px] text-[#7A827C] mt-0.5 truncate">{empresaNome}</p>
@@ -488,7 +488,9 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
             <div>
               <h2 className="text-sm font-extrabold text-[#1F2421]">Dados pessoais</h2>
               <p className="text-xs text-[#5C645E]">
-                Seu telefone identifica seu acesso por PIN nesta loja e não pode ser alterado manualmente.
+                {account.auth_metodo === 'telefone_simples'
+                  ? 'Seu telefone identifica sua conta nesta loja e não pode ser alterado manualmente.'
+                  : 'Seu telefone identifica seu acesso por PIN nesta loja e não pode ser alterado manualmente.'}
               </p>
             </div>
 
@@ -547,7 +549,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
           </form>
         )}
 
-        {activeTab === 'perfil' && (
+        {activeTab === 'perfil' && account.auth_metodo === 'pin_local' && (
           <form
             onSubmit={handleChangePin}
             className="bg-white border border-[#EAE5DC] rounded-3xl p-5 space-y-3.5 shadow-[0_2px_10px_rgba(31,36,33,0.04)]"
