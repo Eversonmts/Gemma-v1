@@ -91,6 +91,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima',
+  remarcar: 'Remarcar',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
@@ -99,7 +100,8 @@ const STATUS_BADGE_TONE: Record<OrderStatus, BadgeTone> = {
   analise: 'warning',
   pendente: 'warning',
   em_rota: 'info',
-  proxima: 'purple',
+  proxima: 'warning',
+  remarcar: 'warning',
   entregue: 'success',
   cancelado: 'danger',
 };
@@ -438,6 +440,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       pendente: 0,
       em_rota: 0,
       proxima: 0,
+      remarcar: 0,
       entregue: 0,
       cancelado: 0,
       fiado: 0,
@@ -447,6 +450,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       else if (o.status === 'pendente') counts.pendente += 1;
       else if (o.status === 'em_rota') counts.em_rota += 1;
       else if (o.status === 'proxima') counts.proxima += 1;
+      else if (o.status === 'remarcar') counts.remarcar += 1;
       else if (o.status === 'entregue') counts.entregue += 1;
       else if (o.status === 'cancelado') counts.cancelado += 1;
       if (o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado') {
@@ -462,8 +466,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
       if (statusFilter === 'analise' && o.status !== 'analise') return false;
       if (statusFilter === 'pendente' && o.status !== 'pendente') return false;
-      if (statusFilter === 'em_rota' && o.status !== 'em_rota') return false;
+      if (statusFilter === 'em_rota' && o.status !== 'em_rota' && o.status !== 'proxima') return false;
       if (statusFilter === 'proxima' && o.status !== 'proxima') return false;
+      if (statusFilter === 'remarcar' && o.status !== 'remarcar') return false;
       if (statusFilter === 'entregue' && o.status !== 'entregue') return false;
       if (statusFilter === 'cancelado' && o.status !== 'cancelado') return false;
       if (statusFilter === 'fiado' && !isFiado) return false;
@@ -574,7 +579,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 { id: 'todos', label: 'Todos' },
                 { id: 'pendente', label: 'Pendentes' },
                 { id: 'em_rota', label: 'Em Rota' },
-                { id: 'proxima', label: 'Próxima' },
+                { id: 'remarcar', label: 'Remarcar' },
                 { id: 'entregue', label: 'Entregues' },
                 { id: 'cancelado', label: 'Cancelados' },
                 { id: 'fiado', label: 'Fiado' },
@@ -934,7 +939,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       >
                         <option value="pendente">Pendente</option>
                         <option value="em_rota">Em Rota</option>
-                        <option value="proxima">Próxima</option>
+                        <option value="proxima">Próxima Entrega</option>
+                        <option value="remarcar">Remarcar</option>
                         <option value="entregue">Entregue</option>
                         <option value="cancelado">Cancelado</option>
                       </select>

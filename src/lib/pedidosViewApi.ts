@@ -39,7 +39,7 @@ export async function fetchPedidosCompletos(
     orderBy = 'queue',
   } = options;
 
-  const applyFiltersAndOrder = (q: any) => {
+  const applyFiltersAndOrder = (q: any, sortCol: 'ordem_rota' | 'ordem_entrega' = 'ordem_rota') => {
     let query = q;
     if (vendedorId) query = query.eq('vendedor_id', vendedorId);
     if (entregadorId) query = query.eq('entregador_id', entregadorId);
@@ -51,15 +51,26 @@ export async function fetchPedidosCompletos(
       query = query.order('created_at', { ascending: false });
     } else {
       query = query
-        .order('ordem_entrega', { ascending: true, nullsFirst: false })
+        .order(sortCol, { ascending: true, nullsFirst: false })
         .order('created_at', { ascending: true });
     }
     return query.limit(limit);
   };
 
-  const viewRes = await applyFiltersAndOrder(
-    supabase.from('vw_pedidos_completos').select('*')
+  let viewRes = await applyFiltersAndOrder(
+    supabase.from('vw_pedidos_completos').select('*'),
+    'ordem_rota'
   );
+  if (
+    viewRes.error &&
+    orderBy === 'queue' &&
+    String(viewRes.error.message || '').toLowerCase().includes('ordem_rota')
+  ) {
+    viewRes = await applyFiltersAndOrder(
+      supabase.from('vw_pedidos_completos').select('*'),
+      'ordem_entrega'
+    );
+  }
 
   if (!viewRes.error && viewRes.data) {
     const rawRows = viewRes.data as Record<string, any>[];
@@ -180,13 +191,28 @@ export async function fetchPedidosCompletos(
   }
 
   // Fallback only if vw_pedidos_completos is unavailable in this environment
-  const fallbackRes = await applyFiltersAndOrder(
+  let fallbackRes = await applyFiltersAndOrder(
     supabase
       .from('pedidos')
       .select(
         '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
-      )
+      ),
+    'ordem_rota'
   );
+  if (
+    fallbackRes.error &&
+    orderBy === 'queue' &&
+    String(fallbackRes.error.message || '').toLowerCase().includes('ordem_rota')
+  ) {
+    fallbackRes = await applyFiltersAndOrder(
+      supabase
+        .from('pedidos')
+        .select(
+          '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
+        ),
+      'ordem_entrega'
+    );
+  }
 
   return {
     data: ((fallbackRes.data || []) as unknown as Pedido[]).map((p) => ({

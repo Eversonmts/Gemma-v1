@@ -26,6 +26,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima Entrega',
+  remarcar: 'Remarcar',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };

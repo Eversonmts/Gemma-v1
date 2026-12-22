@@ -40,6 +40,12 @@ export interface OrderCancelTransitionOptions {
   canceladoEm?: string | null;
 }
 
+export interface OrderRescheduleTransitionOptions {
+  motivoRemarcacao?: string | null;
+  novaDataEntrega?: string | null;
+  remarcadoEm?: string | null;
+}
+
 function aggregateRootUnits(
   items: PedidoItem[],
   allProducts: Produto[]
@@ -65,7 +71,8 @@ export async function transitionOrderStatus(
   nextStatus: OrderStatus,
   currentUser?: UsuarioEquipe | null,
   completionOptions?: OrderCompletionTransitionOptions,
-  cancelOptions?: OrderCancelTransitionOptions
+  cancelOptions?: OrderCancelTransitionOptions,
+  rescheduleOptions?: OrderRescheduleTransitionOptions
 ): Promise<{
   ok: boolean;
   alreadyReconciled?: boolean;
@@ -344,6 +351,16 @@ export async function transitionOrderStatus(
       ? cancelOptions?.canceladoEm || new Date().toISOString()
       : null;
 
+    const willReschedule = nextStatus === 'remarcar';
+    const wasRescheduled = order.status === 'remarcar';
+    const cleanRescheduleReason = willReschedule
+      ? String(rescheduleOptions?.motivoRemarcacao || '').trim() || null
+      : null;
+    const cleanRescheduleDate =
+      willReschedule && rescheduleOptions?.novaDataEntrega
+        ? extractLocalISODate(rescheduleOptions.novaDataEntrega) || null
+        : null;
+
     const updatePayload: Record<string, any> = {
       status: nextStatus,
       ...(wasDelivered ? { entregue_em: null } : {}),
@@ -364,26 +381,68 @@ export async function transitionOrderStatus(
       updatePayload.cancelado_em = null;
     }
 
+    if (willReschedule) {
+      if (cleanRescheduleReason) {
+        updatePayload.motivo_remarcacao = cleanRescheduleReason;
+      }
+      updatePayload.remarcado_em =
+        rescheduleOptions?.remarcadoEm || new Date().toISOString();
+      if (cleanRescheduleDate) {
+        updatePayload.data_entrega = cleanRescheduleDate;
+      }
+    } else if (wasRescheduled && nextStatus === 'pendente') {
+      updatePayload.motivo_remarcacao = null;
+      updatePayload.remarcado_em = null;
+    }
+
+    if (nextStatus === 'proxima') {
+      updatePayload.is_proxima = true;
+    } else if (order.status === 'proxima') {
+      updatePayload.is_proxima = false;
+    }
+
     let { error: statusErr } = await supabase
       .from('pedidos')
       .update(updatePayload)
       .eq('id', order.id);
 
-    // Fallback seguro caso o constraint de status_pagamento ou colunas extras ainda não existam
-    if (statusErr && (willCancel || wasCanceled)) {
+    // Fallback seguro caso colunas extras ainda não existam na tabela pedidos
+    if (statusErr) {
       const errMsg = String(statusErr.message || '').toLowerCase();
       const missingCancelCol =
         errMsg.includes('motivo_cancelamento') ||
         errMsg.includes('cancelado_por') ||
         errMsg.includes('cancelado_em');
+      const missingRescheduleCol =
+        errMsg.includes('motivo_remarcacao') || errMsg.includes('remarcado_em');
+      const missingProximaCol = errMsg.includes('is_proxima');
       const badPayStatus = errMsg.includes('status_pagamento');
 
-      if (missingCancelCol || badPayStatus) {
+      if (
+        missingCancelCol ||
+        missingRescheduleCol ||
+        missingProximaCol ||
+        badPayStatus
+      ) {
         const retryPayload: Record<string, any> = { ...updatePayload };
         if (missingCancelCol) {
           delete retryPayload.motivo_cancelamento;
           delete retryPayload.cancelado_por;
           delete retryPayload.cancelado_em;
+        }
+        if (missingRescheduleCol) {
+          delete retryPayload.motivo_remarcacao;
+          delete retryPayload.remarcado_em;
+          if (willReschedule && cleanRescheduleReason) {
+            const baseObs = (order.observacoes || '').trim();
+            const tag = `[Remarcar: ${cleanRescheduleReason}]`;
+            if (!baseObs.includes(tag)) {
+              retryPayload.observacoes = baseObs ? `${baseObs}\n${tag}` : tag;
+            }
+          }
+        }
+        if (missingProximaCol) {
+          delete retryPayload.is_proxima;
         }
         if (badPayStatus) {
           delete retryPayload.status_pagamento;
@@ -404,6 +463,12 @@ export async function transitionOrderStatus(
       const auditChanges = [formatStatusTransitionChange(order.status, nextStatus)];
       if (willCancel && cleanReason) {
         auditChanges.push(`Motivo do cancelamento: ${cleanReason}`);
+      }
+      if (willReschedule && cleanRescheduleReason) {
+        auditChanges.push(`Motivo da remarcação: ${cleanRescheduleReason}`);
+      }
+      if (willReschedule && cleanRescheduleDate) {
+        auditChanges.push(`Nova data: ${formatarDataBR(cleanRescheduleDate)}`);
       }
       const auditRes = await recordAuditLog({
         currentUser,
@@ -611,4 +676,58 @@ export async function updateOrderDeliveryDate(
   }
 
   return { ok: true, dataEntrega: cleanDate };
+}
+
+/**
+ * Persiste a ordem da rota na coluna `ordem_rota` da tabela `public.pedidos`
+ * (com fallback seguro para `ordem_entrega` / RPC `reordenar_pedidos_entrega`).
+ */
+export async function persistRouteOrderInSupabase(
+  orderedIds: string[]
+): Promise<{ ok: boolean; error?: SupabaseErrorState }> {
+  if (orderedIds.length === 0) return { ok: true };
+
+  try {
+    const updates = orderedIds.map((id, idx) =>
+      supabase
+        .from('pedidos')
+        .update({ ordem_rota: idx + 1 })
+        .eq('id', id)
+    );
+    const results = await Promise.all(updates);
+    const firstError = results.find((r) => r.error)?.error || null;
+
+    if (!firstError) {
+      return { ok: true };
+    }
+
+    const msg = String(firstError.message || '').toLowerCase();
+    if (msg.includes('ordem_rota')) {
+      const rpcRes = await supabase.rpc('reordenar_pedidos_entrega', {
+        p_ids: orderedIds,
+      });
+      if (!rpcRes.error) return { ok: true };
+
+      const fallbackResults = await Promise.all(
+        orderedIds.map((id, idx) =>
+          supabase
+            .from('pedidos')
+            .update({ ordem_entrega: idx + 1 })
+            .eq('id', id)
+        )
+      );
+      const fallbackErr = fallbackResults.find((r) => r.error)?.error || null;
+      if (fallbackErr) {
+        return { ok: false, error: extractSupabaseError(fallbackErr) };
+      }
+      return { ok: true };
+    }
+
+    return { ok: false, error: extractSupabaseError(firstError) };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao salvar ordem da rota'),
+    };
+  }
 }

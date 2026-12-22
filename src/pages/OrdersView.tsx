@@ -41,6 +41,7 @@ import {
 import { recordAuditLog } from '../lib/auditLog';
 import {
   deleteOrderWithReversal,
+  persistRouteOrderInSupabase,
   transitionOrderStatus,
   updateOrderDeliveryDate,
 } from '../lib/orderTransitions';
@@ -67,6 +68,10 @@ import {
 import { notificarEventoPedido } from '../lib/notifications';
 import { ChangeDeliveryDateModal } from '../components/ChangeDeliveryDateModal';
 import { CancelOrderModal } from '../components/CancelOrderModal';
+import {
+  RescheduleOrderModal,
+  RescheduleOrderSubmission,
+} from '../components/RescheduleOrderModal';
 import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 import {
   OrderCompletionModal,
@@ -108,33 +113,38 @@ interface SellerOption {
 }
 
 const STATUS_TABS: { key: OrderStatus; label: string; shortLabel: string }[] = [
-  { key: 'analise', label: 'Análise', shortLabel: 'Análise' },
+  { key: 'analise', label: 'Em Análise', shortLabel: 'Análise' },
   { key: 'pendente', label: 'Pendentes', shortLabel: 'Pendentes' },
   { key: 'em_rota', label: 'Em Rota', shortLabel: 'Em Rota' },
-  { key: 'proxima', label: 'Próxima', shortLabel: 'Próxima' },
-  { key: 'entregue', label: 'Finalizados', shortLabel: 'Finalizados' },
+  { key: 'remarcar', label: 'Remarcar', shortLabel: 'Remarcar' },
+  { key: 'entregue', label: 'Entregues', shortLabel: 'Entregues' },
   { key: 'cancelado', label: 'Cancelados', shortLabel: 'Cancelados' },
 ];
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
-  analise: 'Análise',
+  analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
-  proxima: 'Próxima',
+  proxima: 'Próxima Entrega',
+  remarcar: 'Remarcar',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
 
+function getOrderQueueRank(order: Pedido): number {
+  if (order.ordem_rota !== null && order.ordem_rota !== undefined) {
+    return Number(order.ordem_rota);
+  }
+  if (order.ordem_entrega !== null && order.ordem_entrega !== undefined) {
+    return Number(order.ordem_entrega);
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
 function sortOrdersByQueue(list: Pedido[]): Pedido[] {
   return [...list].sort((a, b) => {
-    const oa =
-      a.ordem_entrega !== null && a.ordem_entrega !== undefined
-        ? Number(a.ordem_entrega)
-        : Number.MAX_SAFE_INTEGER;
-    const ob =
-      b.ordem_entrega !== null && b.ordem_entrega !== undefined
-        ? Number(b.ordem_entrega)
-        : Number.MAX_SAFE_INTEGER;
+    const oa = getOrderQueueRank(a);
+    const ob = getOrderQueueRank(b);
     if (oa !== ob) return oa - ob;
     return (a.created_at || '').localeCompare(b.created_at || '');
   });
@@ -265,7 +275,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [locationFilter, setLocationFilter] = useState<string>('');
   const [locationSearchFilter, setLocationSearchFilter] = useState<string>('');
   const [driverFilter, setDriverFilter] = useState<string>('');
-  const [sortByRegion, setSortByRegion] = useState<boolean>(true);
+  const [sortByRegion, setSortByRegion] = useState<boolean>(false);
   const [calendarDateFilter, setCalendarDateFilterState] = useState<string | null>(
     externalDateFilter ?? null
   );
@@ -315,6 +325,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [cancelingOrder, setCancelingOrder] = useState<Pedido | null>(null);
   const [cancelSaving, setCancelSaving] = useState(false);
   const [cancelError, setCancelError] = useState<SupabaseErrorState | null>(null);
+  const [reschedulingOrder, setReschedulingOrder] = useState<Pedido | null>(null);
+  const [rescheduleSaving, setRescheduleSaving] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState<SupabaseErrorState | null>(null);
   const [editingDateOrder, setEditingDateOrder] = useState<Pedido | null>(null);
   const [dateSaving, setDateSaving] = useState(false);
   const [dateError, setDateError] = useState<SupabaseErrorState | null>(null);
@@ -327,19 +340,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     templateKey: WhatsAppTemplateKey;
   } | null>(null);
 
-  // Drag-and-drop state & refs
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const filterDrawerRef = useRef<HTMLDivElement | null>(null);
   const ordersSnapshotRef = useRef<Pedido[]>([]);
   const ordersRef = useRef<Pedido[]>([]);
   const hasLoadedOnceRef = useRef(false);
   ordersRef.current = orders;
-
-  const registerCardRef = useCallback((id: string, el: HTMLDivElement | null) => {
-    if (el) cardRefs.current.set(id, el);
-    else cardRefs.current.delete(id);
-  }, []);
 
   useEffect(() => {
     if (isDriver) {
@@ -513,7 +518,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     } else {
       setCalendarDateFilter(null);
     }
-    setQueueFilter(statusFocus.status);
+    setQueueFilter(statusFocus.status === 'proxima' ? 'em_rota' : statusFocus.status);
   }, [statusFocus?.key, statusFocus?.status, statusFocus?.dateMode, setCalendarDateFilter]);
 
   const driverNameMap = useMemo(() => {
@@ -629,7 +634,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         order.status === 'analise' ||
         order.status === 'pendente' ||
         order.status === 'em_rota' ||
-        order.status === 'proxima';
+        order.status === 'proxima' ||
+        order.status === 'remarcar';
 
       if (calendarDateFilter) {
         if (order.status === 'entregue') {
@@ -755,11 +761,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       pendente: 0,
       em_rota: 0,
       proxima: 0,
+      remarcar: 0,
       entregue: 0,
       cancelado: 0,
     };
     for (const o of filteredBaseOrders) {
-      map[o.status] = (map[o.status] || 0) + 1;
+      if (o.status === 'proxima') {
+        map.em_rota += 1;
+        map.proxima += 1;
+      } else {
+        map[o.status] = (map[o.status] || 0) + 1;
+      }
     }
     return map;
   }, [filteredBaseOrders]);
@@ -790,17 +802,21 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
 
     const sortGroup = (items: Pedido[]) =>
-      sortByRegion ? [...items].sort(compareOrdersByCityAndBairro) : items;
+      sortByRegion ? [...items].sort(compareOrdersByCityAndBairro) : sortOrdersByQueue(items);
 
     const groups: PendingDateGroup[] = [];
 
     if (overdue.length > 0) {
       const sortedOverdue = [...overdue].sort((a, b) => {
+        if (!sortByRegion) {
+          const rankDiff = getOrderQueueRank(a) - getOrderQueueRank(b);
+          if (rankDiff !== 0) return rankDiff;
+        }
         const da = extractLocalISODate(a.data_entrega);
         const db = extractLocalISODate(b.data_entrega);
         const cmp = da.localeCompare(db);
         if (cmp !== 0) return cmp;
-        return sortByRegion ? compareOrdersByCityAndBairro(a, b) : 0;
+        return sortByRegion ? compareOrdersByCityAndBairro(a, b) : (a.created_at || '').localeCompare(b.created_at || '');
       });
       groups.push({
         key: 'overdue',
@@ -856,6 +872,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     if (queueFilter === 'pendente') {
       return pendingDateGroups.flatMap((g) => g.orders);
     }
+    if (queueFilter === 'em_rota') {
+      const list = filteredBaseOrders.filter(
+        (o) => o.status === 'em_rota' || o.status === 'proxima'
+      );
+      const sorted = sortByRegion
+        ? [...list].sort(compareOrdersByCityAndBairro)
+        : sortOrdersByQueue(list);
+      // Mantém o pedido marcado como 'Próxima' sempre no topo (posição #1)
+      return [...sorted].sort((a, b) => {
+        const aProx = a.status === 'proxima' ? 0 : 1;
+        const bProx = b.status === 'proxima' ? 0 : 1;
+        return aProx - bProx;
+      });
+    }
     const list = filteredBaseOrders.filter((o) => o.status === queueFilter);
     if (queueFilter === 'entregue') {
       return [...list].sort((a, b) => {
@@ -868,14 +898,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         );
       });
     }
-    if (queueFilter === 'analise') {
+    if (queueFilter === 'analise' || queueFilter === 'cancelado') {
       return [...list].sort((a, b) =>
         (b.created_at || '').localeCompare(a.created_at || '')
       );
     }
-    if (queueFilter === 'cancelado') {
+    if (queueFilter === 'remarcar') {
       return [...list].sort((a, b) =>
-        (b.created_at || '').localeCompare(a.created_at || '')
+        (b.remarcado_em || b.updated_at || b.created_at || '').localeCompare(
+          a.remarcado_em || a.updated_at || a.created_at || ''
+        )
       );
     }
     return sortByRegion ? [...list].sort(compareOrdersByCityAndBairro) : list;
@@ -903,109 +935,168 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     setSearch('');
   };
 
-  // Drag-and-drop pointer handling
-  const persistQueueOrder = useCallback(async (orderedAllOrders: Pedido[]) => {
-    const activeIds = orderedAllOrders
-      .filter(
-        (o) => o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
-      )
-      .map((o) => o.id);
+  // Arrow-based reordering (replaces drag-and-drop) persisted in `ordem_rota`
+  const handleMoveOrder = useCallback(
+    async (orderId: string, direction: 'up' | 'down') => {
+      if (queueFilter !== 'pendente' && queueFilter !== 'em_rota') return;
 
-    if (activeIds.length <= 1) return;
+      const list = [...visibleOrders];
+      const currentIdx = list.findIndex((o) => o.id === orderId);
+      if (currentIdx === -1) return;
 
-    const { error } = await supabase.rpc('reordenar_pedidos_entrega', {
-      p_ids: activeIds,
-    });
+      const targetIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+      if (targetIdx < 0 || targetIdx >= list.length) return;
 
-    if (error) {
-      setOrders(ordersSnapshotRef.current);
-      setSupabaseError(extractSupabaseError(error));
+      // Na aba Em Rota, impede que outro pedido passe na frente do pedido marcado como 'Próxima'
+      if (
+        queueFilter === 'em_rota' &&
+        (list[currentIdx].status === 'proxima' ||
+          list[targetIdx].status === 'proxima')
+      ) {
+        return;
+      }
+
+      const prevOrders = ordersRef.current;
+      ordersSnapshotRef.current = prevOrders;
+
+      if (sortByRegion) {
+        setSortByRegion(false);
+      }
+
+      const [moved] = list.splice(currentIdx, 1);
+      list.splice(targetIdx, 0, moved);
+
+      const rankById = new Map<string, number>();
+      list.forEach((item, idx) => {
+        rankById.set(item.id, idx + 1);
+      });
+
+      // Atualiza imediatamente a ordem visual (#1, #2, ...)
+      setOrders((prev) =>
+        sortOrdersByQueue(
+          prev.map((item) =>
+            rankById.has(item.id)
+              ? {
+                  ...item,
+                  ordem_rota: rankById.get(item.id)!,
+                  ordem_entrega: rankById.get(item.id)!,
+                }
+              : item
+          )
+        )
+      );
+
+      const res = await persistRouteOrderInSupabase(list.map((o) => o.id));
+      if (!res.ok) {
+        setOrders(prevOrders);
+        if (res.error) setSupabaseError(res.error);
+        return;
+      }
+
+      toast.success('Posição na rota atualizada!', { id: 'queue-reorder-ok' });
+    },
+    [queueFilter, visibleOrders, sortByRegion]
+  );
+
+  // Marca / desmarca um único pedido como 'Próxima Entrega' no topo (#1) de Em Rota
+  const handleToggleProxima = useCallback(
+    async (order: Pedido) => {
+      const prevOrders = ordersRef.current;
+      const wasAlreadyProxima = order.status === 'proxima';
+
+      setUpdatingId(order.id);
+      setSupabaseError(null);
+      setOpenMenuOrderId(null);
+
+      try {
+        if (wasAlreadyProxima) {
+          const res = await transitionOrderStatus(order, 'em_rota', currentUser);
+          if (!res.ok) {
+            if (res.error) setSupabaseError(res.error);
+            return;
+          }
+          toast.success('Destaque de Próxima Entrega removido.');
+          await loadOrders();
+          onOrderUpdated();
+          return;
+        }
+
+        // Remove o destaque de qualquer outro pedido que esteja como 'proxima'
+        const otherProximas = prevOrders.filter(
+          (o) => o.id !== order.id && o.status === 'proxima'
+        );
+        for (const other of otherProximas) {
+          await transitionOrderStatus(other, 'em_rota', currentUser);
+        }
+
+        // Marca este pedido como 'proxima'
+        const res = await transitionOrderStatus(order, 'proxima', currentUser);
+        if (!res.ok) {
+          if (res.error) setSupabaseError(res.error);
+          return;
+        }
+
+        // Coloca este pedido no topo (#1) de Em Rota e persiste ordem_rota
+        const emRotaOthers = sortOrdersByQueue(
+          prevOrders.filter(
+            (o) =>
+              o.id !== order.id &&
+              (o.status === 'em_rota' || o.status === 'proxima')
+          )
+        );
+        const nextOrderedIds = [order.id, ...emRotaOthers.map((o) => o.id)];
+        await persistRouteOrderInSupabase(nextOrderedIds);
+
+        toast.success(`⭐ ${order.cliente_nome} marcada como PRÓXIMA ENTREGA!`);
+        openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');
+        await loadOrders();
+        onOrderUpdated();
+      } finally {
+        setUpdatingId(null);
+      }
+    },
+    [currentUser, loadOrders, onOrderUpdated, openWhatsAppPreview]
+  );
+
+  // Confirmação do modal Remarcar
+  const handleConfirmReschedule = async (submission: RescheduleOrderSubmission) => {
+    if (!reschedulingOrder || rescheduleSaving) return;
+
+    const targetOrder = reschedulingOrder;
+    setRescheduleSaving(true);
+    setRescheduleError(null);
+    setUpdatingId(targetOrder.id);
+
+    const res = await transitionOrderStatus(
+      targetOrder,
+      'remarcar',
+      currentUser,
+      undefined,
+      undefined,
+      {
+        motivoRemarcacao: submission.motivo || null,
+        novaDataEntrega: submission.novaDataEntrega || null,
+        remarcadoEm: new Date().toISOString(),
+      }
+    );
+
+    setRescheduleSaving(false);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setRescheduleError(res.error);
       return;
     }
 
-    toast.success('Ordem da fila salva', { id: 'queue-reorder-ok' });
-  }, []);
-
-
-
-  const handleStartDrag = useCallback((orderId: string, _clientY: number) => {
-    ordersSnapshotRef.current = ordersRef.current;
+    setReschedulingOrder(null);
     setOpenMenuOrderId(null);
-    setDraggingId(orderId);
-  }, []);
+    setExpandedOrderId((prev) => (prev === targetOrder.id ? null : prev));
+    if (detailOrder?.id === targetOrder.id) setDetailOrder(null);
 
-  useEffect(() => {
-    if (!draggingId) return;
-
-    const handlePointerMove = (e: PointerEvent) => {
-      e.preventDefault();
-      const visibleActiveIds = visibleOrders
-        .filter(
-          (o) => o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima'
-        )
-        .map((o) => o.id);
-
-      if (visibleActiveIds.length <= 1) return;
-
-      let targetId: string | null = null;
-      for (const candidateId of visibleActiveIds) {
-        if (candidateId === draggingId) continue;
-        const el = cardRefs.current.get(candidateId);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        const midY = rect.top + rect.height / 2;
-        if (e.clientY < midY) {
-          targetId = candidateId;
-          break;
-        }
-      }
-
-      setOrders((prev) => {
-        const dragIdx = prev.findIndex((o) => o.id === draggingId);
-        if (dragIdx === -1) return prev;
-
-        let nextList: Pedido[];
-        if (targetId) {
-          const targetIdx = prev.findIndex((o) => o.id === targetId);
-          if (targetIdx === -1 || targetIdx === dragIdx) return prev;
-          nextList = [...prev];
-          const [moved] = nextList.splice(dragIdx, 1);
-          const adjustedIdx = nextList.findIndex((o) => o.id === targetId);
-          nextList.splice(adjustedIdx, 0, moved);
-        } else {
-          const lastVisibleId = visibleActiveIds[visibleActiveIds.length - 1];
-          if (!lastVisibleId || lastVisibleId === draggingId) return prev;
-          nextList = [...prev];
-          const [moved] = nextList.splice(dragIdx, 1);
-          const lastIdx = nextList.findIndex((o) => o.id === lastVisibleId);
-          nextList.splice(lastIdx + 1, 0, moved);
-        }
-
-        let seq = 1;
-        return nextList.map((item) =>
-          item.status === 'pendente' || item.status === 'em_rota' || item.status === 'proxima'
-            ? { ...item, ordem_entrega: seq++ }
-            : item
-        );
-      });
-    };
-
-    const handlePointerEnd = () => {
-      const finalOrders = ordersRef.current;
-      setDraggingId(null);
-      void persistQueueOrder(finalOrders);
-    };
-
-    window.addEventListener('pointermove', handlePointerMove, { passive: false });
-    window.addEventListener('pointerup', handlePointerEnd);
-    window.addEventListener('pointercancel', handlePointerEnd);
-
-    return () => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerEnd);
-      window.removeEventListener('pointercancel', handlePointerEnd);
-    };
-  }, [draggingId, visibleOrders, persistQueueOrder]);
+    toast.success(`Pedido de ${targetOrder.cliente_nome} movido para Remarcar.`);
+    await loadOrders();
+    onOrderUpdated();
+  };
 
   const handleToggleExpandCard = useCallback((orderId: string) => {
     setOpenMenuOrderId(null);
@@ -1314,9 +1405,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   };
 
   const canReorderNow =
-    !sortByRegion &&
     (canChangeStatus || isDriver) &&
-    (queueFilter === 'pendente' || queueFilter === 'em_rota' || queueFilter === 'proxima');
+    (queueFilter === 'pendente' || queueFilter === 'em_rota');
 
   const selectedSellerName = sellerOptions.find((s) => s.id === sellerFilter)?.nome;
   const selectedCityLabel = allCityOptions.find((c) => c.key === cityFilter)?.label;
@@ -1390,24 +1480,24 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           {STATUS_TABS.map((tab) => {
             const active = queueFilter === tab.key;
             const count = counts[tab.key];
-            const isProxima = tab.key === 'proxima';
+            const isRemarcar = tab.key === 'remarcar';
             const isAnalise = tab.key === 'analise';
             const tabClass = active
               ? isAnalise
                 ? 'bg-rose-600 text-white shadow-xs'
-                : isProxima
+                : isRemarcar
                   ? 'bg-amber-500 text-white shadow-xs'
                   : 'gema-gradient text-white shadow-xs'
               : isAnalise && count > 0
                 ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35 hover:bg-rose-500/25'
-                : isProxima && count > 0
+                : isRemarcar && count > 0
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
                   : 'text-muted hover:text-ink hover:bg-surface-2';
             const badgeClass = active
               ? 'bg-white/25 text-white'
               : isAnalise && count > 0
                 ? 'bg-rose-600 text-white font-extrabold'
-                : isProxima && count > 0
+                : isRemarcar && count > 0
                   ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
                   : 'bg-surface-2 text-ink/80';
 
@@ -1787,17 +1877,26 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         {/* Quick Cidade Filter Bar + Region/Manual Sort Toggle */}
         {(queueFilter === 'pendente' ||
           queueFilter === 'em_rota' ||
-          queueFilter === 'proxima' ||
           cityOptions.length > 0) && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            {(queueFilter === 'pendente' ||
-              queueFilter === 'em_rota' ||
-              queueFilter === 'proxima') && (
+            {(queueFilter === 'pendente' || queueFilter === 'em_rota') && (
               <div
                 role="group"
                 aria-label="Ordenação da lista"
                 className="inline-flex items-center p-0.5 rounded-lg bg-surface border border-border shrink-0"
               >
+                <button
+                  type="button"
+                  onClick={() => setSortByRegion(false)}
+                  title="Ordem da rota (permite mover com setas ▲ / ▼)"
+                  className={`h-6 px-2 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    !sortByRegion
+                      ? 'bg-primary text-white'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Ordem da Rota
+                </button>
                 <button
                   type="button"
                   onClick={() => setSortByRegion(true)}
@@ -1809,18 +1908,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   }`}
                 >
                   Cidade/Bairro
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSortByRegion(false)}
-                  title="Ordem manual da fila (permite arrastar)"
-                  className={`h-6 px-2 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    !sortByRegion
-                      ? 'bg-primary text-white'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  Fila
                 </button>
               </div>
             )}
@@ -2075,7 +2162,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </div>
 
                   <div className="space-y-1.5">
-                    {group.orders.map((order) => {
+                    {group.orders.map((order, groupIdx) => {
                       const idx = runningIndex++;
                       const allowOrderEdit =
                         canEditOrders &&
@@ -2105,7 +2192,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           canDelete={allowOrderDelete}
                           canCancel={allowOrderCancel}
                           canReorder={canReorderNow}
-                          isDragging={draggingId === order.id}
+                          positionNumber={idx + 1}
+                          canMoveUp={groupIdx > 0}
+                          canMoveDown={groupIdx < group.orders.length - 1}
                           updating={updatingId === order.id}
                           softCompleted={false}
                           isExpanded={expandedOrderId === order.id}
@@ -2118,10 +2207,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           }
                           deliveryResult={deliveryResultsMap[order.id]}
                           productUnitsById={productUnitsById}
-                          registerCardRef={registerCardRef}
-                          onStartDrag={handleStartDrag}
+                          onMoveUp={(id) => void handleMoveOrder(id, 'up')}
+                          onMoveDown={(id) => void handleMoveOrder(id, 'down')}
                           onToggleExpand={handleToggleExpandCard}
                           onAdvanceStatus={handleStatusChange}
+                          onToggleProxima={(ord) => void handleToggleProxima(ord)}
+                          onRequestReschedule={(ord) => {
+                            setRescheduleError(null);
+                            setReschedulingOrder(ord);
+                          }}
                           onRequestCancel={(ord) => {
                             setCancelError(null);
                             setCancelingOrder(ord);
@@ -2178,11 +2272,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 canCancel={allowOrderCancel}
                 canReorder={
                   canReorderNow &&
-                  (order.status === 'pendente' ||
-                    order.status === 'em_rota' ||
-                    order.status === 'proxima')
+                  (order.status === 'em_rota' || order.status === 'proxima')
                 }
-                isDragging={draggingId === order.id}
+                positionNumber={queueFilter === 'em_rota' ? idx + 1 : undefined}
+                canMoveUp={
+                  queueFilter === 'em_rota' &&
+                  idx > 0 &&
+                  order.status !== 'proxima' &&
+                  visibleOrders[idx - 1]?.status !== 'proxima'
+                }
+                canMoveDown={
+                  queueFilter === 'em_rota' &&
+                  idx < visibleOrders.length - 1 &&
+                  order.status !== 'proxima'
+                }
                 updating={updatingId === order.id}
                 softCompleted={order.status === 'entregue'}
                 isExpanded={expandedOrderId === order.id}
@@ -2195,10 +2298,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 }
                 deliveryResult={deliveryResultsMap[order.id]}
                 productUnitsById={productUnitsById}
-                registerCardRef={registerCardRef}
-                onStartDrag={handleStartDrag}
+                onMoveUp={(id) => void handleMoveOrder(id, 'up')}
+                onMoveDown={(id) => void handleMoveOrder(id, 'down')}
                 onToggleExpand={handleToggleExpandCard}
                 onAdvanceStatus={handleStatusChange}
+                onToggleProxima={(ord) => void handleToggleProxima(ord)}
+                onRequestReschedule={(ord) => {
+                  setRescheduleError(null);
+                  setReschedulingOrder(ord);
+                }}
                 onRequestCancel={(ord) => {
                   setCancelError(null);
                   setCancelingOrder(ord);
@@ -2261,6 +2369,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         }}
         onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
         onAdvanceStatus={handleStatusChange}
+        onToggleProxima={(ord) => void handleToggleProxima(ord)}
+        onRequestReschedule={(ord) => {
+          setRescheduleError(null);
+          setReschedulingOrder(ord);
+        }}
         onRequestCancel={(ord) => {
           setCancelError(null);
           setCancelingOrder(ord);
@@ -2372,6 +2485,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           setCancelError(null);
         }}
         onConfirm={handleConfirmCancel}
+      />
+
+      {/* Modal de Remarcação de Entrega */}
+      <RescheduleOrderModal
+        order={reschedulingOrder}
+        submitting={rescheduleSaving}
+        error={rescheduleError}
+        onDismissError={() => setRescheduleError(null)}
+        onCancel={() => {
+          if (rescheduleSaving) return;
+          setReschedulingOrder(null);
+          setRescheduleError(null);
+        }}
+        onConfirm={handleConfirmReschedule}
       />
     </div>
   );

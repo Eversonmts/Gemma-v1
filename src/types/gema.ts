@@ -3,6 +3,7 @@ export type OrderStatus =
   | 'pendente'
   | 'em_rota'
   | 'proxima'
+  | 'remarcar'
   | 'entregue'
   | 'cancelado';
 export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
@@ -29,6 +30,7 @@ export type HistoryStatusFilter =
   | 'pendente'
   | 'em_rota'
   | 'proxima'
+  | 'remarcar'
   | 'entregue'
   | 'cancelado'
   | 'fiado';
@@ -166,9 +168,13 @@ export interface Pedido {
   tipo_entregador?: DeliveryOwnerType | null;
   custo_entrega?: number | null;
   ordem_entrega?: number | null;
+  ordem_rota?: number | null;
+  is_proxima?: boolean | null;
   entregue_em?: string | null;
   updated_at?: string | null;
   status: OrderStatus;
+  motivo_remarcacao?: string | null;
+  remarcado_em?: string | null;
   motivo_cancelamento?: string | null;
   cancelado_por?: string | null;
   cancelado_em?: string | null;

@@ -49,6 +49,7 @@ const STATUS_BADGE: Record<
   pendente: { label: 'Pendente', tone: 'warning' },
   em_rota: { label: 'Em Rota', tone: 'purple' },
   proxima: { label: 'Próxima', tone: 'warning' },
+  remarcar: { label: 'Remarcar', tone: 'warning' },
   cancelado: { label: 'Cancelado', tone: 'danger' },
 };
 

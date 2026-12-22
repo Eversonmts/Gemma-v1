@@ -28,6 +28,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   pendente: 'Pendente',
   em_rota: 'Em Rota',
   proxima: 'Próxima',
+  remarcar: 'Remarcar',
   entregue: 'Entregue',
   cancelado: 'Cancelado',
 };
@@ -36,7 +37,8 @@ const STATUS_TONE: Record<OrderStatus, BadgeTone> = {
   analise: 'warning',
   pendente: 'warning',
   em_rota: 'info',
-  proxima: 'purple',
+  proxima: 'warning',
+  remarcar: 'warning',
   entregue: 'success',
   cancelado: 'danger',
 };

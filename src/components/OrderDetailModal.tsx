@@ -5,6 +5,7 @@ import {
   BellRing,
   Bike,
   Calendar,
+  CalendarClock,
   CheckCircle2,
   CreditCard,
   Edit2,
@@ -15,6 +16,7 @@ import {
   Phone,
   RotateCcw,
   SlidersHorizontal,
+  Star,
   Truck,
   User,
 } from 'lucide-react';
@@ -52,13 +54,16 @@ interface OrderDetailModalProps {
   onOpenWhatsApp?: (order: Pedido) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
   onRequestCancel?: (order: Pedido) => void;
+  onRequestReschedule?: (order: Pedido) => void;
+  onToggleProxima?: (order: Pedido) => void;
 }
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
   analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
-  proxima: 'Próxima',
+  proxima: 'Próxima Entrega',
+  remarcar: 'Remarcar',
   entregue: 'Finalizado',
   cancelado: 'Cancelado',
 };
@@ -81,6 +86,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onOpenWhatsApp,
   onAdvanceStatus,
   onRequestCancel,
+  onRequestReschedule,
+  onToggleProxima,
 }) => {
   if (!order) return null;
 
@@ -326,6 +333,31 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         )}
 
+        {/* Informações de Remarcação */}
+        {order.status === 'remarcar' &&
+          (order.motivo_remarcacao || order.remarcado_em) && (
+            <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 text-xs text-amber-950 dark:text-amber-200 space-y-1 break-words">
+              <p className="font-bold flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                Pedido para Remarcar
+              </p>
+              {order.motivo_remarcacao && (
+                <p>
+                  <strong>Motivo:</strong> {order.motivo_remarcacao}
+                </p>
+              )}
+              {order.remarcado_em && (
+                <p className="text-[11px] text-amber-700/90 dark:text-amber-300/90">
+                  Remarcado em:{' '}
+                  {new Date(order.remarcado_em).toLocaleString('pt-BR', {
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                  })}
+                </p>
+              )}
+            </div>
+          )}
+
         {/* Informações de Cancelamento */}
         {order.status === 'cancelado' &&
           (order.motivo_cancelamento || order.cancelado_por || order.cancelado_em) && (
@@ -410,7 +442,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     Em Rota
                   </Button>
                 )}
-                {(order.status === 'pendente' || order.status === 'em_rota') && (
+                {(order.status === 'em_rota' || order.status === 'proxima') && (
                   <Button
                     type="button"
                     variant="outline"
@@ -418,12 +450,47 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     disabled={updating}
                     onClick={() => {
                       onClose();
-                      onAdvanceStatus(order, 'proxima');
+                      if (onToggleProxima) {
+                        onToggleProxima(order);
+                      } else {
+                        onAdvanceStatus(
+                          order,
+                          order.status === 'proxima' ? 'em_rota' : 'proxima'
+                        );
+                      }
                     }}
-                    leftIcon={<BellRing className="w-4 h-4 text-amber-500" />}
+                    leftIcon={
+                      <Star
+                        className={`w-4 h-4 ${
+                          order.status === 'proxima'
+                            ? 'text-orange-500 fill-orange-500'
+                            : 'text-orange-500'
+                        }`}
+                      />
+                    }
+                    className={`flex-1 min-w-[130px] min-h-[44px] ${
+                      order.status === 'proxima'
+                        ? 'border-orange-500 bg-orange-500/10 text-orange-700 dark:text-orange-300'
+                        : 'border-orange-300 dark:border-orange-800/60 text-orange-700 dark:text-orange-300'
+                    }`}
+                  >
+                    {order.status === 'proxima' ? 'Próxima (Ativa)' : 'Próxima'}
+                  </Button>
+                )}
+                {onRequestReschedule && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    disabled={updating}
+                    onClick={() => {
+                      onClose();
+                      onRequestReschedule(order);
+                    }}
+                    leftIcon={<CalendarClock className="w-4 h-4 text-amber-600" />}
                     className="flex-1 min-w-[120px] min-h-[44px]"
                   >
-                    Próxima
+                    Remarcar
                   </Button>
                 )}
                 <Button
@@ -442,6 +509,23 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 </Button>
               </div>
             )}
+
+          {canChangeStatus && order.status === 'remarcar' && (
+            <Button
+              type="button"
+              variant="gradient"
+              size="md"
+              disabled={updating}
+              onClick={() => {
+                onClose();
+                onAdvanceStatus(order, 'pendente');
+              }}
+              leftIcon={<RotateCcw className="w-4 h-4" />}
+              className="w-full min-h-[44px]"
+            >
+              Voltar para Pendentes
+            </Button>
+          )}
 
           {canChangeStatus &&
             (order.status === 'entregue' || order.status === 'cancelado') && (
