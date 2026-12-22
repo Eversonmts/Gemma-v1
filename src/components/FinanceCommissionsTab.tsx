@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ClipboardCheck,
   Copy,
@@ -68,11 +69,14 @@ import {
 } from '../types/gema';
 import {
   criarLancamentoFinanceiroVendedor,
+  fetchResumoFinanceiroVendedor,
   SELLER_PAYMENT_METHODS,
+  SellerFinanceSummaryRow,
   SellerLedgerType,
 } from '../lib/sellerFinanceApi';
 import { AdminSellerLedgerSection } from './AdminSellerLedgerSection';
 import { FechamentoRevisaoChatModal } from './FechamentoRevisaoChatModal';
+import { SellerDossierView } from './SellerDossierView';
 import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 import { GemaCard, StatCard } from './ui/Card';
 import { Button } from './ui/Button';
@@ -84,6 +88,7 @@ import { SkeletonBlock } from './ui/Skeleton';
 interface FinanceCommissionsTabProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
+  initialSellerId?: string | null;
   onCommissionChanged?: () => void;
 }
 
@@ -100,15 +105,30 @@ interface CycleOption {
 export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   refreshTrigger,
   currentUser = null,
+  initialSellerId = null,
   onCommissionChanged,
 }) => {
   const [allRows, setAllRows] = useState<FinanceiroComissaoSemanal[]>([]);
   const [selectedCicloChave, setSelectedCicloChave] = useState<string>('');
   const [faixas, setFaixas] = useState<ComissaoFaixa[]>([]);
+  const [ledgerSummaries, setLedgerSummaries] = useState<SellerFinanceSummaryRow[]>([]);
+  const [selectedDossierSeller, setSelectedDossierSeller] = useState<{
+    id: string;
+    nome: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const [copiedPixId, setCopiedPixId] = useState<string | null>(null);
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!initialSellerId) return;
+    const match = allRows.find((r) => r.vendedor_id === initialSellerId);
+    setSelectedDossierSeller({
+      id: initialSellerId,
+      nome: match?.vendedor_nome || 'Vendedor',
+    });
+  }, [initialSellerId, allRows]);
 
   // Weekly Closings (Fechamentos Semanais com Revisão e Visto)
   const [fechamentos, setFechamentos] = useState<FechamentoSemanalVendedor[]>([]);
@@ -204,10 +224,11 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     setLoading(true);
     setError(null);
     await triggerGerarFechamentoSemanalAutomatico();
-    const [rowsRes, faixasRes, fechamentosRes] = await Promise.all([
+    const [rowsRes, faixasRes, fechamentosRes, ledgerSumRes] = await Promise.all([
       fetchFinanceiroComissoesSemanal(),
       fetchComissaoFaixas(),
       fetchFechamentosSemanais(),
+      fetchResumoFinanceiroVendedor(),
     ]);
 
     if (!rowsRes.ok && rowsRes.error) {
@@ -225,6 +246,9 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     setFaixas(faixasRes.data || []);
     if (fechamentosRes.ok && fechamentosRes.data) {
       setFechamentos(fechamentosRes.data);
+    }
+    if (ledgerSumRes.ok && ledgerSumRes.data) {
+      setLedgerSummaries(ledgerSumRes.data);
     }
     setLoading(false);
   }, []);
@@ -323,6 +347,14 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     }
     return map;
   }, [roiRows]);
+
+  const ledgerSummaryBySeller = useMemo(() => {
+    const map = new Map<string, SellerFinanceSummaryRow>();
+    for (const r of ledgerSummaries) {
+      if (r.vendedor_id) map.set(r.vendedor_id, r);
+    }
+    return map;
+  }, [ledgerSummaries]);
 
   const sellerFilterOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -738,6 +770,24 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
 
   return (
     <div className="w-full max-w-full min-w-0 space-y-3">
+      {selectedDossierSeller && (
+        <SellerDossierView
+          sellerId={selectedDossierSeller.id}
+          sellerNameFallback={selectedDossierSeller.nome}
+          currentUser={currentUser}
+          faixas={faixas}
+          onBack={() => {
+            setSelectedDossierSeller(null);
+            void loadCommissions();
+          }}
+          onDataChanged={() => {
+            setLedgerRefreshKey((n) => n + 1);
+            void loadCommissions();
+            void loadRoiAndAds(roiMesRef);
+            onCommissionChanged?.();
+          }}
+        />
+      )}
       {/* Compact Cycle + ROI Toolbar */}
       <GemaCard padding="sm" className="w-full max-w-full space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1046,269 +1096,153 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
             />
           </GemaCard>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {sellersInCycle.map((s) => {
-              const tierInfo = resolveSellerTier(s.pedidos_entregues, faixas, s);
-              const inProgressCount = s.pedidos_pendentes + s.pedidos_em_rota;
-              const faixaLabel = s.faixa_descricao?.trim() || tierInfo.rangeLabel;
-              const hasBalanceToPay = s.saldo_a_receber > 0.009;
-              const isFullyPaid =
-                s.valor_comissao_total > 0 && s.saldo_a_receber <= 0.009;
-
-              const roi = roiBySeller.get(s.vendedor_id);
-              const investido = roi?.total_investido_anuncios ?? 0;
-              const cpa = roi?.custo_por_pedido_anuncio ?? 0;
-              const lucroLiquido = roi?.lucro_liquido_vendedor ?? 0;
-              const isViable = lucroLiquido >= 0;
-              const countedOrders = s.pedidos_contabilizados || [];
+              const ledger = ledgerSummaryBySeller.get(s.vendedor_id);
+              const adiantamentos = Number(ledger?.total_adiantamentos || 0);
+              const jaPagoTotal = Number(
+                Math.max(
+                  Number(s.valor_ja_pago || 0),
+                  Number(ledger?.total_comissoes_pagas || 0)
+                ).toFixed(2)
+              );
+              const bonusTotal = Number(ledger?.total_bonus || 0);
+              const estornoTotal = Number(ledger?.total_estornos || 0);
+              const comissaoGerada = Number(s.valor_comissao_total || 0);
+              const saldoReal = Number(
+                (
+                  comissaoGerada +
+                  bonusTotal -
+                  adiantamentos -
+                  jaPagoTotal +
+                  estornoTotal
+                ).toFixed(2)
+              );
+              const isPositive = saldoReal > 0.009;
+              const isNegative = saldoReal < -0.009;
               const auditKey = `${s.vendedor_id}-${s.ciclo_chave}`;
-              const isAuditExpanded = Boolean(expandedAuditIds[auditKey]);
               const latestClosing = latestClosingBySeller.get(s.vendedor_id);
 
               return (
-                <div
+                <button
                   key={auditKey}
-                  className="p-2.5 rounded-xl border border-border bg-surface gema-card-shadow space-y-2 min-w-0"
+                  type="button"
+                  onClick={() =>
+                    setSelectedDossierSeller({
+                      id: s.vendedor_id,
+                      nome: s.vendedor_nome,
+                    })
+                  }
+                  className="w-full text-left p-3.5 rounded-2xl border border-border bg-surface hover:border-primary/60 hover:shadow-md gema-card-shadow space-y-3 min-w-0 cursor-pointer transition-all group"
                 >
-                  {/* Compact Header: Name + Copyable Pix + Action Buttons */}
+                  {/* Clean Header: Name + Status + Open Dossier cue */}
                   <div className="flex items-start justify-between gap-2 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
                             s.vendedor_ativo ? 'bg-emerald-500' : 'bg-muted'
                           }`}
                         />
-                        <h3 className="text-sm font-bold text-ink truncate">
+                        <h3 className="font-display text-sm sm:text-base font-extrabold text-ink truncate group-hover:text-primary transition-colors">
                           {s.vendedor_nome}
                         </h3>
-                        {isFullyPaid && (
-                          <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-                            • Quitado
-                          </span>
+                        {!isPositive && !isNegative && comissaoGerada > 0 && (
+                          <Badge tone="success">Quitado</Badge>
+                        )}
+                        {isNegative && (
+                          <Badge tone="danger">Adiantamento</Badge>
                         )}
                       </div>
 
-                      {latestClosing?.status === 'aprovado' &&
-                        latestClosing.assinado_por_nome && (
-                          <p className="mt-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
-                            ✔ Validado por {latestClosing.assinado_por_nome} em{' '}
-                            {formatAssinaturaDataHora(latestClosing.assinado_em)}
-                          </p>
-                        )}
                       {latestClosing?.status === 'revisao_solicitada' && (
-                        <p className="mt-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 truncate">
+                        <p className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 truncate">
                           ⚠️ Revisão solicitada ({formatPeriodoCurto(latestClosing.semana_inicio, latestClosing.semana_fim)})
                         </p>
                       )}
-
-                      {s.chave_pix ? (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPix(s.vendedor_id, s.chave_pix!)}
-                          title="Copiar chave Pix"
-                          className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-mono-num text-primary hover:underline cursor-pointer max-w-full"
-                        >
-                          {copiedPixId === s.vendedor_id ? (
-                            <Check className="w-3 h-3 text-emerald-600 shrink-0" />
-                          ) : (
-                            <Copy className="w-3 h-3 shrink-0" />
-                          )}
-                          <span className="truncate">
-                            Pix{s.tipo_chave_pix ? ` (${s.tipo_chave_pix})` : ''}:{' '}
-                            {s.chave_pix}
-                          </span>
-                        </button>
-                      ) : (
-                        <p className="mt-0.5 text-[10px] text-amber-700 dark:text-amber-400">
-                          Sem chave Pix cadastrada
-                        </p>
-                      )}
+                      {latestClosing?.status === 'aprovado' &&
+                        latestClosing.assinado_por_nome && (
+                          <p className="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
+                            ✔ Validado em {formatAssinaturaDataHora(latestClosing.assinado_em)}
+                          </p>
+                        )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLedgerOpenReq({
-                            sellerId: s.vendedor_id,
-                            type: 'adiantamento',
-                            key: Date.now(),
-                          })
-                        }
-                        title="Lançar adiantamento, bônus ou estorno"
-                        className="h-7 px-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-amber-500/20 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <Plus className="w-3 h-3 shrink-0" />
-                        <span>Lanç.</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openAdSpendModal(s.vendedor_id)}
-                        title="Lançar aporte de anúncio para este vendedor"
-                        className="h-7 px-2 rounded-lg border border-primary/30 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 hover:bg-primary hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <Megaphone className="w-3 h-3 shrink-0" />
-                        <span>+ Aporte</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openPayoutModal(s)}
-                        className={`h-7 px-2 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                          hasBalanceToPay
-                            ? 'gema-gradient text-white'
-                            : 'border border-border bg-surface-2 text-ink hover:border-primary/40'
-                        }`}
-                      >
-                        <span>💸 Pagar</span>
-                      </button>
-                    </div>
+                    <span className="h-7 px-2.5 rounded-lg bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 shrink-0 group-hover:bg-primary group-hover:text-white transition-colors">
+                      <span>Abrir Dossiê</span>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    </span>
                   </div>
 
-                  {/* Mini 4-Column Metrics Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    <div className="p-1.5 rounded-lg bg-surface-2 border border-border/70 min-w-0">
-                      <span className="block text-[10px] text-muted truncate">
-                        Entregues
+                  {/* Requested Clean Metrics: Entregues, Comissão Gerada, Adiantamentos, Saldo Real */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="p-2 rounded-xl bg-surface-2 border border-border/70 min-w-0">
+                      <span className="block text-[10px] font-semibold text-muted truncate">
+                        Entregues no ciclo
                       </span>
-                      <strong className="font-mono-num text-xs font-bold text-ink block truncate">
-                        {s.pedidos_entregues}{' '}
-                        <span className="text-[10px] font-normal text-muted">
-                          ({inProgressCount} atv)
-                        </span>
+                      <strong className="font-mono-num text-sm font-extrabold text-ink block truncate mt-0.5">
+                        {s.pedidos_entregues}
                       </strong>
                     </div>
 
-                    <div className="p-1.5 rounded-lg bg-surface-2 border border-border/70 min-w-0">
-                      <span className="block text-[10px] text-muted truncate">
-                        Faixa Atual
+                    <div className="p-2 rounded-xl bg-surface-2 border border-border/70 min-w-0">
+                      <span className="block text-[10px] font-semibold text-muted truncate">
+                        Comissão Gerada
                       </span>
-                      <strong className="font-mono-num text-xs font-bold text-primary block truncate">
-                        {formatBRL(s.valor_por_pedido)}/ped
+                      <strong className="font-mono-num text-sm font-extrabold text-ink block truncate mt-0.5">
+                        {formatBRL(comissaoGerada)}
                       </strong>
-                      <span className="block text-[9px] text-muted truncate">
-                        {faixaLabel}
-                      </span>
                     </div>
 
-                    <div className="p-1.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 min-w-0">
-                      <span className="block text-[10px] text-emerald-800 dark:text-emerald-300 truncate">
-                        A Pagar
+                    <div className="p-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/50 min-w-0">
+                      <span className="block text-[10px] font-semibold text-amber-800 dark:text-amber-300 truncate">
+                        Adiantamentos
                       </span>
-                      <strong
-                        className={`font-mono-num text-xs font-bold block truncate ${
-                          hasBalanceToPay
-                            ? 'text-emerald-700 dark:text-emerald-300'
-                            : 'text-muted'
-                        }`}
-                      >
-                        {formatBRL(s.saldo_a_receber)}
+                      <strong className="font-mono-num text-sm font-extrabold text-amber-700 dark:text-amber-300 block truncate mt-0.5">
+                        {adiantamentos > 0 ? `-${formatBRL(adiantamentos)}` : formatBRL(0)}
                       </strong>
-                      <span className="block text-[9px] font-mono-num text-muted truncate">
-                        Ger: {formatBRL(s.valor_comissao_total)}
-                      </span>
                     </div>
 
                     <div
-                      className={`p-1.5 rounded-lg border min-w-0 ${
-                        isViable
-                          ? 'bg-surface-2 border-border/70'
-                          : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/50'
+                      className={`p-2 rounded-xl border min-w-0 ${
+                        isPositive
+                          ? 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-300/80 dark:border-emerald-800/60'
+                          : isNegative
+                            ? 'bg-rose-50/80 dark:bg-rose-950/35 border-rose-300/80 dark:border-rose-800/60'
+                            : 'bg-surface-2 border-border/70'
                       }`}
                     >
-                      <span className="block text-[10px] text-muted truncate">
-                        Ads / ROI Mês
-                      </span>
-                      <strong
-                        className={`font-mono-num text-xs font-bold block truncate ${
-                          isViable
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
+                      <span
+                        className={`block text-[10px] font-bold truncate ${
+                          isPositive
+                            ? 'text-emerald-800 dark:text-emerald-300'
+                            : isNegative
+                              ? 'text-rose-800 dark:text-rose-300'
+                              : 'text-muted'
                         }`}
                       >
-                        {roiLoading && !roi ? '—' : formatBRL(lucroLiquido)}
-                      </strong>
-                      <span className="block text-[9px] font-mono-num text-muted truncate">
-                        Ads: {formatBRL(investido)} · CPA: {formatBRL(cpa)}
+                        {isPositive
+                          ? 'Saldo a Pagar'
+                          : isNegative
+                            ? 'Saldo Devedor'
+                            : 'Saldo Quitado'}
                       </span>
+                      <strong
+                        className={`font-mono-num text-sm font-extrabold block truncate mt-0.5 ${
+                          isPositive
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : isNegative
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-muted'
+                        }`}
+                      >
+                        {isNegative
+                          ? `-${formatBRL(Math.abs(saldoReal))}`
+                          : formatBRL(saldoReal)}
+                      </strong>
                     </div>
                   </div>
-
-                  {/* Quick Audit Toggle: Ver pedidos contabilizados (X) */}
-                  <div className="pt-1 border-t border-border/70">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedAuditIds((prev) => ({
-                          ...prev,
-                          [auditKey]: !prev[auditKey],
-                        }))
-                      }
-                      className="w-full h-7 px-2 rounded-lg bg-surface-2 hover:bg-primary-soft/60 border border-border/80 text-[11px] font-semibold text-ink flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                    >
-                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                        <ListChecks className="w-3.5 h-3.5 text-primary shrink-0" />
-                        <span className="truncate">
-                          Ver pedidos contabilizados ({countedOrders.length})
-                        </span>
-                      </span>
-                      {isAuditExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-muted shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
-                      )}
-                    </button>
-
-                    {isAuditExpanded && (
-                      <div className="mt-1.5 rounded-lg border border-border bg-surface-2/60 overflow-hidden">
-                        {countedOrders.length === 0 ? (
-                          <p className="px-2.5 py-2 text-[11px] text-muted text-center">
-                            Nenhum pedido entregue contabilizado neste ciclo.
-                          </p>
-                        ) : (
-                          <ul className="divide-y divide-border/70 max-h-56 overflow-y-auto">
-                            {countedOrders.map((ord) => (
-                              <li
-                                key={ord.id}
-                                className="px-2 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1 min-w-0">
-                                    <span className="font-semibold text-ink truncate">
-                                      {ord.cliente_nome}
-                                    </span>
-                                    {ord.matched_by === 'nome' && (
-                                      <span
-                                        title="Vinculado por nome do vendedor"
-                                        className="px-1 rounded text-[9px] font-semibold bg-primary-soft text-primary shrink-0"
-                                      >
-                                        Nome
-                                      </span>
-                                    )}
-                                    {ord.status_pagamento === 'fiado' && (
-                                      <span className="px-1 rounded text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
-                                        Fiado
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] text-muted font-mono-num truncate">
-                                    {formatShortDate(ord.data_referencia)} · Entregue
-                                  </p>
-                                </div>
-
-                                <strong className="font-mono-num text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                                  {formatBRL(ord.valor_total)}
-                                </strong>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                </button>
               );
             })}
           </div>

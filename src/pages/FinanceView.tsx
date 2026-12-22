@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Eye,
   Filter,
   Package,
@@ -71,6 +72,7 @@ import {
 import { GemaCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { ModalShell } from '../components/ui/Modal';
+import { FullScreenDetailOverlay } from '../components/ui/FullScreenDetailOverlay';
 import { EmptyState } from '../components/ui/EmptyState';
 import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
 import { FinanceFiadoTab } from '../components/FinanceFiadoTab';
@@ -80,7 +82,7 @@ export type FinanceSubTab = 'extrato' | 'fiado' | 'vendedores';
 interface FinanceViewProps {
   refreshTrigger: number;
   currentUser?: UsuarioEquipe | null;
-  focusSubTabSignal?: { tab: FinanceSubTab; key: number } | null;
+  focusSubTabSignal?: { tab: FinanceSubTab; key: number; sellerId?: string | null } | null;
   onOpenNewOrder: () => void;
   onDataChanged: () => void;
   onOpenResellers: () => void;
@@ -133,7 +135,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 }) => {
   const isAdmin = currentUser?.perfil === 'admin';
   const canViewFinance = isAdmin || Boolean(currentUser?.ver_financeiro);
-  const canCreateOrder = isAdmin && Boolean(currentUser?.criar_pedidos);
   const canOpenResellers =
     isAdmin &&
     Boolean(currentUser?.gerenciar_fiado_revenda || currentUser?.ver_todos_clientes);
@@ -196,6 +197,34 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [detailError, setDetailError] = useState<SupabaseErrorState | null>(null);
 
   const [fiadoBadgeCount, setFiadoBadgeCount] = useState<number | null>(null);
+  const [totalResumoFiado, setTotalResumoFiado] = useState<number | null>(null);
+  const [pendingOrdersSummary, setPendingOrdersSummary] = useState<{
+    count: number;
+    total: number;
+  }>({ count: 0, total: 0 });
+  const [newMovMenuOpen, setNewMovMenuOpen] = useState(false);
+  const newMovMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!newMovMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (
+        newMovMenuRef.current &&
+        !newMovMenuRef.current.contains(ev.target as Node)
+      ) {
+        setNewMovMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setNewMovMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [newMovMenuOpen]);
 
   // Modal: Receber Fiado
   const [fiadoTarget, setFiadoTarget] = useState<FinanceiroSaldoFiado | null>(null);
@@ -259,7 +288,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         fetchPedidosCompletos({
           excludeCanceled: true,
           orderBy: 'delivery_desc',
-          limit: 80,
+          limit: 1000,
         }),
         isAdmin
           ? fetchFinanceiroComissoesSemanal()
@@ -294,13 +323,36 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setSaldosFiado(fiadoRes.data || []);
       if (resumoFiadoRes.ok && resumoFiadoRes.data) {
         setFiadoBadgeCount(resumoFiadoRes.data.qtd_clientes);
+        setTotalResumoFiado(Number(resumoFiadoRes.data.total_a_receber) || 0);
+      } else {
+        setTotalResumoFiado(null);
       }
       setSellerWeeklyRows(sellersRes.ok ? sellersRes.data || [] : []);
       setFechamentos(fechamentosRes.ok && fechamentosRes.data ? fechamentosRes.data : []);
       if (!pedRes.error && pedRes.data) {
+        const allOrders = pedRes.data as Pedido[];
         setLinkableOrders(
-          pedRes.data as Pick<Pedido, 'id' | 'cliente_nome' | 'data_entrega' | 'status'>[]
+          allOrders.slice(0, 80) as Pick<
+            Pedido,
+            'id' | 'cliente_nome' | 'data_entrega' | 'status'
+          >[]
         );
+        let pCount = 0;
+        let pTotal = 0;
+        for (const ord of allOrders) {
+          if (
+            ord.status === 'pendente' ||
+            ord.status === 'em_rota' ||
+            ord.status === 'proxima'
+          ) {
+            pCount += 1;
+            pTotal += Number(ord.valor_total) || 0;
+          }
+        }
+        setPendingOrdersSummary({
+          count: pCount,
+          total: Number(pTotal.toFixed(2)),
+        });
       }
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar dados financeiros.'));
@@ -645,7 +697,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   }
 
   const entregasDeficit = saldos.saldo_entregas < 0;
-  const resultadoTotalCaixa = saldos.saldo_mercadorias + saldos.saldo_entregas;
+  const totalRecebidoReal = Number(
+    (
+      (Number(saldos.receitas_mercadorias) || 0) +
+      (Number(saldos.receitas_entregas) || 0)
+    ).toFixed(2)
+  );
+  const fiadoAReceberTotal =
+    totalResumoFiado !== null
+      ? totalResumoFiado
+      : Number(saldos.total_a_receber) || 0;
+  const fiadoClientsCount =
+    fiadoBadgeCount !== null ? fiadoBadgeCount : openFiadoList.length;
   const hasActiveFilter =
     accountFilter !== 'todas' ||
     typeFilter !== 'todos' ||
@@ -677,8 +740,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     },
     {
       id: 'fiado',
-      label: 'Fiado / A Receber',
-      shortLabel: 'Fiado',
+      label: 'Revenda & Saldo Pendente',
+      shortLabel: 'Revenda',
       badge: String(fiadoBadgeCount !== null ? fiadoBadgeCount : openFiadoList.length),
       icon: <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />,
     },
@@ -698,59 +761,68 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-3">
-      {/* Stacked Header: Full-width title + action buttons row below */}
-      <div className="flex flex-col gap-2.5">
-        <div className="w-full min-w-0">
+      {/* Clean Header: Title + single "+ Nova Movimentação" dropdown */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-ink">
             Financeiro
           </h1>
           <p className="text-[11px] text-muted truncate">
-            Contas Mercadorias/Entregas, Fiado e Comissões
+            Caixa real, fiado entregue e comissões dos vendedores
           </p>
         </div>
 
-        {(canOperate || canCreateOrder) && (
-          <div
-            className={`w-full grid gap-2 sm:flex sm:flex-wrap sm:items-center ${
-              canOperate && canCreateOrder
-                ? 'grid-cols-3'
-                : canOperate
-                  ? 'grid-cols-2'
-                  : 'grid-cols-1'
-            }`}
-          >
-            {canOperate && (
-              <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openMovementModal('entrada', 'mercadorias')}
-                  className="h-9 px-2.5 text-xs w-full sm:w-auto justify-center whitespace-nowrap"
-                  leftIcon={<Plus className="w-3.5 h-3.5 text-emerald-500" />}
-                >
-                  Entrada
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => openMovementModal('saida', 'entregas')}
-                  className="h-9 px-2.5 text-xs w-full sm:w-auto justify-center whitespace-nowrap"
-                  leftIcon={<Plus className="w-3.5 h-3.5 text-danger" />}
-                >
-                  Despesa
-                </Button>
-              </>
-            )}
-            {canCreateOrder && (
-              <Button
-                size="sm"
-                variant="gradient"
-                onClick={onOpenNewOrder}
-                className="h-9 px-2.5 text-xs w-full sm:w-auto justify-center whitespace-nowrap"
-                leftIcon={<Plus className="w-3.5 h-3.5" />}
+        {canOperate && (
+          <div ref={newMovMenuRef} className="relative shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              variant="gradient"
+              onClick={() => setNewMovMenuOpen((v) => !v)}
+              leftIcon={<Plus className="w-3.5 h-3.5" />}
+              rightIcon={
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    newMovMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              }
+              className="h-9 px-3 text-xs whitespace-nowrap"
+            >
+              <span className="hidden sm:inline">Nova Movimentação</span>
+              <span className="sm:hidden">Movimentação</span>
+            </Button>
+
+            {newMovMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-1.5 w-48 rounded-xl bg-surface border border-border shadow-xl py-1 z-40"
               >
-                Pedido
-              </Button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMovMenuOpen(false);
+                    openMovementModal('entrada', 'mercadorias');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-ink hover:bg-surface-2 flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowDownRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Registrar Entrada</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMovMenuOpen(false);
+                    openMovementModal('saida', 'entregas');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-ink hover:bg-surface-2 flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowUpRight className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span>Registrar Despesa</span>
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -835,185 +907,177 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
       {/* TAB 1: CAIXA & EXTRATO */}
       {activeSubTab === 'extrato' && (
-        <div className="w-full max-w-full space-y-2.5">
-          {/* Mini 3-col Consolidated Strip */}
-          <div className="grid grid-cols-3 gap-1.5">
-            <div className="p-2 rounded-lg gema-gradient text-white min-w-0">
-              <span className="block text-[10px] font-semibold text-white/80 truncate">
-                Caixa Total
-              </span>
-              <strong className="block font-mono-num text-xs sm:text-sm font-bold truncate mt-0.5">
-                {loading ? '—' : formatBRL(resultadoTotalCaixa)}
-              </strong>
+        <div className="w-full max-w-full space-y-3">
+          {/* 3 Main Distinct KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {/* 1. Total Recebido Real (Entrou no Caixa) */}
+            <div className="p-4 rounded-2xl gema-gradient text-white shadow-sm flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-white/85">
+                  Total Recebido Real
+                </span>
+                <span className="w-7 h-7 rounded-lg bg-white/15 inline-flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4 text-white" />
+                </span>
+              </div>
+              <div className="min-w-0">
+                <strong className="block font-mono-num text-2xl font-extrabold tracking-tight truncate">
+                  {loading ? '—' : formatBRL(totalRecebidoReal)}
+                </strong>
+                <p className="text-[11px] text-white/85 mt-0.5 leading-snug">
+                  Dinheiro real que entrou no caixa (pedidos pagos + fiados recebidos + taxas)
+                </p>
+              </div>
+              <div className="pt-2 border-t border-white/15 flex items-center justify-between text-[11px] font-mono-num text-white/90">
+                <span>Merc: {loading ? '—' : formatBRL(saldos.receitas_mercadorias)}</span>
+                <span>Entr: {loading ? '—' : formatBRL(saldos.receitas_entregas)}</span>
+              </div>
             </div>
 
-            <div className="p-2 rounded-lg bg-surface border border-border min-w-0">
-              <span className="block text-[10px] font-semibold text-muted truncate">
-                Estoque ({valorEstoque.total_unidades_estoque}un)
-              </span>
-              <strong className="block font-mono-num text-xs sm:text-sm font-bold text-ink truncate mt-0.5">
-                {loading ? '—' : formatBRL(valorEstoque.valor_total_venda)}
-              </strong>
+            {/* 2. Pedidos Pendentes (A Entregar) */}
+            <div className="p-4 rounded-2xl bg-surface border border-border shadow-sm flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+                  Pedidos Pendentes
+                </span>
+                <span className="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-950/60 inline-flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                </span>
+              </div>
+              <div className="min-w-0">
+                <strong className="block font-mono-num text-2xl font-extrabold text-ink tracking-tight truncate">
+                  {loading ? '—' : formatBRL(pendingOrdersSummary.total)}
+                </strong>
+                <p className="text-[11px] text-muted mt-0.5 leading-snug">
+                  Ainda não entregue · {pendingOrdersSummary.count}{' '}
+                  {pendingOrdersSummary.count === 1 ? 'pedido ativo' : 'pedidos ativos'}
+                </p>
+              </div>
+              <div className="pt-2 border-t border-border/70 flex items-center justify-between text-[11px] text-muted">
+                <span>Pendente · Em Rota · Próxima</span>
+              </div>
             </div>
 
+            {/* 3. Revenda & Saldo Pendente (Já Entregue) */}
             <button
               type="button"
               onClick={() => navigateToSection('fiado', false)}
-              className="p-2 rounded-lg bg-surface border border-border hover:border-amber-400 text-left min-w-0 cursor-pointer transition-colors"
+              className="p-4 rounded-2xl bg-surface border border-amber-300/70 dark:border-amber-800/60 hover:border-amber-500 shadow-sm flex flex-col justify-between gap-2 min-w-0 text-left cursor-pointer transition-colors"
             >
-              <span className="block text-[10px] font-semibold text-muted truncate">
-                Fiado ({openFiadoList.length})
-              </span>
-              <strong className="block font-mono-num text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 truncate mt-0.5">
-                {loading ? '—' : formatBRL(saldos.total_a_receber)}
-              </strong>
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                  Revenda &amp; Saldo Pendente
+                </span>
+                <span className="w-7 h-7 rounded-lg bg-amber-100 dark:bg-amber-950/60 inline-flex items-center justify-center shrink-0">
+                  <ArrowUpRight className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                </span>
+              </div>
+              <div className="min-w-0">
+                <strong className="block font-mono-num text-2xl font-extrabold text-amber-600 dark:text-amber-400 tracking-tight truncate">
+                  {loading ? '—' : formatBRL(fiadoAReceberTotal)}
+                </strong>
+                <p className="text-[11px] text-muted mt-0.5 leading-snug">
+                  Já entregue e aguardando pagamento · {fiadoClientsCount}{' '}
+                  {fiadoClientsCount === 1 ? 'cliente' : 'clientes'}
+                </p>
+              </div>
+              <div className="pt-2 border-t border-border/70 flex items-center justify-between text-[11px] font-semibold text-amber-700 dark:text-amber-300 w-full">
+                <span>Ao receber, entra no Caixa Real</span>
+                <span>Ver →</span>
+              </div>
             </button>
           </div>
 
-          {/* Two Side-by-Side Account Cards: Mercadorias vs. Entregas */}
-          <div className="grid grid-cols-2 gap-2">
-            {/* MERCADORIAS */}
-            <div className="p-2.5 rounded-lg bg-surface border border-border gema-card-shadow flex flex-col justify-between gap-2 min-w-0">
-              <div className="flex items-center justify-between gap-1.5 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Package className="w-4 h-4 text-primary shrink-0" />
-                  <span className="text-[11px] font-bold text-ink truncate">
-                    Mercadorias
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAccountFilter((prev) =>
-                      prev === 'mercadorias' ? 'todas' : 'mercadorias'
-                    )
-                  }
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded cursor-pointer shrink-0 ${
-                    accountFilter === 'mercadorias'
-                      ? 'bg-primary text-white'
-                      : 'bg-primary-soft text-primary'
-                  }`}
-                >
-                  Filtrar
-                </button>
+          {/* Slim Account Breakdown & Quick Filter Bar (Mercadorias vs Entregas) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setAccountFilter((prev) =>
+                  prev === 'mercadorias' ? 'todas' : 'mercadorias'
+                )
+              }
+              className={`px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer min-w-0 ${
+                accountFilter === 'mercadorias'
+                  ? 'bg-primary-soft border-primary/50'
+                  : 'bg-surface border-border hover:border-primary/30'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink truncate">
+                  <Package className="w-3.5 h-3.5 text-primary shrink-0" />
+                  Mercadorias (Líq.)
+                </span>
               </div>
-
-              <div className="min-w-0">
-                <p
-                  className={`font-mono-num text-base sm:text-lg font-bold tracking-tight truncate ${
+              <div className="flex items-baseline justify-between gap-1 mt-0.5">
+                <strong
+                  className={`font-mono-num text-sm font-bold truncate ${
                     saldos.saldo_mercadorias >= 0 ? 'text-primary' : 'text-danger'
                   }`}
                 >
                   {loading ? '—' : formatBRL(saldos.saldo_mercadorias)}
-                </p>
-                <div className="flex items-center justify-between gap-1 text-[10px] font-mono-num text-muted mt-0.5">
-                  <span className="text-success truncate">
-                    +{formatBRL(saldos.receitas_mercadorias)}
-                  </span>
-                  <span className="text-danger truncate">
-                    -{formatBRL(saldos.despesas_mercadorias)}
-                  </span>
-                </div>
+                </strong>
+                <span className="text-[10px] font-mono-num text-danger truncate">
+                  -{formatBRL(saldos.despesas_mercadorias)}
+                </span>
               </div>
+            </button>
 
-              {canOperate && (
-                <div className="grid grid-cols-2 gap-1 pt-1 border-t border-border/70">
-                  <button
-                    type="button"
-                    onClick={() => openMovementModal('entrada', 'mercadorias')}
-                    className="h-7 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-100 cursor-pointer"
-                  >
-                    + Entrada
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openMovementModal('saida', 'mercadorias')}
-                    className="h-7 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-semibold hover:bg-rose-100 cursor-pointer"
-                  >
-                    - Despesa
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* ENTREGAS */}
-            <div
-              className={`p-2.5 rounded-lg border gema-card-shadow flex flex-col justify-between gap-2 min-w-0 ${
-                entregasDeficit
-                  ? 'border-rose-300 dark:border-rose-800/70 bg-rose-50/35 dark:bg-rose-950/20'
-                  : 'bg-surface border-border'
+            <button
+              type="button"
+              onClick={() =>
+                setAccountFilter((prev) =>
+                  prev === 'entregas' ? 'todas' : 'entregas'
+                )
+              }
+              className={`px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer min-w-0 ${
+                accountFilter === 'entregas'
+                  ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-500/60'
+                  : entregasDeficit
+                    ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/60'
+                    : 'bg-surface border-border hover:border-sky-400/50'
               }`}
             >
-              <div className="flex items-center justify-between gap-1.5 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink truncate">
                   <Truck
-                    className={`w-4 h-4 shrink-0 ${
+                    className={`w-3.5 h-3.5 shrink-0 ${
                       entregasDeficit
                         ? 'text-danger'
                         : 'text-emerald-600 dark:text-emerald-400'
                     }`}
                   />
-                  <span className="text-[11px] font-bold text-ink truncate">
-                    Entregas
+                  Entregas (Líq.)
+                </span>
+                {entregasDeficit && (
+                  <span className="text-[9px] font-bold text-danger uppercase">
+                    Déficit
                   </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAccountFilter((prev) =>
-                      prev === 'entregas' ? 'todas' : 'entregas'
-                    )
-                  }
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded cursor-pointer shrink-0 ${
-                    accountFilter === 'entregas'
-                      ? 'bg-sky-600 text-white'
-                      : entregasDeficit
-                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  }`}
-                >
-                  {entregasDeficit ? 'Déficit' : 'Filtrar'}
-                </button>
+                )}
               </div>
-
-              <div className="min-w-0">
-                <p
-                  className={`font-mono-num text-base sm:text-lg font-bold tracking-tight truncate ${
+              <div className="flex items-baseline justify-between gap-1 mt-0.5">
+                <strong
+                  className={`font-mono-num text-sm font-bold truncate ${
                     entregasDeficit
                       ? 'text-danger'
                       : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
                   {loading ? '—' : formatBRL(saldos.saldo_entregas)}
-                </p>
-                <div className="flex items-center justify-between gap-1 text-[10px] font-mono-num text-muted mt-0.5">
-                  <span className="text-success truncate">
-                    +{formatBRL(saldos.receitas_entregas)}
-                  </span>
-                  <span className="text-danger truncate">
-                    -{formatBRL(saldos.despesas_entregas)}
-                  </span>
-                </div>
+                </strong>
+                <span className="text-[10px] font-mono-num text-danger truncate">
+                  -{formatBRL(saldos.despesas_entregas)}
+                </span>
               </div>
+            </button>
 
-              {canOperate && (
-                <div className="grid grid-cols-2 gap-1 pt-1 border-t border-border/70">
-                  <button
-                    type="button"
-                    onClick={() => openMovementModal('entrada', 'entregas')}
-                    className="h-7 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-100 cursor-pointer"
-                  >
-                    + Entrada
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openMovementModal('saida', 'entregas')}
-                    className="h-7 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-semibold hover:bg-rose-100 cursor-pointer"
-                  >
-                    - Despesa
-                  </button>
-                </div>
-              )}
+            <div className="hidden sm:flex flex-col justify-center px-3 py-2 rounded-xl bg-surface border border-border min-w-0">
+              <span className="text-[11px] font-bold text-muted truncate">
+                Estoque ({valorEstoque.total_unidades_estoque} un.)
+              </span>
+              <strong className="font-mono-num text-sm font-bold text-ink truncate mt-0.5">
+                {loading ? '—' : formatBRL(valorEstoque.valor_total_venda)}
+              </strong>
             </div>
           </div>
 
@@ -1354,6 +1418,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         <FinanceCommissionsTab
           refreshTrigger={refreshTrigger}
           currentUser={currentUser}
+          initialSellerId={focusSubTabSignal?.sellerId || null}
           onCommissionChanged={() => {
             loadData();
             onDataChanged();
@@ -1578,27 +1643,31 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         </form>
       </ModalShell>
 
-      {/* MODAL: DETALHES DO LANÇAMENTO + ESTORNO COMPENSATÓRIO */}
-      <ModalShell
+      {/* TELA CHEIA: DETALHES DO LANÇAMENTO + ESTORNO COMPENSATÓRIO */}
+      <FullScreenDetailOverlay
         open={Boolean(selectedMov)}
         onClose={() => setSelectedMov(null)}
+        backLabel="Voltar"
         title="Detalhes do Lançamento"
         subtitle="Registro oficial no livro-razão"
-        maxWidth="md"
+        headerTone={selectedMov?.eh_estorno ? 'gradient' : 'default'}
+        maxWidthClass="max-w-2xl"
         icon={<Eye className="w-4 h-4" />}
       >
         {selectedMov && (
-          <div className="p-4 space-y-3">
+          <div className="space-y-4">
             <SupabaseErrorAlert
               error={detailError}
               onDismiss={() => setDetailError(null)}
             />
 
-            <div className="p-3 rounded-xl bg-surface-2 border border-border space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Valor</span>
+            <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border shadow-sm space-y-3 text-sm">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-border">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted">
+                  Valor do Lançamento
+                </span>
                 <strong
-                  className={`font-mono-num text-base ${
+                  className={`font-mono-num text-2xl font-extrabold ${
                     selectedMov.tipo === 'entrada'
                       ? 'text-success'
                       : selectedMov.tipo === 'estorno'
@@ -1610,50 +1679,56 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   {formatBRL(selectedMov.valor)}
                 </strong>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Conta</span>
-                <strong className="text-ink">
-                  {selectedMov.conta_financeira === 'mercadorias'
-                    ? 'Mercadorias'
-                    : selectedMov.conta_financeira === 'entregas'
-                      ? 'Entregas'
-                      : 'Aguardando classificação'}
-                </strong>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Data</span>
-                <strong className="text-ink tabular-nums">
-                  {formatShortDate(selectedMov.data_movimentacao)}
-                </strong>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted">Categoria / Tipo</span>
-                <strong className="text-ink">
-                  {selectedMov.categoria || '—'} ({selectedMov.tipo})
-                </strong>
-              </div>
-              {selectedMov.usuario_nome && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted">Responsável</span>
-                  <strong className="text-ink">{selectedMov.usuario_nome}</strong>
-                </div>
-              )}
-              {selectedMov.pedido_id && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted">Pedido vinculado</span>
-                  <strong className="text-ink">
-                    #{selectedMov.pedido_id.slice(0, 8)}{' '}
-                    {selectedMov.pedido_cliente_nome
-                      ? `· ${selectedMov.pedido_cliente_nome}`
-                      : ''}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-surface-2 border border-border/80">
+                  <span className="text-muted block">Conta Financeira</span>
+                  <strong className="text-ink text-sm block mt-0.5">
+                    {selectedMov.conta_financeira === 'mercadorias'
+                      ? 'Mercadorias'
+                      : selectedMov.conta_financeira === 'entregas'
+                        ? 'Entregas'
+                        : 'Aguardando classificação'}
                   </strong>
                 </div>
-              )}
-              <div className="pt-1.5 border-t border-border">
-                <span className="text-muted block mb-0.5">Descrição</span>
-                <p className="text-ink font-medium">{selectedMov.descricao}</p>
+                <div className="p-3 rounded-xl bg-surface-2 border border-border/80">
+                  <span className="text-muted block">Data</span>
+                  <strong className="text-ink text-sm tabular-nums block mt-0.5">
+                    {formatShortDate(selectedMov.data_movimentacao)}
+                  </strong>
+                </div>
+                <div className="p-3 rounded-xl bg-surface-2 border border-border/80">
+                  <span className="text-muted block">Categoria / Tipo</span>
+                  <strong className="text-ink text-sm block mt-0.5">
+                    {selectedMov.categoria || '—'} ({selectedMov.tipo})
+                  </strong>
+                </div>
+                {selectedMov.usuario_nome && (
+                  <div className="p-3 rounded-xl bg-surface-2 border border-border/80">
+                    <span className="text-muted block">Responsável</span>
+                    <strong className="text-ink text-sm block mt-0.5">
+                      {selectedMov.usuario_nome}
+                    </strong>
+                  </div>
+                )}
+                {selectedMov.pedido_id && (
+                  <div className="sm:col-span-2 p-3 rounded-xl bg-surface-2 border border-border/80">
+                    <span className="text-muted block">Pedido vinculado</span>
+                    <strong className="text-ink text-sm font-mono-num block mt-0.5">
+                      #{selectedMov.pedido_id.slice(0, 8)}{' '}
+                      {selectedMov.pedido_cliente_nome
+                        ? `· ${selectedMov.pedido_cliente_nome}`
+                        : ''}
+                    </strong>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-border space-y-1">
+                <span className="text-xs font-semibold text-muted block">Descrição</span>
+                <p className="text-sm text-ink font-medium">{selectedMov.descricao}</p>
                 {selectedMov.motivo_estorno && (
-                  <p className="text-primary mt-1 font-medium">
+                  <p className="text-xs text-primary mt-1 font-semibold bg-primary-soft/70 border border-primary/20 rounded-xl p-2.5">
                     Motivo do estorno: {selectedMov.motivo_estorno}
                   </p>
                 )}
@@ -1661,13 +1736,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             </div>
 
             {selectedMov.eh_estorno && (
-              <p className="text-[11px] text-primary bg-primary-soft border border-primary/20 rounded-lg p-2.5">
+              <p className="text-xs text-primary bg-primary-soft border border-primary/20 rounded-xl p-3">
                 Este registro já é um estorno compensatório.
               </p>
             )}
 
             {selectedMov.ja_estornado && (
-              <p className="text-[11px] text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg p-2.5">
+              <p className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl p-3">
                 Este lançamento já possui um estorno compensatório registrado.
               </p>
             )}
@@ -1679,15 +1754,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowEstornoForm(true)}
-                  className="w-full h-9 rounded-lg border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-rose-100 cursor-pointer"
+                  className="w-full h-11 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-rose-100 cursor-pointer transition-colors"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-4 h-4" />
                   Estornar Lançamento (Sem Apagar Histórico)
                 </button>
               ) : (
-                <form onSubmit={handleConfirmEstorno} className="space-y-2.5 pt-1">
+                <form
+                  onSubmit={handleConfirmEstorno}
+                  className="p-4 rounded-2xl bg-surface border border-rose-200 dark:border-rose-900/60 space-y-3"
+                >
                   <div className="space-y-1">
-                    <label className="block text-[11px] font-semibold text-muted">
+                    <label className="block text-xs font-semibold text-muted">
                       Motivo obrigatório do estorno *
                     </label>
                     <input
@@ -1696,7 +1774,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       placeholder="Ex: Lançado na conta errada..."
                       value={estornoMotivo}
                       onChange={(e) => setEstornoMotivo(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2/60 border border-border rounded-lg text-base sm:text-xs text-ink outline-none focus:border-primary"
+                      className="w-full h-10 px-3 bg-surface-2/60 border border-border rounded-xl text-base sm:text-sm text-ink outline-none focus:border-primary"
                     />
                   </div>
                   <div className="flex gap-2">
@@ -1705,7 +1783,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       variant="secondary"
                       size="sm"
                       onClick={() => setShowEstornoForm(false)}
-                      className="flex-1"
+                      className="flex-1 h-10"
                     >
                       Voltar
                     </Button>
@@ -1714,7 +1792,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       variant="danger"
                       size="sm"
                       loading={reversing}
-                      className="flex-[2]"
+                      className="flex-[2] h-10"
                     >
                       {reversing ? 'Estornando...' : 'Confirmar Estorno'}
                     </Button>
@@ -1723,7 +1801,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               ))}
           </div>
         )}
-      </ModalShell>
+      </FullScreenDetailOverlay>
 
       {/* MODAL: RECEBER PAGAMENTO FIADO */}
       <ModalShell

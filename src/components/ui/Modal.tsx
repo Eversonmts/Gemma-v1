@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useBodyScrollLock } from '../../lib/scrollLock';
 
@@ -34,7 +35,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   headerTone = 'default',
   children,
   footer,
-  zIndexClass = 'z-50',
+  zIndexClass = 'z-[60]',
 }) => {
   useBodyScrollLock(open);
 
@@ -47,13 +48,14 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     return () => window.removeEventListener('keydown', handleEsc);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const isGradient = headerTone === 'gradient';
   const isDanger = headerTone === 'danger';
 
-  return (
+  const modalNode = (
     <div
+      data-gema-modal="true"
       className={`fixed inset-0 ${zIndexClass} bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-x-hidden`}
       role="dialog"
       aria-modal="true"
@@ -135,4 +137,6 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       </div>
     </div>
   );
+
+  return createPortal(modalNode, document.body);
 };

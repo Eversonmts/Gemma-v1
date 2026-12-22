@@ -3,7 +3,7 @@ import { History, ShoppingBag, Wallet } from 'lucide-react';
 import { formatBRL, formatScheduleLabel } from '../lib/format';
 import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import { Cliente, OrderStatus, Pedido, UsuarioEquipe } from '../types/gema';
-import { ModalShell } from './ui/Modal';
+import { FullScreenDetailOverlay } from './ui/FullScreenDetailOverlay';
 import { Button } from './ui/Button';
 import { Badge, BadgeTone } from './ui/Badge';
 import { SkeletonBlock } from './ui/Skeleton';
@@ -108,12 +108,13 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
   const hasFooter = (canManageFiado && isRevenda && onOpenWallet) || canCreateOrder;
 
   return (
-    <ModalShell
+    <FullScreenDetailOverlay
       open={Boolean(client)}
       onClose={onClose}
-      maxWidth="lg"
-      headerTone="default"
-      icon={<History className="w-5 h-5" />}
+      backLabel="Voltar"
+      maxWidthClass="max-w-3xl"
+      headerTone="gradient"
+      icon={<History className="w-4 h-4" />}
       title={client.nome}
       subtitle={`${orders.length} ${orders.length === 1 ? 'pedido' : 'pedidos'} · Total: ${formatBRL(totalGasto)}`}
       footer={
@@ -150,7 +151,7 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
         ) : undefined
       }
     >
-      <div className="p-4 sm:p-5 space-y-3 overflow-x-hidden min-w-0">
+      <div className="space-y-3 overflow-x-hidden min-w-0">
         <SupabaseErrorAlert error={error} onDismiss={() => setError(null)} />
 
         {loading ? (
@@ -202,6 +203,6 @@ export const ClientHistoryModal: React.FC<ClientHistoryModalProps> = ({
           </ul>
         )}
       </div>
-    </ModalShell>
+    </FullScreenDetailOverlay>
   );
 };

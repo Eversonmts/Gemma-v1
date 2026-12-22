@@ -25,7 +25,7 @@ import {
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
 import { Button } from '../components/ui/Button';
-import { ModalShell } from '../components/ui/Modal';
+import { FullScreenDetailOverlay } from '../components/ui/FullScreenDetailOverlay';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
@@ -61,8 +61,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
 
-  // Modal state
+  // Modal / full-screen detail state
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [detailProduct, setDetailProduct] = useState<Produto | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<Produto | null>(null);
   const [tipoProduto, setTipoProduto] = useState<ProductType>('raiz');
@@ -582,7 +583,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             return (
               <div
                 key={p.id}
-                className={`py-2 px-2.5 mb-1.5 rounded-lg border border-border bg-surface transition-colors space-y-1 ${
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  if (canEditProducts) {
+                    openEdit(p);
+                  } else {
+                    setDetailProduct(p);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (canEditProducts) {
+                      openEdit(p);
+                    } else {
+                      setDetailProduct(p);
+                    }
+                  }
+                }}
+                className={`py-2 px-2.5 mb-1.5 rounded-lg border border-border bg-surface hover:border-primary/40 transition-colors space-y-1 cursor-pointer ${
                   isInactive ? 'opacity-60' : ''
                 }`}
               >
@@ -666,7 +686,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
 
                   {canEditProducts && (
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         onClick={() =>
@@ -712,7 +735,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                 {/* Expandable 1-line Quick Stock Adjust Bar */}
                 {canEditProducts && isQuickAdjustOpen && (
-                  <div className="pt-1.5 mt-1 border-t border-border flex items-center justify-between gap-2 text-xs">
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="pt-1.5 mt-1 border-t border-border flex items-center justify-between gap-2 text-xs"
+                  >
                     <span className="text-[11px] font-semibold text-muted truncate">
                       {isKit && rootProduct
                         ? `Raiz (${rootProduct.nome}): ${rootProduct.estoque_atual} un`
@@ -742,21 +768,87 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
       )}
 
-      {/* Create/Edit Modal (Admin only) */}
-      <ModalShell
+      {/* Read-only Full-Screen Product Detail (non-editors) */}
+      <FullScreenDetailOverlay
+        open={Boolean(detailProduct)}
+        onClose={() => setDetailProduct(null)}
+        backLabel="Voltar"
+        maxWidthClass="max-w-2xl"
+        headerTone="gradient"
+        icon={<Package className="w-4 h-4" />}
+        title={detailProduct?.nome || 'Produto'}
+        subtitle={
+          detailProduct
+            ? `${detailProduct.tipo_produto === 'kit' ? `Kit ${Math.max(1, Number(detailProduct.quantidade_por_kit) || 1)}un` : 'Unitário'} · ${formatBRL(detailProduct.preco_venda)}`
+            : undefined
+        }
+      >
+        {detailProduct && (() => {
+          const dStock = getProductAvailableStock(detailProduct, products);
+          const dIsKit = detailProduct.tipo_produto === 'kit' && Boolean(detailProduct.produto_raiz_id);
+          const dRoot = dIsKit ? products.find((r) => r.id === detailProduct.produto_raiz_id) : null;
+          return (
+            <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border shadow-sm space-y-4">
+              {detailProduct.imagem_url && (
+                <img
+                  src={detailProduct.imagem_url}
+                  alt={detailProduct.nome}
+                  className="w-full max-h-72 object-contain rounded-xl bg-surface-2 border border-border"
+                />
+              )}
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <div className="p-3 rounded-xl bg-surface-2 border border-border">
+                  <p className="text-[11px] font-semibold text-muted">Preço de Venda</p>
+                  <p className="text-lg font-bold font-mono-num text-emerald-600 dark:text-emerald-400">
+                    {formatBRL(detailProduct.preco_venda)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-surface-2 border border-border">
+                  <p className="text-[11px] font-semibold text-muted">Estoque Disponível</p>
+                  <p className={`text-lg font-bold font-mono-num ${dStock === 0 ? 'text-rose-600 dark:text-rose-400' : dStock <= 5 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    {dStock} un
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-1.5 text-sm text-ink">
+                {detailProduct.variacao && (
+                  <p><span className="text-muted font-medium">Variação:</span> {detailProduct.variacao}</p>
+                )}
+                <p>
+                  <span className="text-muted font-medium">Tipo:</span>{' '}
+                  {dIsKit ? `Kit (${Math.max(1, Number(detailProduct.quantidade_por_kit) || 1)} un)` : 'Unitário / Raiz'}
+                </p>
+                {dIsKit && dRoot && (
+                  <p>
+                    <span className="text-muted font-medium">Produto Raiz:</span> {dRoot.nome} ({dRoot.estoque_atual} un)
+                  </p>
+                )}
+                <p>
+                  <span className="text-muted font-medium">Status:</span>{' '}
+                  {detailProduct.ativo === false ? 'Inativo' : 'Ativo'}
+                </p>
+              </div>
+            </div>
+          );
+        })()}
+      </FullScreenDetailOverlay>
+
+      {/* Create/Edit Full-Screen View (Admin / editors) */}
+      <FullScreenDetailOverlay
         open={canEditProducts && isModalOpen}
         onClose={() => setIsModalOpen(false)}
+        backLabel="Voltar"
+        maxWidthClass="max-w-2xl"
         title={editing ? 'Editar Produto' : 'Novo Produto'}
         subtitle={
           tipoProduto === 'kit'
             ? 'Kit vinculado ao estoque físico de um Produto Raiz'
             : 'Produto Raiz com controle direto de estoque'
         }
-        icon={<Package className="w-5 h-5" />}
+        icon={<Package className="w-4 h-4" />}
         headerTone="gradient"
-        maxWidth="md"
       >
-        <form onSubmit={handleSave} className="p-4 space-y-3">
+        <form onSubmit={handleSave} className="p-4 sm:p-5 rounded-2xl bg-surface border border-border shadow-sm space-y-3">
           <SupabaseErrorAlert
             error={modalError}
             onDismiss={() => setModalError(null)}
@@ -1097,7 +1189,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </Button>
           </div>
         </form>
-      </ModalShell>
+      </FullScreenDetailOverlay>
     </div>
   );
 };

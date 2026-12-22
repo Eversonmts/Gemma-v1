@@ -41,8 +41,9 @@ import { Button } from '../components/ui/Button';
 import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
+import { RemarketingCrmView } from './RemarketingCrmView';
 
-export type ClientFilterTab = 'todos' | 'final' | 'revenda';
+export type ClientFilterTab = 'todos' | 'final' | 'revenda' | 'remarketing';
 
 interface ClientsViewProps {
   refreshTrigger: number;
@@ -634,11 +635,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="font-display text-sm sm:text-base font-bold text-ink truncate">
-            Clientes
+            {typeFilter === 'remarketing' ? 'Clientes · Remarketing' : 'Clientes'}
           </h1>
-          <span className="text-[11px] font-mono-num font-semibold text-muted shrink-0">
-            ({filtered.length})
-          </span>
+          {typeFilter !== 'remarketing' && (
+            <span className="text-[11px] font-mono-num font-semibold text-muted shrink-0">
+              ({filtered.length})
+            </span>
+          )}
         </div>
 
         {canCreateClients && (
@@ -661,34 +664,36 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
       {/* Compact Filter Strip: Search (h-9) + Type Tabs + Seller Filter */}
       <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar nome, fone, cidade ou bairro..."
-              className="w-full min-w-0 h-9 pl-8 pr-3 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
-            />
-          </div>
+        {typeFilter !== 'remarketing' && (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar nome, fone, cidade ou bairro..."
+                className="w-full min-w-0 h-9 pl-8 pr-3 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
+              />
+            </div>
 
-          {isAdmin && sellerOptions.length > 0 && (
-            <select
-              value={sellerFilter}
-              onChange={(e) => setSellerFilter(e.target.value)}
-              aria-label="Filtrar por vendedor"
-              className="h-9 max-w-[130px] sm:max-w-[170px] px-2 bg-surface border border-border rounded-lg text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary shrink-0"
-            >
-              <option value="">Vendedores</option>
-              {sellerOptions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.nome}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+            {isAdmin && sellerOptions.length > 0 && (
+              <select
+                value={sellerFilter}
+                onChange={(e) => setSellerFilter(e.target.value)}
+                aria-label="Filtrar por vendedor"
+                className="h-9 max-w-[130px] sm:max-w-[170px] px-2 bg-surface border border-border rounded-lg text-base sm:text-xs font-semibold text-ink outline-none focus:border-primary shrink-0"
+              >
+                <option value="">Vendedores</option>
+                {sellerOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.nome}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
 
         {/* Type Filter Pills */}
         <div className="flex items-center gap-1 overflow-x-auto">
@@ -696,11 +701,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             ? ([
                 { id: 'todos', label: `Todos (${counts.final})` },
                 { id: 'final', label: `Final (${counts.final})` },
+                { id: 'remarketing', label: 'Remarketing (CRM)' },
               ] as const)
             : ([
                 { id: 'todos', label: `Todos (${counts.total})` },
                 { id: 'final', label: `Final (${counts.final})` },
                 { id: 'revenda', label: `Revenda (${counts.revenda})` },
+                { id: 'remarketing', label: 'Remarketing (CRM)' },
               ] as const)
           ).map((tab) => (
             <button
@@ -723,6 +730,18 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           ))}
         </div>
       </div>
+
+      {typeFilter === 'remarketing' ? (
+        <RemarketingCrmView
+          refreshTrigger={refreshTrigger}
+          currentUser={currentUser}
+          onOrderCreated={() => {
+            void loadClients();
+            onClientsChanged();
+          }}
+        />
+      ) : (
+        <>
 
       {/* Ultra-Compact Client List (~62px per row) */}
       {loading ? (
@@ -889,6 +908,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* Modal: Reseller Fiado Wallet */}

@@ -16,7 +16,7 @@ import {
   RevendaPagamento,
   UsuarioEquipe,
 } from '../types/gema';
-import { ModalShell } from './ui/Modal';
+import { FullScreenDetailOverlay } from './ui/FullScreenDetailOverlay';
 import { Button } from './ui/Button';
 import { SkeletonBlock } from './ui/Skeleton';
 import {
@@ -181,16 +181,17 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
   );
 
   return (
-    <ModalShell
+    <FullScreenDetailOverlay
       open={Boolean(client)}
       onClose={onClose}
-      maxWidth="lg"
+      backLabel="Voltar"
+      maxWidthClass="max-w-3xl"
       headerTone="gradient"
-      icon={<Wallet className="w-5 h-5" />}
+      icon={<Wallet className="w-4 h-4" />}
       title="Carteira de Fiado"
       subtitle={activeClient.nome}
     >
-      <div className="p-4 sm:p-6 space-y-5 overflow-x-hidden min-w-0">
+      <div className="space-y-5 overflow-x-hidden min-w-0">
         <SupabaseErrorAlert
           error={modalError}
           onDismiss={() => setModalError(null)}
@@ -487,6 +488,6 @@ export const ResellerWalletModal: React.FC<ResellerWalletModalProps> = ({
           )}
         </div>
       </div>
-    </ModalShell>
+    </FullScreenDetailOverlay>
   );
 };

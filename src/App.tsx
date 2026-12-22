@@ -31,6 +31,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Store,
   TrendingUp,
   Truck,
@@ -336,6 +337,7 @@ export default function App() {
   const [financeFocusTab, setFinanceFocusTab] = useState<{
     tab: FinanceSubTab;
     key: number;
+    sellerId?: string | null;
   } | null>(null);
   const [activeFinanceSubHint, setActiveFinanceSubHint] = useState<FinanceSubTab>('extrato');
   const [clientsFilterRequest, setClientsFilterRequest] = useState<{
@@ -1582,9 +1584,14 @@ export default function App() {
   };
 
   const openSellerPerformance = (sellerId?: string | null) => {
-    setPerformanceFocusSellerId(sellerId || null);
-    setActiveTab('vendedores_dashboard');
-    setOpenAccordion('configuracoes');
+    setFinanceFocusTab({
+      tab: 'vendedores',
+      key: Date.now(),
+      sellerId: sellerId || null,
+    });
+    setActiveFinanceSubHint('vendedores');
+    setActiveTab('financeiro');
+    setOpenAccordion('financeiro');
     setIsMobileDrawerOpen(false);
   };
 
@@ -1724,7 +1731,7 @@ export default function App() {
         },
         {
           id: 'fin-fiado',
-          label: 'Fiado / A Receber',
+          label: 'Revenda & Saldo Pendente',
           icon: Wallet,
           active: activeTab === 'financeiro' && activeFinanceSubHint === 'fiado',
           onClick: () => navigateFinanceSub('fiado'),
@@ -1760,7 +1767,8 @@ export default function App() {
           icon: UserCheck,
           active:
             activeTab === 'clientes' &&
-            (clientsFilterRequest?.tab || clientsSubTab) !== 'revenda',
+            (clientsFilterRequest?.tab || clientsSubTab) !== 'revenda' &&
+            clientsFilterRequest?.tab !== 'remarketing',
           onClick: () => navigateClientsSub('todos'),
         },
         ...(!isSeller
@@ -1776,6 +1784,15 @@ export default function App() {
               },
             ]
           : []),
+        {
+          id: 'cli-remarketing',
+          label: 'Remarketing (CRM)',
+          icon: Sparkles,
+          active:
+            activeTab === 'clientes' &&
+            clientsFilterRequest?.tab === 'remarketing',
+          onClick: () => navigateClientsSub('remarketing'),
+        },
         ...(canCreateClientsNav
           ? [
               {
@@ -1966,13 +1983,6 @@ export default function App() {
               dividerBefore: true,
               active: activeTab === 'agente_ia',
               onClick: () => setActiveTab('agente_ia'),
-            },
-            {
-              id: 'cfg-dash-vendedores',
-              label: 'Desempenho Vendedores',
-              icon: TrendingUp,
-              active: activeTab === 'vendedores_dashboard',
-              onClick: () => openSellerPerformance(null),
             },
           ],
         },

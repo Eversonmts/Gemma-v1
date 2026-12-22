@@ -6,7 +6,7 @@ import {
   Bike,
   Calendar,
   CheckCircle2,
-  ChevronDown,
+  ChevronRight,
   Edit2,
   Eye,
   GripVertical,
@@ -477,10 +477,8 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                 </span>
               )}
             </div>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 mt-0.5 transition-transform duration-200 ${
-                isExpanded ? 'rotate-180 text-primary' : 'text-muted/55'
-              }`}
+            <ChevronRight
+              className="w-3.5 h-3.5 shrink-0 mt-0.5 text-muted/55"
             />
           </div>
 

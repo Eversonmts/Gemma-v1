@@ -433,18 +433,6 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
                   >
                     Ver Pedidos
                   </Button>
-                  {subTab === 'vendedores' && onViewMemberPerformance && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => onViewMemberPerformance(member.id)}
-                      leftIcon={<TrendingUp className="w-3.5 h-3.5 text-primary shrink-0" />}
-                      className="h-9 text-xs whitespace-nowrap col-span-2 sm:col-span-1"
-                    >
-                      Dashboard &amp; ROI
-                    </Button>
-                  )}
                 </div>
               </GemaCard>
             );

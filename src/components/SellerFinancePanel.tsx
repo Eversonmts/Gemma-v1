@@ -28,6 +28,7 @@ import { SkeletonBlock } from './ui/Skeleton';
 interface SellerFinancePanelProps {
   vendedorId: string;
   totalComissoesGeradas: number;
+  valorPorPedidoAtual?: number;
   refreshTrigger?: number;
 }
 
@@ -35,11 +36,11 @@ type LedgerFilter = 'todos' | SellerLedgerType;
 
 const TYPE_BADGE_CLASSES: Record<SellerLedgerType, string> = {
   comissao:
-    'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+    'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
   adiantamento:
     'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
   bonus:
-    'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+    'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
   estorno:
     'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30',
 };
@@ -54,6 +55,7 @@ const TYPE_ICON: Record<SellerLedgerType, React.ReactNode> = {
 export const SellerFinancePanel: React.FC<SellerFinancePanelProps> = ({
   vendedorId,
   totalComissoesGeradas,
+  valorPorPedidoAtual = 0,
   refreshTrigger = 0,
 }) => {
   const [summary, setSummary] = useState<SellerFinanceSummaryRow>(() =>
@@ -118,12 +120,28 @@ export const SellerFinancePanel: React.FC<SellerFinancePanelProps> = ({
     };
   }, [vendedorId, loadFinanceData]);
 
-  const saldoAReceberEstimado = useMemo(() => {
-    return Math.max(
-      0,
-      Number((totalComissoesGeradas - summary.total_ja_recebido).toFixed(2))
-    );
-  }, [totalComissoesGeradas, summary.total_ja_recebido]);
+  // Saldo Real = Comissão Gerada + Bônus - Adiantamentos - Comissões já Pagas (+ Estornos)
+  // Nunca zera quando adiantamentos superam a comissão.
+  const saldoReal = useMemo(() => {
+    const raw =
+      totalComissoesGeradas +
+      summary.total_bonus -
+      summary.total_adiantamentos -
+      summary.total_comissoes_pagas +
+      summary.total_estornos;
+    return Number(raw.toFixed(2));
+  }, [totalComissoesGeradas, summary]);
+
+  const faltaCompensar = saldoReal < -0.009 ? Number(Math.abs(saldoReal).toFixed(2)) : 0;
+  const adiantamentoEmAberto = summary.total_adiantamentos;
+  const jaCompensado =
+    saldoReal < -0.009
+      ? Math.max(0, Number((adiantamentoEmAberto - faltaCompensar).toFixed(2)))
+      : 0;
+  const pedidosParaZerar =
+    faltaCompensar > 0 && valorPorPedidoAtual > 0
+      ? Math.ceil(faltaCompensar / valorPorPedidoAtual)
+      : 0;
 
   const filteredEntries = useMemo(() => {
     if (filter === 'todos') return entries;
@@ -217,25 +235,97 @@ export const SellerFinancePanel: React.FC<SellerFinancePanelProps> = ({
             </div>
           </div>
 
-          {/* Card 4: Saldo a Receber (Estimado) */}
-          <div className="rounded-2xl bg-surface border border-border p-3.5 gema-card-shadow flex flex-col justify-between gap-2 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-muted truncate">
-                Saldo a Receber
-              </span>
-              <span className="w-7 h-7 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 inline-flex items-center justify-center shrink-0">
-                <ArrowUpRight className="w-4 h-4" />
-              </span>
+          {/* Card 4: Saldo Real (3 cenários: Saldo a Pagar / Saldo Devedor / Saldo Quitado) */}
+          {saldoReal > 0.009 ? (
+            <div className="rounded-2xl bg-emerald-600 text-white p-3.5 shadow-sm flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-white/90 truncate">
+                  Saldo a Pagar
+                </span>
+                <span className="w-7 h-7 rounded-xl bg-white/15 inline-flex items-center justify-center shrink-0">
+                  <ArrowUpRight className="w-4 h-4 text-white" />
+                </span>
+              </div>
+              <div>
+                <p className="font-display text-lg sm:text-xl font-extrabold font-mono-num leading-tight truncate">
+                  {formatBRL(saldoReal)}
+                </p>
+                <p className="text-[10px] text-white/85 mt-0.5 truncate">
+                  Disponível para pagamento
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="font-display text-lg sm:text-xl font-extrabold font-mono-num text-indigo-600 dark:text-indigo-400 leading-tight truncate">
-                {formatBRL(saldoAReceberEstimado)}
-              </p>
-              <p className="text-[10px] text-muted mt-0.5 truncate">
-                Gerado: {formatBRL(totalComissoesGeradas)}
-              </p>
+          ) : saldoReal < -0.009 ? (
+            <div className="rounded-2xl bg-rose-600 dark:bg-rose-700 text-white p-3.5 shadow-sm flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-white/90 truncate">
+                  Saldo Devedor (Adiantamento)
+                </span>
+                <span className="w-7 h-7 rounded-xl bg-white/15 inline-flex items-center justify-center shrink-0">
+                  <Banknote className="w-4 h-4 text-white" />
+                </span>
+              </div>
+              <div>
+                <p className="font-display text-lg sm:text-xl font-extrabold font-mono-num leading-tight truncate">
+                  -{formatBRL(Math.abs(saldoReal))}
+                </p>
+                <p className="text-[10px] text-white/90 mt-0.5 leading-snug">
+                  Falta vender {formatBRL(Math.abs(saldoReal))} em comissão para zerar
+                  {pedidosParaZerar > 0
+                    ? ` (${pedidosParaZerar} ${pedidosParaZerar === 1 ? 'pedido' : 'pedidos'})`
+                    : ''}
+                </p>
+              </div>
             </div>
+          ) : (
+            <div className="rounded-2xl bg-surface border border-border p-3.5 gema-card-shadow flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-muted truncate">
+                  Saldo Quitado
+                </span>
+                <span className="w-7 h-7 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 inline-flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </span>
+              </div>
+              <div>
+                <p className="font-display text-lg sm:text-xl font-extrabold font-mono-num text-ink leading-tight truncate">
+                  R$ 0,00
+                </p>
+                <p className="text-[10px] text-muted mt-0.5 truncate">
+                  Nada pendente
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Barra de Compensação (quando saldoReal < 0) */}
+      {!loading && saldoReal < -0.009 && (
+        <div className="px-4 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-amber-950 dark:text-amber-200">
+            <span>
+              Adiantamento em aberto:{' '}
+              <strong className="font-mono-num">{formatBRL(adiantamentoEmAberto)}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Já compensado:{' '}
+              <strong className="font-mono-num">{formatBRL(jaCompensado)}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="text-rose-700 dark:text-rose-300 font-bold">
+              Falta compensar:{' '}
+              <strong className="font-mono-num">{formatBRL(faltaCompensar)}</strong>
+            </span>
           </div>
+          {pedidosParaZerar > 0 && (
+            <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
+              {pedidosParaZerar}{' '}
+              {pedidosParaZerar === 1 ? 'pedido' : 'pedidos'} de{' '}
+              {formatBRL(valorPorPedidoAtual)} para zerar
+            </span>
+          )}
         </div>
       )}
 
@@ -314,7 +404,10 @@ export const SellerFinancePanel: React.FC<SellerFinancePanelProps> = ({
           <ul className="divide-y divide-border rounded-xl border border-border overflow-hidden bg-surface">
             {filteredEntries.map((entry) => {
               const meta = SELLER_LEDGER_TYPE_META[entry.tipo];
-              const isDeduction = meta.isDeduction;
+              const isAdiantamento = entry.tipo === 'adiantamento';
+              const isComissaoPaga = entry.tipo === 'comissao';
+              const isBonus = entry.tipo === 'bonus';
+              const isEstorno = entry.tipo === 'estorno';
               return (
                 <li
                   key={entry.id}
@@ -326,8 +419,18 @@ export const SellerFinancePanel: React.FC<SellerFinancePanelProps> = ({
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${TYPE_BADGE_CLASSES[entry.tipo]}`}
                       >
                         {TYPE_ICON[entry.tipo]}
-                        {meta.label}
+                        {isComissaoPaga ? 'Comissão Paga' : meta.label}
                       </span>
+                      {isAdiantamento && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60">
+                          Desconto futuro
+                        </span>
+                      )}
+                      {isComissaoPaga && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60">
+                          Pago
+                        </span>
+                      )}
                       <span className="text-[11px] font-mono-num text-muted">
                         {formatarDataBR(entry.data_lancamento)}
                       </span>
@@ -351,17 +454,22 @@ export const SellerFinancePanel: React.FC<SellerFinancePanelProps> = ({
                   <div className="text-right shrink-0">
                     <p
                       className={`font-mono-num text-sm font-extrabold whitespace-nowrap ${
-                        isDeduction
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : entry.tipo === 'adiantamento'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : entry.tipo === 'bonus'
-                              ? 'text-indigo-600 dark:text-indigo-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
+                        isAdiantamento
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : isBonus
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : isComissaoPaga
+                              ? 'text-sky-700 dark:text-sky-300'
+                              : isEstorno
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-ink'
                       }`}
                     >
-                      {isDeduction ? '− ' : '+ '}
-                      {formatBRL(entry.valor)}
+                      {isAdiantamento
+                        ? `-${formatBRL(entry.valor)}`
+                        : isBonus
+                          ? `+${formatBRL(entry.valor)}`
+                          : formatBRL(entry.valor)}
                     </p>
                   </div>
                 </li>

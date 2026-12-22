@@ -1988,8 +1988,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   },
                   {
                     key: 'fiado_aberto',
-                    title: 'Fiado em aberto',
-                    desc: 'Card de Total a Receber (Fiado)',
+                    title: 'Revenda & Saldo Pendente',
+                    desc: 'Card de Revenda & Saldo Pendente',
                   },
                 ] as Array<{
                   key: keyof DashboardPrefs;

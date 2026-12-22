@@ -372,6 +372,12 @@ export const SellerEarningsView: React.FC<SellerEarningsViewProps> = ({
       <SellerFinancePanel
         vendedorId={currentUser.id}
         totalComissoesGeradas={totalComissoesGeradas}
+        valorPorPedidoAtual={
+          activeCycle.valor_por_pedido ||
+          tierInfo.currentTier?.valor_por_pedido ||
+          faixas[0]?.valor_por_pedido ||
+          10
+        }
         refreshTrigger={refreshTrigger}
       />
 

@@ -1004,6 +1004,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const handleToggleExpandCard = useCallback((orderId: string) => {
     setOpenMenuOrderId(null);
+    const target = ordersRef.current.find((o) => o.id === orderId);
+    if (target) {
+      setExpandedOrderId(null);
+      setDetailOrder(target);
+      return;
+    }
     setExpandedOrderId((prev) => (prev === orderId ? null : orderId));
   }, []);
 

@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  ArrowLeft,
+  BellRing,
   Bike,
   Calendar,
   CheckCircle2,
@@ -10,12 +12,14 @@ import {
   Navigation,
   Package,
   Phone,
+  RotateCcw,
   SlidersHorizontal,
   Truck,
   User,
 } from 'lucide-react';
 import {
   buildMapsUrl,
+  buildWazeUrl,
   buildWhatsAppUrl,
   formatarDataBR,
   formatBRL,
@@ -26,7 +30,7 @@ import {
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
-import { ModalShell } from './ui/Modal';
+import { FullScreenDetailOverlay } from './ui/FullScreenDetailOverlay';
 import { Button } from './ui/Button';
 
 interface OrderDetailModalProps {
@@ -86,6 +90,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     addrParts.numero,
     addrParts.cidade
   );
+  const wazeUrl = buildWazeUrl(
+    addrParts.endereco,
+    addrParts.bairro,
+    addrParts.numero,
+    addrParts.cidade
+  );
   const waMessage =
     order.status === 'em_rota'
       ? `Olá ${order.cliente_nome}! Seu pedido de ${formatBRL(order.valor_total)} saiu para entrega!`
@@ -106,33 +116,46 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const resultadoEntrega = Number((taxaEntrega - motoUberCost).toFixed(2));
 
   return (
-    <ModalShell
+    <FullScreenDetailOverlay
       open={Boolean(order)}
       onClose={onClose}
-      maxWidth="md"
+      backLabel="Voltar"
+      maxWidthClass="max-w-2xl"
       headerTone="gradient"
-      icon={<Package className="w-5 h-5" />}
+      icon={<Package className="w-4 h-4" />}
       title={order.cliente_nome}
       subtitle={`${STATUS_LABELS[order.status]} · ${formatBRL(order.valor_total)}`}
     >
-      <div className="p-4 sm:p-5 space-y-4 text-sm text-ink overflow-x-hidden">
+      <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border shadow-sm space-y-4 text-sm text-ink overflow-x-hidden">
         {/* Quick GPS & WhatsApp Row */}
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className={`grid gap-2.5 ${wazeUrl ? 'grid-cols-3' : 'grid-cols-2'}`}>
           {mapsUrl ? (
             <a
               href={mapsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[44px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+              className="min-h-[44px] px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
             >
               <Navigation className="w-4 h-4 shrink-0" />
-              <span>Abrir GPS</span>
+              <span>Maps</span>
             </a>
           ) : (
-            <span className="min-h-[44px] px-3 rounded-xl bg-surface-2 border border-border text-muted text-xs font-semibold inline-flex items-center justify-center gap-1.5 opacity-60">
+            <span className="min-h-[44px] px-2.5 rounded-xl bg-surface-2 border border-border text-muted text-xs font-semibold inline-flex items-center justify-center gap-1.5 opacity-60">
               <MapPin className="w-4 h-4 shrink-0" />
               <span>Sem endereço</span>
             </span>
+          )}
+
+          {wazeUrl && (
+            <a
+              href={wazeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Navigation className="w-4 h-4 shrink-0" />
+              <span>Waze</span>
+            </a>
           )}
 
           {onOpenWhatsApp ? (
@@ -300,11 +323,44 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
         {/* Primary Status & Edit Actions */}
         <div className="pt-2 border-t border-border space-y-2">
+          {canChangeStatus && order.status === 'analise' && (
+            <Button
+              type="button"
+              variant="gradient"
+              size="md"
+              disabled={updating}
+              onClick={() => {
+                onClose();
+                onAdvanceStatus(order, 'pendente');
+              }}
+              leftIcon={<CheckCircle2 className="w-4 h-4" />}
+              className="w-full min-h-[44px]"
+            >
+              Aprovar Pedido (Mover para Pendentes)
+            </Button>
+          )}
+
           {canChangeStatus &&
             (order.status === 'pendente' ||
               order.status === 'em_rota' ||
               order.status === 'proxima') && (
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {(order.status === 'em_rota' || order.status === 'proxima') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    disabled={updating}
+                    onClick={() => {
+                      onClose();
+                      onAdvanceStatus(order, 'pendente');
+                    }}
+                    leftIcon={<ArrowLeft className="w-4 h-4 text-amber-600" />}
+                    className="flex-1 min-w-[120px] min-h-[44px]"
+                  >
+                    Pendente
+                  </Button>
+                )}
                 {(order.status === 'pendente' || order.status === 'proxima') && (
                   <Button
                     type="button"
@@ -316,9 +372,25 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                       onAdvanceStatus(order, 'em_rota');
                     }}
                     leftIcon={<Truck className="w-4 h-4 text-primary" />}
-                    className="flex-1 min-h-[44px]"
+                    className="flex-1 min-w-[120px] min-h-[44px]"
                   >
-                    Iniciar Rota
+                    Em Rota
+                  </Button>
+                )}
+                {(order.status === 'pendente' || order.status === 'em_rota') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    disabled={updating}
+                    onClick={() => {
+                      onClose();
+                      onAdvanceStatus(order, 'proxima');
+                    }}
+                    leftIcon={<BellRing className="w-4 h-4 text-amber-500" />}
+                    className="flex-1 min-w-[120px] min-h-[44px]"
+                  >
+                    Próxima
                   </Button>
                 )}
                 <Button
@@ -331,11 +403,29 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     onAdvanceStatus(order, 'entregue');
                   }}
                   leftIcon={<CheckCircle2 className="w-4 h-4" />}
-                  className="flex-1 min-h-[44px]"
+                  className="flex-1 min-w-[140px] min-h-[44px]"
                 >
                   Marcar Entregue
                 </Button>
               </div>
+            )}
+
+          {canChangeStatus &&
+            (order.status === 'entregue' || order.status === 'cancelado') && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={updating}
+                onClick={() => {
+                  onClose();
+                  onAdvanceStatus(order, 'pendente');
+                }}
+                leftIcon={<RotateCcw className="w-4 h-4 text-primary" />}
+                className="w-full min-h-[44px]"
+              >
+                Reabrir Pedido (Voltar para Pendente)
+              </Button>
             )}
 
           <div className="grid grid-cols-2 gap-2">
@@ -391,6 +481,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         </div>
       </div>
-    </ModalShell>
+    </FullScreenDetailOverlay>
   );
 };

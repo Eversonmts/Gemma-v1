@@ -898,7 +898,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <div className="text-left min-w-0">
                   <p className="text-xs font-bold text-ink truncate">
-                    Total a Receber (Fiado)
+                    Revenda &amp; Saldo Pendente
                   </p>
                   <p className="text-[10px] text-muted leading-snug">
                     {adminSummary.resellersWithDebt} cliente(s)/cobrança(s) em aberto • Incluído no faturamento entregue, mas ainda fora do caixa
