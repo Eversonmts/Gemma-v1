@@ -64,7 +64,9 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
+import { notificarEventoPedido } from '../lib/notifications';
 import { ChangeDeliveryDateModal } from '../components/ChangeDeliveryDateModal';
+import { CancelOrderModal } from '../components/CancelOrderModal';
 import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 import {
   OrderCompletionModal,
@@ -310,6 +312,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
   const [completingSaving, setCompletingSaving] = useState(false);
   const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
+  const [cancelingOrder, setCancelingOrder] = useState<Pedido | null>(null);
+  const [cancelSaving, setCancelSaving] = useState(false);
+  const [cancelError, setCancelError] = useState<SupabaseErrorState | null>(null);
   const [editingDateOrder, setEditingDateOrder] = useState<Pedido | null>(null);
   const [dateSaving, setDateSaving] = useState(false);
   const [dateError, setDateError] = useState<SupabaseErrorState | null>(null);
@@ -1022,6 +1027,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       return;
     }
 
+    if (nextStatus === 'cancelado') {
+      setCancelError(null);
+      setCancelingOrder(order);
+      return;
+    }
+
     const prevStatus = order.status;
     const prevOrders = ordersRef.current;
 
@@ -1059,6 +1070,66 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       (prevStatus === 'entregue' || prevStatus === 'cancelado')
     ) {
       openWhatsAppPreview({ ...order, status: 'pendente' }, 'confirmacao');
+    }
+
+    await loadOrders();
+    onOrderUpdated();
+  };
+
+  const handleConfirmCancel = async (motivo: string) => {
+    const targetOrder = cancelingOrder || rejectingOrder;
+    if (!targetOrder || cancelSaving) return;
+
+    const cleanReason = motivo.trim();
+    if (cleanReason.length < 3) return;
+
+    const canceladoPor =
+      currentUser?.perfil === 'admin'
+        ? 'Admin'
+        : currentUser?.nome || 'Usuário';
+    const canceladoEm = new Date().toISOString();
+
+    setCancelSaving(true);
+    setCancelError(null);
+    setUpdatingId(targetOrder.id);
+
+    const res = await transitionOrderStatus(
+      targetOrder,
+      'cancelado',
+      currentUser,
+      undefined,
+      {
+        motivoCancelamento: cleanReason,
+        canceladoPor,
+        canceladoEm,
+      }
+    );
+
+    setCancelSaving(false);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setCancelError(res.error);
+      return;
+    }
+
+    setCancelingOrder(null);
+    setRejectingOrder(null);
+    setOpenMenuOrderId(null);
+    setExpandedOrderId((prev) => (prev === targetOrder.id ? null : prev));
+    if (detailOrder?.id === targetOrder.id) setDetailOrder(null);
+    if (adjustingOrder?.id === targetOrder.id) setAdjustingOrder(null);
+
+    const shortId = targetOrder.id.slice(0, 6).toUpperCase();
+    toast.success(`Pedido #${shortId} cancelado com sucesso.`);
+
+    if (isAdmin) {
+      void notificarEventoPedido({
+        titulo: '⚠️ Pedido Cancelado',
+        mensagem: `Pedido #${shortId} cancelado por ${canceladoPor} — Motivo: ${cleanReason}`,
+        tag: `pedido-cancelado-admin-${targetOrder.id}`,
+        tone: 'warning',
+      });
     }
 
     await loadOrders();
@@ -2012,6 +2083,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       const allowOrderDelete =
                         canDeleteOrders &&
                         (!isSeller || order.vendedor_id === currentUser?.id);
+                      const allowOrderCancel =
+                        !isDriver &&
+                        (isAdmin ||
+                          (isSeller
+                            ? order.vendedor_id === currentUser?.id
+                            : canChangeStatus));
                       const openUpward = totalVisible >= 4 && idx >= totalVisible - 2;
 
                       return (
@@ -2026,6 +2103,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
                           canEdit={allowOrderEdit}
                           canDelete={allowOrderDelete}
+                          canCancel={allowOrderCancel}
                           canReorder={canReorderNow}
                           isDragging={draggingId === order.id}
                           updating={updatingId === order.id}
@@ -2044,6 +2122,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           onStartDrag={handleStartDrag}
                           onToggleExpand={handleToggleExpandCard}
                           onAdvanceStatus={handleStatusChange}
+                          onRequestCancel={(ord) => {
+                            setCancelError(null);
+                            setCancelingOrder(ord);
+                          }}
                           onOpenDetails={(ord) => setDetailOrder(ord)}
                           onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                           onOpenAdjust={(ord) => setAdjustingOrder(ord)}
@@ -2073,6 +2155,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id);
             const allowOrderDelete =
               canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id);
+            const allowOrderCancel =
+              !isDriver &&
+              (isAdmin ||
+                (isSeller
+                  ? order.vendedor_id === currentUser?.id
+                  : canChangeStatus));
             const openUpward = visibleOrders.length >= 4 && idx >= visibleOrders.length - 2;
 
             return (
@@ -2087,6 +2175,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
                 canEdit={allowOrderEdit}
                 canDelete={allowOrderDelete}
+                canCancel={allowOrderCancel}
                 canReorder={
                   canReorderNow &&
                   (order.status === 'pendente' ||
@@ -2110,6 +2199,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 onStartDrag={handleStartDrag}
                 onToggleExpand={handleToggleExpandCard}
                 onAdvanceStatus={handleStatusChange}
+                onRequestCancel={(ord) => {
+                  setCancelError(null);
+                  setCancelingOrder(ord);
+                }}
                 onOpenDetails={(ord) => setDetailOrder(ord)}
                 onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                 onOpenAdjust={(ord) => setAdjustingOrder(ord)}
@@ -2145,6 +2238,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             (canDeleteOrders && (!isSeller || detailOrder?.vendedor_id === currentUser?.id)))
         }
         canChangeStatus={canChangeStatus}
+        canCancel={
+          !isDriver &&
+          (isAdmin ||
+            (isSeller
+              ? detailOrder?.vendedor_id === currentUser?.id
+              : canChangeStatus))
+        }
         driverName={
           detailOrder?.entregador_id
             ? driverNameMap.get(detailOrder.entregador_id) || 'Entregador'
@@ -2161,6 +2261,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         }}
         onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
         onAdvanceStatus={handleStatusChange}
+        onRequestCancel={(ord) => {
+          setCancelError(null);
+          setCancelingOrder(ord);
+        }}
       />
 
       <OrderAdjustSheet
@@ -2176,6 +2280,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           (!isSeller || adjustingOrder?.vendedor_id === currentUser?.id)
         }
         canChangeStatus={canChangeStatus}
+        canCancel={
+          !isDriver &&
+          (isAdmin ||
+            (isSeller
+              ? adjustingOrder?.vendedor_id === currentUser?.id
+              : canChangeStatus))
+        }
         saving={adjustSaving || updatingId === adjustingOrder?.id}
         onClose={() => setAdjustingOrder(null)}
         onSaveDeliveryConfig={handleSaveDeliveryConfig}
@@ -2185,6 +2296,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           setEditingDateOrder(ord);
         }}
         onChangeStatus={handleStatusChange}
+        onRequestCancel={(ord) => {
+          setCancelError(null);
+          setCancelingOrder(ord);
+        }}
         onRequestDelete={(ord) => setDeletingOrder(ord)}
       />
 
@@ -2240,49 +2355,24 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         onTemplatesUpdated={(next) => setWaTemplates(next)}
       />
 
-      {/* Confirmação de Recusa / Cancelamento na aba Análise */}
-      {rejectingOrder && (
-        <div
-          className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => setRejectingOrder(null)}
-        >
-          <div
-            className="w-full max-w-sm bg-surface border border-border rounded-2xl p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-1.5">
-              <h3 className="text-base font-extrabold text-ink">
-                Recusar e cancelar pedido?
-              </h3>
-              <p className="text-xs text-muted leading-relaxed">
-                O pedido de <strong className="text-ink">{rejectingOrder.cliente_nome}</strong> será movido para <strong>Cancelados</strong>.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="flex-1"
-                onClick={() => setRejectingOrder(null)}
-              >
-                Voltar
-              </Button>
-              <button
-                type="button"
-                disabled={updatingId === rejectingOrder.id}
-                onClick={() => {
-                  const target = rejectingOrder;
-                  setRejectingOrder(null);
-                  void handleStatusChange(target, 'cancelado');
-                }}
-                className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-              >
-                Confirmar Recusa
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal obrigatório de Cancelamento / Recusa com motivo */}
+      <CancelOrderModal
+        order={cancelingOrder || rejectingOrder}
+        submitting={cancelSaving}
+        error={cancelError}
+        title={rejectingOrder && !cancelingOrder ? 'Recusar e Cancelar Pedido' : 'Cancelar Pedido'}
+        confirmLabel={
+          rejectingOrder && !cancelingOrder ? 'Confirmar Recusa' : 'Confirmar Cancelamento'
+        }
+        onDismissError={() => setCancelError(null)}
+        onCancel={() => {
+          if (cancelSaving) return;
+          setCancelingOrder(null);
+          setRejectingOrder(null);
+          setCancelError(null);
+        }}
+        onConfirm={handleConfirmCancel}
+      />
     </div>
   );
 };

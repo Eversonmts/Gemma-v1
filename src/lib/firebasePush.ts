@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getMessaging, getToken, isSupported } from 'firebase/messaging';
+import { getMessaging, getToken, isSupported, onMessage } from 'firebase/messaging';
 import { supabase } from './supabase';
 
 export interface FirebasePushResult {
@@ -7,7 +7,32 @@ export interface FirebasePushResult {
   configured: boolean;
   permission?: NotificationPermission;
   token?: string;
+  platform?: 'ios-pwa' | 'web';
   reason?: string;
+}
+
+export function isIosDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  const matchStandalone =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(display-mode: standalone)').matches;
+  const iosStandalone = Boolean(
+    (window.navigator as Navigator & { standalone?: boolean }).standalone
+  );
+  return matchStandalone || iosStandalone;
+}
+
+export function getPushPlatform(): 'ios-pwa' | 'web' {
+  return isIosDevice() && isStandalonePwa() ? 'ios-pwa' : 'web';
 }
 
 function getFirebaseEnvConfig() {
@@ -59,17 +84,24 @@ function getOrInitFirebaseApp() {
 }
 
 /**
- * Solicita permissão do navegador, registra o Service Worker do FCM,
- * obtém o token do aparelho e salva/atualiza na tabela `public.push_tokens` do Supabase.
+ * Solicita permissão diretamente no clique do usuário (requisito do iOS Safari PWA),
+ * registra/ativa o Service Worker do FCM, gera o token Push (VAPID)
+ * e faz upsert na tabela `public.push_tokens` vinculado ao usuário logado.
  */
 export async function registrarTokenPushFCM(
-  usuarioId?: string | null
+  usuarioId?: string | null,
+  options?: { skipPermissionPrompt?: boolean }
 ): Promise<FirebasePushResult> {
+  const platform = getPushPlatform();
+
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return {
       ok: false,
       configured: isFirebasePushConfigured(),
-      reason: 'Este navegador não suporta notificações push.',
+      platform,
+      reason: isIosDevice() && !isStandalonePwa()
+        ? 'No iPhone/iPad, toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá para ativar notificações push.'
+        : 'Este navegador não suporta notificações push.',
     };
   }
 
@@ -77,6 +109,7 @@ export async function registrarTokenPushFCM(
     return {
       ok: false,
       configured: isFirebasePushConfigured(),
+      platform,
       reason: 'Service Worker indisponível neste navegador.',
     };
   }
@@ -87,33 +120,37 @@ export async function registrarTokenPushFCM(
       ok: false,
       configured: false,
       permission: Notification.permission,
+      platform,
       reason:
-        'Chaves do Firebase FCM ainda não foram configuradas nas variáveis de ambiente.',
+        'Chaves do Firebase Web Push (incluindo VITE_FIREBASE_VAPID_KEY) ainda não foram configuradas.',
     };
   }
 
   try {
-    const supported = await isSupported();
-    if (!supported) {
-      return {
-        ok: false,
-        configured: true,
-        permission: Notification.permission,
-        reason: 'Firebase Messaging não é suportado neste dispositivo/navegador.',
-      };
+    // Dispara requestPermission ANTES de awaits longos para preservar o gesto do usuário no iOS Safari
+    let permission: NotificationPermission = Notification.permission;
+    if (permission === 'default' && !options?.skipPermissionPrompt) {
+      permission = await Notification.requestPermission();
     }
-
-    const permission =
-      Notification.permission === 'granted'
-        ? 'granted'
-        : await Notification.requestPermission();
 
     if (permission !== 'granted') {
       return {
         ok: false,
         configured: true,
         permission,
+        platform,
         reason: 'Permissão de notificação não concedida.',
+      };
+    }
+
+    const supported = await isSupported();
+    if (!supported) {
+      return {
+        ok: false,
+        configured: true,
+        permission,
+        platform,
+        reason: 'Firebase Messaging não é suportado neste dispositivo/navegador.',
       };
     }
 
@@ -126,6 +163,14 @@ export async function registrarTokenPushFCM(
     const registration = await navigator.serviceWorker.register(
       `/firebase-messaging-sw.js?${swParams.toString()}`
     );
+
+    // Garante que o Service Worker esteja ativo (crítico no primeiro acesso em iOS PWA)
+    if (registration.installing || registration.waiting) {
+      await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    }
 
     const app = getOrInitFirebaseApp();
     const messaging = getMessaging(app);
@@ -140,7 +185,8 @@ export async function registrarTokenPushFCM(
         ok: false,
         configured: true,
         permission,
-        reason: 'Não foi possível obter o token FCM deste aparelho.',
+        platform,
+        reason: 'Não foi possível obter o token push deste aparelho.',
       };
     }
 
@@ -148,7 +194,7 @@ export async function registrarTokenPushFCM(
       const payload = {
         usuario_id: usuarioId,
         token,
-        plataforma: 'web',
+        plataforma: platform,
         updated_at: new Date().toISOString(),
       };
 
@@ -169,6 +215,7 @@ export async function registrarTokenPushFCM(
             configured: true,
             permission,
             token,
+            platform,
             reason: 'Token obtido, mas não foi possível salvar na tabela push_tokens.',
           };
         }
@@ -180,6 +227,7 @@ export async function registrarTokenPushFCM(
       configured: true,
       permission,
       token,
+      platform,
     };
   } catch (err: any) {
     console.warn('[FCM] Erro ao registrar token push:', err);
@@ -187,7 +235,63 @@ export async function registrarTokenPushFCM(
       ok: false,
       configured: true,
       permission: Notification.permission,
+      platform,
       reason: err?.message || 'Erro ao registrar notificações em segundo plano.',
     };
   }
+}
+
+export interface ForegroundPushPayload {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}
+
+/**
+ * Escuta mensagens push em primeiro plano (`onMessage`) sem duplicar pop-ups intrusivos
+ * quando o app já está aberto (os alertas visuais/sonoros em tempo real vêm do Supabase Realtime).
+ */
+export function subscribeForegroundPushMessages(
+  onForegroundMessage?: (payload: ForegroundPushPayload) => void
+): () => void {
+  if (
+    typeof window === 'undefined' ||
+    !isFirebasePushConfigured() ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted'
+  ) {
+    return () => {};
+  }
+
+  let unsub: (() => void) | null = null;
+  let cancelled = false;
+
+  void isSupported()
+    .then((supported) => {
+      if (!supported || cancelled) return;
+      const app = getOrInitFirebaseApp();
+      const messaging = getMessaging(app);
+      unsub = onMessage(messaging, (payload) => {
+        if (!onForegroundMessage) return;
+        const data = payload.data || {};
+        const notification = payload.notification || {};
+        onForegroundMessage({
+          title: notification.title || data.title || 'Gema',
+          body: notification.body || data.body || '',
+          url: data.url,
+          tag: data.tag,
+        });
+      });
+    })
+    .catch(() => {
+      // Silencioso caso o ambiente não suporte Firebase Messaging
+    });
+
+  return () => {
+    cancelled = true;
+    if (unsub) {
+      unsub();
+    }
+  };
 }

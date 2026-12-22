@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowLeft,
+  Ban,
   BellRing,
   Bike,
   Calendar,
@@ -40,6 +41,7 @@ interface OrderDetailModalProps {
   canEdit: boolean;
   canAdjust: boolean;
   canChangeStatus: boolean;
+  canCancel?: boolean;
   driverName?: string | null;
   deliveryResult?: FinanceiroResultadoEntrega;
   updating: boolean;
@@ -49,6 +51,7 @@ interface OrderDetailModalProps {
   onChangeDeliveryDate?: (order: Pedido) => void;
   onOpenWhatsApp?: (order: Pedido) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
+  onRequestCancel?: (order: Pedido) => void;
 }
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -67,6 +70,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   canEdit,
   canAdjust,
   canChangeStatus,
+  canCancel,
   driverName = null,
   deliveryResult,
   updating,
@@ -76,6 +80,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onChangeDeliveryDate,
   onOpenWhatsApp,
   onAdvanceStatus,
+  onRequestCancel,
 }) => {
   if (!order) return null;
 
@@ -321,6 +326,34 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         )}
 
+        {/* Informações de Cancelamento */}
+        {order.status === 'cancelado' &&
+          (order.motivo_cancelamento || order.cancelado_por || order.cancelado_em) && (
+            <div className="p-3 rounded-xl bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-900 dark:text-rose-200 space-y-1 break-words">
+              <p className="font-bold flex items-center gap-1.5 text-rose-700 dark:text-rose-300">
+                <Ban className="w-3.5 h-3.5 shrink-0" />
+                Pedido Cancelado
+              </p>
+              {order.motivo_cancelamento && (
+                <p>
+                  <strong>Motivo:</strong> {order.motivo_cancelamento}
+                </p>
+              )}
+              {(order.cancelado_por || order.cancelado_em) && (
+                <p className="text-[11px] text-rose-700/90 dark:text-rose-300/90">
+                  {order.cancelado_por ? `Cancelado por: ${order.cancelado_por}` : ''}
+                  {order.cancelado_por && order.cancelado_em ? ' · ' : ''}
+                  {order.cancelado_em
+                    ? new Date(order.cancelado_em).toLocaleString('pt-BR', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })
+                    : ''}
+                </p>
+              )}
+            </div>
+          )}
+
         {/* Primary Status & Edit Actions */}
         <div className="pt-2 border-t border-border space-y-2">
           {canChangeStatus && order.status === 'analise' && (
@@ -478,6 +511,26 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   Alterar Data da Entrega
                 </Button>
               )}
+            {(canCancel ?? (!isDriver && canChangeStatus)) && order.status !== 'cancelado' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={updating}
+                onClick={() => {
+                  onClose();
+                  if (onRequestCancel) {
+                    onRequestCancel(order);
+                  } else {
+                    onAdvanceStatus(order, 'cancelado');
+                  }
+                }}
+                leftIcon={<Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />}
+                className="col-span-2 min-h-[42px] border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+              >
+                Cancelar Pedido
+              </Button>
+            )}
           </div>
         </div>
       </div>

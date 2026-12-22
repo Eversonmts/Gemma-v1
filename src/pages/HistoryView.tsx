@@ -47,6 +47,8 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from '../components/SupabaseErrorAlert';
+import { notificarEventoPedido } from '../lib/notifications';
+import { CancelOrderModal } from '../components/CancelOrderModal';
 import { ChangeDeliveryDateModal } from '../components/ChangeDeliveryDateModal';
 import { DeleteOrderConfirmModal } from '../components/DeleteOrderConfirmModal';
 import {
@@ -127,6 +129,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
   const [completingSaving, setCompletingSaving] = useState(false);
   const [completionError, setCompletionError] = useState<SupabaseErrorState | null>(null);
+  const [cancelingOrder, setCancelingOrder] = useState<Pedido | null>(null);
+  const [cancelSaving, setCancelSaving] = useState(false);
+  const [cancelError, setCancelError] = useState<SupabaseErrorState | null>(null);
   const [editingDateOrder, setEditingDateOrder] = useState<Pedido | null>(null);
   const [dateSaving, setDateSaving] = useState(false);
   const [dateError, setDateError] = useState<SupabaseErrorState | null>(null);
@@ -210,6 +215,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       return;
     }
 
+    if (nextStatus === 'cancelado') {
+      setCancelError(null);
+      setCancelingOrder(order);
+      return;
+    }
+
     setUpdatingId(order.id);
     setSupabaseError(null);
 
@@ -235,6 +246,60 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         enderecoCompleto: addr,
         valorTotal: Number(order.valor_total) || 0,
         formaPagamentoLabel: payLabel,
+      });
+    }
+
+    await loadOrders();
+    onOrderUpdated();
+  };
+
+  const handleConfirmCancel = async (motivo: string) => {
+    if (!cancelingOrder || cancelSaving) return;
+
+    const cleanReason = motivo.trim();
+    if (cleanReason.length < 3) return;
+
+    const targetOrder = cancelingOrder;
+    const canceladoPor =
+      currentUser?.perfil === 'admin'
+        ? 'Admin'
+        : currentUser?.nome || 'Usuário';
+    const canceladoEm = new Date().toISOString();
+
+    setCancelSaving(true);
+    setCancelError(null);
+    setUpdatingId(targetOrder.id);
+
+    const res = await transitionOrderStatus(
+      targetOrder,
+      'cancelado',
+      currentUser,
+      undefined,
+      {
+        motivoCancelamento: cleanReason,
+        canceladoPor,
+        canceladoEm,
+      }
+    );
+
+    setCancelSaving(false);
+    setUpdatingId(null);
+
+    if (!res.ok) {
+      if (res.error) setCancelError(res.error);
+      return;
+    }
+
+    setCancelingOrder(null);
+    const shortId = targetOrder.id.slice(0, 6).toUpperCase();
+    toast.success(`Pedido #${shortId} cancelado com sucesso.`);
+
+    if (isAdmin) {
+      void notificarEventoPedido({
+        titulo: '⚠️ Pedido Cancelado',
+        mensagem: `Pedido #${shortId} cancelado por ${canceladoPor} — Motivo: ${cleanReason}`,
+        tag: `pedido-cancelado-admin-${targetOrder.id}`,
+        tone: 'warning',
       });
     }
 
@@ -711,6 +776,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <span>{addressLine}</span>
                       </p>
                     )}
+
+                    {order.status === 'cancelado' && order.motivo_cancelamento && (
+                      <div className="mt-1.5 rounded-lg border border-rose-200 dark:border-rose-800/60 bg-rose-50/85 dark:bg-rose-950/35 px-2.5 py-1.5 text-xs text-rose-800 dark:text-rose-200 break-words">
+                        <strong className="font-bold">Motivo do cancelamento:</strong>{' '}
+                        {order.motivo_cancelamento}
+                        {order.cancelado_por ? (
+                          <span className="text-rose-700/80 dark:text-rose-300/80">
+                            {' '}• por {order.cancelado_por}
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
 
                   <div className="text-left sm:text-right shrink-0">
@@ -902,6 +979,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           setDateError(null);
         }}
         onConfirm={handleConfirmChangeDeliveryDate}
+      />
+
+      <CancelOrderModal
+        order={cancelingOrder}
+        submitting={cancelSaving}
+        error={cancelError}
+        onDismissError={() => setCancelError(null)}
+        onCancel={() => {
+          if (cancelSaving) return;
+          setCancelingOrder(null);
+          setCancelError(null);
+        }}
+        onConfirm={handleConfirmCancel}
       />
     </div>
   );

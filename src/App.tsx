@@ -73,7 +73,13 @@ import {
   toggleSoundEnabled,
   unlockNotificationAudio,
 } from './lib/notifications';
-import { registrarTokenPushFCM } from './lib/firebasePush';
+import {
+  isFirebasePushConfigured,
+  isIosDevice,
+  isStandalonePwa,
+  registrarTokenPushFCM,
+  subscribeForegroundPushMessages,
+} from './lib/firebasePush';
 import { useBodyScrollLock } from './lib/scrollLock';
 import { DashboardView } from './pages/DashboardView';
 import { FinanceSubTab, FinanceView } from './pages/FinanceView';
@@ -733,21 +739,41 @@ export default function App() {
     if (requestingNotif) return;
     setRequestingNotif(true);
     try {
+      // No iOS Safari PWA, dispara Notification.requestPermission() diretamente no clique
       const nextPerm = await requestNotificationsAndUnlockAudio();
       setNotifPermission(nextPerm);
       setSoundEnabledState(isSoundEnabled());
       if (nextPerm === 'granted') {
-        const pushRes = await registrarTokenPushFCM(currentUser?.id);
+        const pushRes = await registrarTokenPushFCM(currentUser?.id, {
+          skipPermissionPrompt: true,
+        });
         if (pushRes.ok) {
-          toast.success('Notificações em segundo plano ativadas!', {
+          toast.success('Notificações em segundo plano ativadas neste aparelho!', {
             id: 'gema-fcm-registered',
           });
+        } else if (pushRes.reason) {
+          toast(pushRes.reason, {
+            id: 'gema-fcm-info',
+            duration: 5000,
+          });
         }
+      } else if (isIosDevice() && !isStandalonePwa() && nextPerm === 'unsupported') {
+        toast(
+          'No iPhone/iPad, toque em Compartilhar → "Adicionar à Tela de Início" e abra por lá para ativar notificações push.',
+          { id: 'gema-ios-pwa-hint', duration: 6000 }
+        );
       }
     } finally {
       setRequestingNotif(false);
     }
   }, [requestingNotif, currentUser?.id]);
+
+  // Escuta push em primeiro plano sem duplicar pop-ups intrusivos quando o app está aberto
+  // (os avisos em tempo real já são exibidos pelo Supabase Realtime abaixo).
+  useEffect(() => {
+    if (!currentUser?.id || notifPermission !== 'granted') return;
+    return subscribeForegroundPushMessages();
+  }, [currentUser?.id, notifPermission]);
 
   const handleToggleSound = useCallback(async () => {
     await unlockNotificationAudio();
@@ -962,6 +988,24 @@ export default function App() {
                 tag: `pedido-entregue-${newOrder.id}`,
                 tone: 'success',
               });
+            } else if (
+              newOrder.status === 'cancelado' &&
+              prevStatus !== 'cancelado' &&
+              shouldNotifyOnce(`upd-admin-cancelado-${newOrder.id}`)
+            ) {
+              const canceladoPor =
+                (newOrder as { cancelado_por?: string | null }).cancelado_por ||
+                'Usuário';
+              const motivo =
+                (newOrder as { motivo_cancelamento?: string | null })
+                  .motivo_cancelamento || 'Não informado';
+              const shortId = newOrder.id.slice(0, 6).toUpperCase();
+              await notificarEventoPedido({
+                titulo: '⚠️ Pedido Cancelado',
+                mensagem: `Pedido #${shortId} cancelado por ${canceladoPor} — Motivo: ${motivo}`,
+                tag: `pedido-cancelado-admin-${newOrder.id}`,
+                tone: 'warning',
+              });
             }
           } else if (profile === 'vendedor') {
             if (newOrder.vendedor_id !== userId) return;
@@ -993,9 +1037,15 @@ export default function App() {
               newOrder.status === 'cancelado' &&
               shouldNotifyOnce(`upd-seller-cancelado-${newOrder.id}`)
             ) {
+              const motivo = (
+                newOrder as { motivo_cancelamento?: string | null }
+              ).motivo_cancelamento;
+              const shortId = newOrder.id.slice(0, 6).toUpperCase();
               await notificarEventoPedido({
                 titulo: '⚠️ Pedido Cancelado',
-                mensagem: `O pedido de ${clienteNome} foi cancelado.`,
+                mensagem: motivo
+                  ? `Pedido #${shortId} (${clienteNome}) cancelado — Motivo: ${motivo}`
+                  : `O pedido de ${clienteNome} foi cancelado.`,
                 tag: `pedido-cancelado-${newOrder.id}`,
                 tone: 'warning',
               });
@@ -2682,6 +2732,11 @@ export default function App() {
               theme={theme}
               onToggleTheme={toggleTheme}
               onConfigChanged={triggerRefresh}
+              notifPermission={notifPermission}
+              requestingNotif={requestingNotif}
+              pushConfigured={isFirebasePushConfigured()}
+              iosNeedsInstall={isIosDevice() && !isStandalonePwa()}
+              onActivateNotifications={() => void handleActivateNotifications()}
             />
           )}
 
@@ -2742,6 +2797,21 @@ export default function App() {
                   <p className="text-[10px] text-white/75 truncate">{roleLabel}</p>
                 </div>
               </div>
+              <button
+                type="button"
+                disabled={requestingNotif}
+                onClick={() => {
+                  void handleActivateNotifications();
+                }}
+                className="w-full h-9 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <Bell className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {notifPermission === 'granted'
+                    ? 'Atualizar Notificações'
+                    : 'Ativar Notificações neste Aparelho'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => {

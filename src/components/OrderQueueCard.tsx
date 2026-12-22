@@ -44,6 +44,7 @@ interface OrderQueueCardProps {
   canAdjust: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  canCancel?: boolean;
   canReorder: boolean;
   isDragging: boolean;
   updating: boolean;
@@ -58,6 +59,7 @@ interface OrderQueueCardProps {
   onStartDrag: (orderId: string, clientY: number) => void;
   onToggleExpand: (orderId: string) => void;
   onAdvanceStatus: (order: Pedido, nextStatus: OrderStatus) => void;
+  onRequestCancel?: (order: Pedido) => void;
   onOpenDetails: (order: Pedido) => void;
   onOpenWhatsApp?: (order: Pedido) => void;
   onOpenAdjust: (order: Pedido) => void;
@@ -147,6 +149,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   canAdjust,
   canEdit,
   canDelete,
+  canCancel,
   canReorder,
   isDragging,
   updating,
@@ -161,6 +164,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   onStartDrag,
   onToggleExpand,
   onAdvanceStatus,
+  onRequestCancel,
   onOpenDetails,
   onOpenWhatsApp,
   onOpenAdjust,
@@ -481,6 +485,17 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
               className="w-3.5 h-3.5 shrink-0 mt-0.5 text-muted/55"
             />
           </div>
+
+          {order.status === 'cancelado' && order.motivo_cancelamento && (
+            <div className="mt-1.5 rounded-lg border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/35 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200 leading-snug break-words">
+              <strong className="font-bold">Motivo:</strong> {order.motivo_cancelamento}
+              {order.cancelado_por ? (
+                <span className="text-rose-700/80 dark:text-rose-300/80">
+                  {' '}• por {order.cancelado_por}
+                </span>
+              ) : null}
+            </div>
+          )}
 
           {/* Estado Aberto: barra compacta de ações rápidas */}
           <div
@@ -822,14 +837,18 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                           </button>
                         )}
 
-                      {!isDriver && canChangeStatus && order.status !== 'cancelado' && (
+                      {(canCancel ?? (!isDriver && canChangeStatus)) && order.status !== 'cancelado' && (
                         <button
                           type="button"
                           role="menuitem"
                           disabled={updating}
                           onClick={() => {
                             onCloseMenu();
-                            onAdvanceStatus(order, 'cancelado');
+                            if (onRequestCancel) {
+                              onRequestCancel(order);
+                            } else {
+                              onAdvanceStatus(order, 'cancelado');
+                            }
                           }}
                           className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer disabled:opacity-50"
                         >

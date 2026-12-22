@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  BellRing,
   Bot,
   Check,
   Copy,
@@ -74,6 +76,11 @@ interface SettingsViewProps {
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
   onConfigChanged: () => void;
+  notifPermission?: 'default' | 'granted' | 'denied' | 'unsupported';
+  requestingNotif?: boolean;
+  pushConfigured?: boolean;
+  iosNeedsInstall?: boolean;
+  onActivateNotifications?: () => void;
 }
 
 const SETTINGS_TABS: Array<{
@@ -137,6 +144,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   theme = 'dark',
   onToggleTheme,
   onConfigChanged,
+  notifPermission = 'default',
+  requestingNotif = false,
+  pushConfigured = true,
+  iosNeedsInstall = false,
+  onActivateNotifications,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     requestedTab?.tab || 'loja'
@@ -1931,6 +1943,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </GemaCard>
+
+          {/* Notificações Push neste Aparelho */}
+          {onActivateNotifications && (
+            <GemaCard padding="sm" className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      notifPermission === 'granted'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-primary-soft text-primary'
+                    }`}
+                  >
+                    {notifPermission === 'granted' ? (
+                      <BellRing className="w-4 h-4" />
+                    ) : (
+                      <Bell className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <h2 className="text-sm font-bold text-ink">
+                      Notificações em Segundo Plano
+                    </h2>
+                    <p className="text-[11px] text-muted leading-snug">
+                      {notifPermission === 'granted'
+                        ? 'Permissão ativa neste aparelho. Toque para atualizar o token de notificações.'
+                        : notifPermission === 'denied'
+                        ? 'Permissão bloqueada no navegador. Libere nas configurações do aparelho/site.'
+                        : iosNeedsInstall
+                        ? 'No iPhone/iPad: toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá para receber push fechado.'
+                        : 'Receba avisos de novos pedidos, entregas e cancelamentos mesmo com o app minimizado ou fechado.'}
+                    </p>
+                    {!pushConfigured && (
+                      <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                        Dica: configure as chaves Firebase Web Push (incluindo VITE_FIREBASE_VAPID_KEY) para entrega em segundo plano com o app fechado.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  variant={notifPermission === 'granted' ? 'outline' : 'gradient'}
+                  size="sm"
+                  loading={requestingNotif}
+                  onClick={() => onActivateNotifications()}
+                  leftIcon={<Bell className="w-3.5 h-3.5" />}
+                  className="shrink-0 min-h-[40px]"
+                >
+                  {notifPermission === 'granted'
+                    ? 'Atualizar Push neste Aparelho'
+                    : 'Ativar Notificações neste Aparelho'}
+                </Button>
+              </div>
+            </GemaCard>
+          )}
 
           {/* Personalizar Painel Inicial */}
           <GemaCard padding="sm" className="space-y-3">

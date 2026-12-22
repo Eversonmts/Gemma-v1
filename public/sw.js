@@ -11,17 +11,29 @@ self.addEventListener('push', (event) => {
     title: 'Gema — Novo Alerta',
     body: 'Você tem uma atualização de pedido no Gema.',
     tag: 'gema-push',
-    url: '/',
+    url: '/pedidos',
   };
 
   if (event.data) {
     try {
       const parsed = event.data.json();
+      const data = parsed.data || {};
+      const notification = parsed.notification || {};
       payload = {
-        title: parsed.title || parsed.titulo || payload.title,
-        body: parsed.body || parsed.mensagem || payload.body,
-        tag: parsed.tag || payload.tag,
-        url: parsed.url || '/',
+        title:
+          notification.title ||
+          data.title ||
+          parsed.title ||
+          parsed.titulo ||
+          payload.title,
+        body:
+          notification.body ||
+          data.body ||
+          parsed.body ||
+          parsed.mensagem ||
+          payload.body,
+        tag: data.tag || parsed.tag || notification.tag || payload.tag,
+        url: data.url || parsed.url || payload.url,
       };
     } catch {
       const text = event.data.text();
@@ -32,8 +44,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
       vibrate: [200, 100, 200],
       tag: payload.tag,
       renotify: true,
@@ -49,12 +61,12 @@ self.addEventListener('message', (event) => {
   const title = data.title || 'Gema — Alerta de Pedido';
   const options = {
     body: data.body || '',
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
     vibrate: [200, 100, 200],
     tag: data.tag || 'gema-pedido',
     renotify: true,
-    data: { url: data.url || '/' },
+    data: { url: data.url || '/pedidos' },
   };
 
   event.waitUntil(self.registration.showNotification(title, options));
@@ -67,7 +79,7 @@ self.addEventListener('notificationclick', (event) => {
     (event.notification &&
       event.notification.data &&
       event.notification.data.url) ||
-    '/';
+    '/pedidos';
 
   event.waitUntil(
     self.clients
@@ -75,6 +87,13 @@ self.addEventListener('notificationclick', (event) => {
       .then((clientList) => {
         for (const client of clientList) {
           if ('focus' in client) {
+            if ('navigate' in client) {
+              try {
+                client.navigate(targetUrl);
+              } catch {
+                // ignore navigation error
+              }
+            }
             return client.focus();
           }
         }

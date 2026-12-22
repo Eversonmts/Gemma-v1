@@ -36,12 +36,14 @@ interface OrderAdjustSheetProps {
   canEdit: boolean;
   canDelete: boolean;
   canChangeStatus: boolean;
+  canCancel?: boolean;
   saving: boolean;
   onClose: () => void;
   onSaveDeliveryConfig: (order: Pedido, config: DeliveryConfigPayload) => Promise<void>;
   onEditOrder: (order: Pedido) => void;
   onChangeDeliveryDate?: (order: Pedido) => void;
   onChangeStatus: (order: Pedido, nextStatus: OrderStatus) => Promise<void>;
+  onRequestCancel?: (order: Pedido) => void;
   onRequestDelete: (order: Pedido) => void;
 }
 
@@ -52,12 +54,14 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
   canEdit,
   canDelete,
   canChangeStatus,
+  canCancel,
   saving,
   onClose,
   onSaveDeliveryConfig,
   onEditOrder,
   onChangeDeliveryDate,
   onChangeStatus,
+  onRequestCancel,
   onRequestDelete,
 }) => {
   const [tipoEntregador, setTipoEntregador] = useState<DeliveryOwnerType>('proprio');
@@ -361,18 +365,22 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
             </Button>
           )}
 
-          {canChangeStatus && order.status !== 'cancelado' && (
+          {(canCancel ?? canChangeStatus) && order.status !== 'cancelado' && (
             <Button
               type="button"
               variant="outline"
               size="md"
               disabled={saving}
-              leftIcon={<Ban className="w-4 h-4 text-amber-600" />}
+              leftIcon={<Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />}
               onClick={async () => {
                 onClose();
-                await onChangeStatus(order, 'cancelado');
+                if (onRequestCancel) {
+                  onRequestCancel(order);
+                } else {
+                  await onChangeStatus(order, 'cancelado');
+                }
               }}
-              className="w-full"
+              className="w-full border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
             >
               Cancelar Pedido
             </Button>

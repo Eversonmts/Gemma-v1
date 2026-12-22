@@ -1969,6 +1969,7 @@ export async function registrarPagamentoFiado(
       }>
     ).filter((o) => {
       if (params.pedidoId) return o.id === params.pedidoId;
+      if (o.status === 'cancelado' || o.status_pagamento === 'cancelado') return false;
       if (o.status_pagamento === 'pago') return false;
       return (
         o.status_pagamento === 'fiado' ||

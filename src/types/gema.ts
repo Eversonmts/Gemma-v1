@@ -6,7 +6,7 @@ export type OrderStatus =
   | 'entregue'
   | 'cancelado';
 export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
-export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'aguardando';
+export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'aguardando' | 'cancelado';
 export type OrderOrigin =
   | 'nao_registrada'
   | 'painel'
@@ -169,6 +169,9 @@ export interface Pedido {
   entregue_em?: string | null;
   updated_at?: string | null;
   status: OrderStatus;
+  motivo_cancelamento?: string | null;
+  cancelado_por?: string | null;
+  cancelado_em?: string | null;
   origem?: OrderOrigin | null;
   forma_pagamento: PaymentMethod;
   status_pagamento?: PaymentStatus | null;

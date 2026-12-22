@@ -34,6 +34,12 @@ export interface OrderCompletionTransitionOptions {
   dataEntrega?: string | null;
 }
 
+export interface OrderCancelTransitionOptions {
+  motivoCancelamento?: string | null;
+  canceladoPor?: string | null;
+  canceladoEm?: string | null;
+}
+
 function aggregateRootUnits(
   items: PedidoItem[],
   allProducts: Produto[]
@@ -58,7 +64,8 @@ export async function transitionOrderStatus(
   order: Pedido,
   nextStatus: OrderStatus,
   currentUser?: UsuarioEquipe | null,
-  completionOptions?: OrderCompletionTransitionOptions
+  completionOptions?: OrderCompletionTransitionOptions,
+  cancelOptions?: OrderCancelTransitionOptions
 ): Promise<{
   ok: boolean;
   alreadyReconciled?: boolean;
@@ -322,25 +329,88 @@ export async function transitionOrderStatus(
       }
     }
 
-    const { error: statusErr } = await supabase
+    const cleanReason = willCancel
+      ? String(cancelOptions?.motivoCancelamento || '').trim() || null
+      : null;
+    const cancelAuthor = willCancel
+      ? String(
+          cancelOptions?.canceladoPor ||
+            (currentUser?.perfil === 'admin'
+              ? 'Admin'
+              : currentUser?.nome || 'Usuário')
+        ).trim()
+      : null;
+    const cancelTimestamp = willCancel
+      ? cancelOptions?.canceladoEm || new Date().toISOString()
+      : null;
+
+    const updatePayload: Record<string, any> = {
+      status: nextStatus,
+      ...(wasDelivered ? { entregue_em: null } : {}),
+    };
+
+    if (willCancel) {
+      updatePayload.status_pagamento = 'cancelado';
+      if (cleanReason) updatePayload.motivo_cancelamento = cleanReason;
+      if (cancelAuthor) updatePayload.cancelado_por = cancelAuthor;
+      if (cancelTimestamp) updatePayload.cancelado_em = cancelTimestamp;
+    } else if (wasCanceled) {
+      // Ao reabrir um pedido cancelado, restaura status_pagamento coerente
+      if (order.status_pagamento === 'cancelado') {
+        updatePayload.status_pagamento = isFiado ? 'fiado' : 'aguardando';
+      }
+      updatePayload.motivo_cancelamento = null;
+      updatePayload.cancelado_por = null;
+      updatePayload.cancelado_em = null;
+    }
+
+    let { error: statusErr } = await supabase
       .from('pedidos')
-      .update({
-        status: nextStatus,
-        ...(wasDelivered ? { entregue_em: null } : {}),
-      })
+      .update(updatePayload)
       .eq('id', order.id);
+
+    // Fallback seguro caso o constraint de status_pagamento ou colunas extras ainda não existam
+    if (statusErr && (willCancel || wasCanceled)) {
+      const errMsg = String(statusErr.message || '').toLowerCase();
+      const missingCancelCol =
+        errMsg.includes('motivo_cancelamento') ||
+        errMsg.includes('cancelado_por') ||
+        errMsg.includes('cancelado_em');
+      const badPayStatus = errMsg.includes('status_pagamento');
+
+      if (missingCancelCol || badPayStatus) {
+        const retryPayload: Record<string, any> = { ...updatePayload };
+        if (missingCancelCol) {
+          delete retryPayload.motivo_cancelamento;
+          delete retryPayload.cancelado_por;
+          delete retryPayload.cancelado_em;
+        }
+        if (badPayStatus) {
+          delete retryPayload.status_pagamento;
+        }
+        const retryRes = await supabase
+          .from('pedidos')
+          .update(retryPayload)
+          .eq('id', order.id);
+        statusErr = retryRes.error;
+      }
+    }
 
     if (statusErr) {
       return { ok: false, error: extractSupabaseError(statusErr) };
     }
 
     if (currentUser) {
+      const auditChanges = [formatStatusTransitionChange(order.status, nextStatus)];
+      if (willCancel && cleanReason) {
+        auditChanges.push(`Motivo do cancelamento: ${cleanReason}`);
+      }
       const auditRes = await recordAuditLog({
         currentUser,
         entidade: 'pedido',
         registroId: order.id,
         registroReferencia: order.cliente_nome,
-        changes: [formatStatusTransitionChange(order.status, nextStatus)],
+        changes: auditChanges,
       });
       if (!auditRes.ok && auditRes.error) {
         return { ok: false, error: auditRes.error };

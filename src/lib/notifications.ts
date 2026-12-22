@@ -285,12 +285,12 @@ export async function notificarEventoPedido({
 
   const notifOptions = {
     body: mensagem,
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
     vibrate: [200, 100, 200],
     tag: tag || 'gema-pedido',
     renotify: true,
-    data: { url: '/' },
+    data: { url: '/pedidos' },
   } as NotificationOptions & { vibrate?: number[]; renotify?: boolean };
 
   try {
@@ -306,7 +306,7 @@ export async function notificarEventoPedido({
   try {
     new Notification(titulo, {
       body: mensagem,
-      icon: '/icon-192.png',
+      icon: '/pwa-192x192.png',
       tag: tag || 'gema-pedido',
     });
   } catch {
@@ -315,16 +315,17 @@ export async function notificarEventoPedido({
 }
 
 export async function requestNotificationsAndUnlockAudio(): Promise<NotificationPermissionState> {
-  await unlockNotificationAudio();
-
   if (typeof window === 'undefined' || !('Notification' in window)) {
+    await unlockNotificationAudio();
     await playNotificationSound();
     toast.success('Alerta sonoro ativado no aplicativo!');
     return 'unsupported';
   }
 
+  // No iOS Safari PWA, Notification.requestPermission() DEVE ser chamado diretamente
+  // dentro do evento de clique antes de qualquer await demorado.
   let permission: NotificationPermission = Notification.permission;
-  if (permission !== 'granted') {
+  if (permission === 'default') {
     try {
       permission = await Notification.requestPermission();
     } catch {
@@ -332,12 +333,14 @@ export async function requestNotificationsAndUnlockAudio(): Promise<Notification
     }
   }
 
+  await unlockNotificationAudio();
+
   if (permission === 'granted') {
     setSoundEnabled(true);
     await registerAppServiceWorker();
     await notificarEventoPedido({
       titulo: '🔔 Notificações do Gema Ativadas!',
-      mensagem: 'Alertas ativados! Você receberá avisos de pedidos na tela.',
+      mensagem: 'Alertas ativados! Você receberá avisos de pedidos neste aparelho.',
       tag: 'gema-alertas-ativados',
       tone: 'success',
       forceSound: true,
@@ -350,7 +353,7 @@ export async function requestNotificationsAndUnlockAudio(): Promise<Notification
       await playNotificationSound();
     }
     toast.error(
-      'Notificações bloqueadas no navegador. Libere nas configurações do site para receber pop-ups na tela.'
+      'Notificações bloqueadas no navegador. Libere nas configurações do site para receber alertas neste aparelho.'
     );
     return 'denied';
   }
