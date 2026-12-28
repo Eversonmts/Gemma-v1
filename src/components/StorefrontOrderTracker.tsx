@@ -43,6 +43,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastAttemptAt, setLastAttemptAt] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -74,6 +75,13 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           setErrorMsg('Erro de conexão ao consultar seus pedidos.');
         }
       } finally {
+        setLastAttemptAt(
+          new Date().toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        );
         setLoading(false);
         setRefreshing(false);
       }
@@ -151,27 +159,36 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
             disabled={loading || refreshing}
             title="Atualizar status"
             aria-label="Atualizar status dos pedidos"
-            className="h-9 w-9 rounded-xl bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-60 shrink-0"
+            className="h-9 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
           >
             <RefreshCw
-              className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`}
+              className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
             />
+            <span>{refreshing ? 'Atualizando...' : 'Atualizar'}</span>
           </button>
         </div>
       </header>
 
       <main className="max-w-xl mx-auto px-4 py-4 pb-16 space-y-4">
-        <div className="space-y-0.5">
-          <h1 className="text-lg font-extrabold text-[#1F2421]">
-            Acompanhar Pedido
-          </h1>
-          <p className="text-xs text-[#5C645E]">
-            {empresaNome} · WhatsApp{' '}
-            <strong className="font-mono text-[#1F2421]">
-              {formatBrazilianWhatsAppMask(normalizedPhone)}
-            </strong>
-            {clienteNome ? ` · ${clienteNome}` : ''}
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
+            <h1 className="text-lg font-extrabold text-[#1F2421]">
+              Acompanhar Pedido
+            </h1>
+            <p className="text-xs text-[#5C645E]">
+              {empresaNome} · WhatsApp{' '}
+              <strong className="font-mono text-[#1F2421]">
+                {formatBrazilianWhatsAppMask(normalizedPhone)}
+              </strong>
+              {clienteNome ? ` · ${clienteNome}` : ''}
+            </p>
+          </div>
+          {lastAttemptAt && (
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-[#EAE5DC] text-[10px] font-mono font-semibold text-[#5C645E] shrink-0">
+              <Clock className="w-3 h-3 text-[#6D28D9]" />
+              Última tentativa: {lastAttemptAt}
+            </span>
+          )}
         </div>
 
         {errorMsg && (

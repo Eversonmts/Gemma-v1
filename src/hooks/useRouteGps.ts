@@ -16,143 +16,182 @@ export function notifyOrderEnteredRoute(detail?: {
   window.dispatchEvent(new CustomEvent(ROUTE_ORDER_STARTED_EVENT, { detail }));
 }
 
-function isMissingColError(err: any): boolean {
-  const code = String(err?.code || '');
-  const msg = String(err?.message || '').toLowerCase();
-  return (
-    code === '42703' ||
-    code === 'PGRST204' ||
-    msg.includes('column') ||
-    msg.includes('schema cache')
-  );
+function formatSupabaseWriteError(res: { error?: any; status?: number }): string {
+  const status = res?.status;
+  const err = res?.error;
+  const message =
+    err?.message ||
+    (typeof err === 'string' ? err : null) ||
+    'Falha ao gravar localização no Supabase.';
+  const parts: string[] = [];
+  if (status) parts.push(`HTTP ${status}`);
+  if (err?.code) parts.push(`código ${err.code}`);
+  return parts.length > 0 ? `[${parts.join(' · ')}] ${message}` : message;
+}
+
+async function resolveTargetPedidoIds(
+  empresaId: string | null,
+  preferredIds: string[],
+  userId?: string | null
+): Promise<string[]> {
+  const uniquePreferred = Array.from(new Set(preferredIds.filter(Boolean)));
+  if (uniquePreferred.length > 0) return uniquePreferred;
+
+  try {
+    let query = supabase
+      .from('pedidos')
+      .select('id')
+      .in('status', ['em_rota', 'proxima'])
+      .limit(20);
+    if (empresaId) {
+      query = query.eq('empresa_id', empresaId);
+    }
+    if (userId) {
+      query = query.eq('entregador_id', userId);
+    }
+    const res = await query;
+    if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+      return res.data.map((r: any) => String(r.id)).filter(Boolean);
+    }
+    // Se entregador não tiver pedidos filtrados pelo próprio ID, tenta buscar pela empresa
+    if (userId) {
+      let retryQuery = supabase
+        .from('pedidos')
+        .select('id')
+        .in('status', ['em_rota', 'proxima'])
+        .limit(20);
+      if (empresaId) {
+        retryQuery = retryQuery.eq('empresa_id', empresaId);
+      }
+      const retry = await retryQuery;
+      if (!retry.error && Array.isArray(retry.data) && retry.data.length > 0) {
+        return retry.data.map((r: any) => String(r.id)).filter(Boolean);
+      }
+    }
+  } catch {
+    // ignore lookup errors
+  }
+
+  return [];
 }
 
 async function persistRouteLocation(params: {
   empresaId: string | null;
-  entregadorId: string | null;
+  pedidoIds: string[];
   lat: number;
   lng: number;
   accuracy: number;
-}): Promise<{ ok: boolean; error?: string }> {
-  const nowIso = new Date().toISOString();
-  const roundedAcc = Math.round(params.accuracy);
+}): Promise<{ ok: boolean; error?: string; status?: number }> {
+  const atualizadoEm = new Date().toISOString();
+  const precisaoM = Math.round(params.accuracy);
 
-  const basePayload: Record<string, any> = {
-    lat: params.lat,
-    lng: params.lng,
-    precisao_m: roundedAcc,
-    ativo: true,
-    updated_at: nowIso,
-    ...(params.empresaId ? { empresa_id: params.empresaId } : {}),
-    ...(params.entregadorId ? { entregador_id: params.entregadorId } : {}),
-  };
+  if (!params.empresaId) {
+    return { ok: false, error: 'Empresa ativa não identificada (empresa_id ausente).' };
+  }
+
+  const targetIds = params.pedidoIds.length > 0 ? params.pedidoIds : [null];
 
   try {
-    let existingId: string | null = null;
-    if (params.empresaId) {
-      const lookup = await supabase
-        .from('rota_localizacao_atual')
-        .select('id')
-        .eq('empresa_id', params.empresaId)
-        .limit(1)
-        .maybeSingle();
+    for (const pedidoId of targetIds) {
+      const payload: Record<string, any> = {
+        empresa_id: params.empresaId,
+        ...(pedidoId ? { pedido_id: pedidoId } : {}),
+        latitude: params.lat,
+        longitude: params.lng,
+        precisao_m: precisaoM,
+        atualizado_em: atualizadoEm,
+      };
 
-      if (!lookup.error && lookup.data?.id) {
-        existingId = String(lookup.data.id);
-      } else if (lookup.error && isMissingColError(lookup.error)) {
-        const fallbackLookup = await supabase
+      let res = pedidoId
+        ? await supabase
+            .from('rota_localizacao_atual')
+            .upsert(payload, { onConflict: 'empresa_id,pedido_id' })
+        : await supabase.from('rota_localizacao_atual').insert([payload]);
+
+      // Fallback para insert caso não exista constraint única em (empresa_id, pedido_id)
+      if (
+        res.error &&
+        pedidoId &&
+        (String(res.error.code) === '42P10' ||
+          String(res.error.message || '')
+            .toLowerCase()
+            .includes('no unique or exclusion constraint'))
+      ) {
+        const existing = await supabase
           .from('rota_localizacao_atual')
-          .select('empresa_id')
+          .select('id')
           .eq('empresa_id', params.empresaId)
+          .eq('pedido_id', pedidoId)
           .limit(1)
           .maybeSingle();
-        if (!fallbackLookup.error && fallbackLookup.data?.empresa_id) {
-          existingId = '__by_empresa__';
+
+        if (!existing.error && existing.data?.id) {
+          res = await supabase
+            .from('rota_localizacao_atual')
+            .update({
+              latitude: params.lat,
+              longitude: params.lng,
+              precisao_m: precisaoM,
+              atualizado_em: atualizadoEm,
+            })
+            .eq('id', existing.data.id);
+        } else {
+          res = await supabase.from('rota_localizacao_atual').insert([payload]);
         }
       }
+
+      if (res.error) {
+        return {
+          ok: false,
+          status: res.status,
+          error: formatSupabaseWriteError(res),
+        };
+      }
     }
 
-    const executeWrite = async (payload: Record<string, any>) => {
-      if (existingId === '__by_empresa__' && params.empresaId) {
-        return supabase
-          .from('rota_localizacao_atual')
-          .update(payload)
-          .eq('empresa_id', params.empresaId);
-      }
-      if (existingId) {
-        return supabase
-          .from('rota_localizacao_atual')
-          .update(payload)
-          .eq('id', existingId);
-      }
-      return supabase.from('rota_localizacao_atual').insert([payload]);
-    };
-
-    let res = await executeWrite(basePayload);
-    if (res.error && isMissingColError(res.error)) {
-      const retryPayload: Record<string, any> = { ...basePayload };
-      const msg = String(res.error.message || '').toLowerCase();
-      if (msg.includes('precisao_m')) {
-        delete retryPayload.precisao_m;
-      }
-      if (msg.includes('ativo')) delete retryPayload.ativo;
-      if (msg.includes('entregador_id')) delete retryPayload.entregador_id;
-      if (msg.includes('updated_at')) {
-        delete retryPayload.updated_at;
-        retryPayload.atualizado_em = nowIso;
-      }
-      res = await executeWrite(retryPayload);
-    }
-
-    if (res.error && isMissingColError(res.error)) {
-      const minimalPayload: Record<string, any> = {
-        lat: params.lat,
-        lng: params.lng,
-        ...(params.empresaId ? { empresa_id: params.empresaId } : {}),
-      };
-      res = await executeWrite(minimalPayload);
-    }
-
-    if (res.error) {
-      return { ok: false, error: res.error.message || 'Erro ao gravar GPS' };
-    }
     return { ok: true };
   } catch (err: any) {
-    return { ok: false, error: err?.message || 'Erro ao gravar GPS' };
-  }
-}
-
-async function markRouteLocationInactive(empresaId: string | null) {
-  if (!empresaId) return;
-  try {
-    await supabase
-      .from('rota_localizacao_atual')
-      .update({ ativo: false, updated_at: new Date().toISOString() })
-      .eq('empresa_id', empresaId);
-  } catch {
-    // silently ignore optional column/permission errors on stop
+    return {
+      ok: false,
+      error: err?.message || 'Erro inesperado ao gravar localização GPS.',
+    };
   }
 }
 
 export interface UseRouteGpsOptions {
   enabled: boolean;
   userId?: string | null;
+  activePedidoIds?: string[];
+  restrictToDriver?: boolean;
 }
 
-export function useRouteGps({ enabled, userId }: UseRouteGpsOptions) {
+export function useRouteGps({
+  enabled,
+  userId,
+  activePedidoIds = [],
+  restrictToDriver = false,
+}: UseRouteGpsOptions) {
   const [status, setStatus] = useState<GpsStatus>('off');
   const [accuracyMeters, setAccuracyMeters] = useState<number | null>(null);
   const [lastSentAt, setLastSentAt] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [waitingPrecision, setWaitingPrecision] = useState(false);
 
   const watchIdRef = useRef<number | null>(null);
   const lastWriteTsRef = useRef<number>(0);
   const statusRef = useRef<GpsStatus>('off');
+  const activePedidoIdsRef = useRef<string[]>(activePedidoIds);
+  const lastErrorToastTsRef = useRef<number>(0);
   statusRef.current = status;
+  activePedidoIdsRef.current = activePedidoIds;
 
   const stop = useCallback((options?: { silent?: boolean; reason?: string }) => {
-    if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+    if (
+      watchIdRef.current !== null &&
+      typeof navigator !== 'undefined' &&
+      navigator.geolocation
+    ) {
       try {
         navigator.geolocation.clearWatch(watchIdRef.current);
       } catch {
@@ -165,94 +204,112 @@ export function useRouteGps({ enabled, userId }: UseRouteGpsOptions) {
     setStatus('off');
     setAccuracyMeters(null);
     setErrorMsg(null);
+    setErrorStatus(null);
     setWaitingPrecision(false);
     lastWriteTsRef.current = 0;
 
-    if (wasActive) {
-      void markRouteLocationInactive(getActiveEmpresaId());
-      if (!options?.silent) {
-        toast(
-          options?.reason || 'GPS em operação desligado.',
-          { icon: '📍' }
-        );
-      }
+    if (wasActive && !options?.silent) {
+      toast(options?.reason || 'GPS em operação desligado.', { icon: '📍' });
     }
   }, []);
 
-  const start = useCallback(() => {
-    if (!enabled) return;
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setStatus('error');
-      setErrorMsg('Este navegador não suporta geolocalização GPS.');
-      toast.error('Seu navegador não suporta GPS.');
-      return;
-    }
+  const start = useCallback(
+    (explicitPedidoId?: string | null) => {
+      if (!enabled) return;
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setStatus('error');
+        setErrorMsg('Este navegador não suporta geolocalização GPS.');
+        setErrorStatus(null);
+        toast.error('Seu navegador não suporta GPS.');
+        return;
+      }
 
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
 
-    setStatus('on');
-    setErrorMsg(null);
-    setWaitingPrecision(false);
+      if (explicitPedidoId && !activePedidoIdsRef.current.includes(explicitPedidoId)) {
+        activePedidoIdsRef.current = [explicitPedidoId, ...activePedidoIdsRef.current];
+      }
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (position) => {
-        const { latitude, longitude, accuracy } = position.coords;
-        const acc = Number.isFinite(accuracy) ? Math.round(accuracy) : 9999;
-        setAccuracyMeters(acc);
-        setErrorMsg(null);
+      setStatus('on');
+      setErrorMsg(null);
+      setErrorStatus(null);
+      setWaitingPrecision(false);
 
-        if (acc > GPS_MAX_ACCURACY_METERS) {
-          setWaitingPrecision(true);
-          return;
-        }
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        (position) => {
+          const { latitude, longitude, accuracy } = position.coords;
+          const acc = Number.isFinite(accuracy) ? Math.round(accuracy) : 9999;
+          setAccuracyMeters(acc);
 
-        setWaitingPrecision(false);
-        const now = Date.now();
-        // Throttle writes gently (at most every 5 seconds)
-        if (now - lastWriteTsRef.current < 5000) return;
-        lastWriteTsRef.current = now;
-
-        void persistRouteLocation({
-          empresaId: getActiveEmpresaId(),
-          entregadorId: userId || null,
-          lat: latitude,
-          lng: longitude,
-          accuracy: acc,
-        }).then((res) => {
-          if (!res.ok) {
-            setStatus('error');
-            setErrorMsg(res.error || 'Falha ao enviar localização.');
+          if (acc > GPS_MAX_ACCURACY_METERS) {
+            setWaitingPrecision(true);
             return;
           }
-          setStatus('on');
-          setLastSentAt(new Date().toISOString());
-        });
-      },
-      (geoErr) => {
-        let msg = 'Não foi possível obter a localização GPS.';
-        if (geoErr.code === 1) {
-          msg = 'Permissão de localização negada no navegador.';
-        } else if (geoErr.code === 2) {
-          msg = 'Sinal de GPS indisponível no momento.';
-        } else if (geoErr.code === 3) {
-          msg = 'Tempo esgotado ao aguardar o sinal GPS.';
-        }
-        setStatus('error');
-        setErrorMsg(msg);
-        toast.error(msg);
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 0,
-        timeout: 15000,
-      }
-    );
 
-    toast.success('GPS Em Operação ativado!');
-  }, [enabled, userId]);
+          setWaitingPrecision(false);
+          const now = Date.now();
+          if (now - lastWriteTsRef.current < 5000) return;
+          lastWriteTsRef.current = now;
+
+          const empresaId = getActiveEmpresaId();
+          void resolveTargetPedidoIds(
+            empresaId,
+            activePedidoIdsRef.current,
+            restrictToDriver ? userId : null
+          ).then((pedidoIds) =>
+            persistRouteLocation({
+              empresaId,
+              pedidoIds,
+              lat: latitude,
+              lng: longitude,
+              accuracy: acc,
+            })
+          ).then((res) => {
+            if (!res.ok) {
+              const msg = res.error || 'Falha ao enviar localização.';
+              setStatus('error');
+              setErrorMsg(msg);
+              setErrorStatus(res.status ?? null);
+              if (Date.now() - lastErrorToastTsRef.current > 10000) {
+                lastErrorToastTsRef.current = Date.now();
+                toast.error(`Erro GPS: ${msg}`);
+              }
+              return;
+            }
+            setStatus('on');
+            setErrorMsg(null);
+            setErrorStatus(null);
+            setLastSentAt(new Date().toISOString());
+          });
+        },
+        (geoErr) => {
+          let msg = 'Não foi possível obter a localização GPS.';
+          if (geoErr.code === 1) {
+            msg = 'Permissão de localização negada no navegador.';
+          } else if (geoErr.code === 2) {
+            msg = 'Sinal de GPS indisponível no momento.';
+          } else if (geoErr.code === 3) {
+            msg = 'Tempo esgotado ao aguardar o sinal GPS.';
+          }
+          setStatus('error');
+          setErrorMsg(msg);
+          setErrorStatus(null);
+          toast.error(msg);
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 15000,
+        }
+      );
+
+      toast.success('GPS Em Operação ativado!');
+    },
+    [enabled, userId, restrictToDriver]
+  );
 
   const toggle = useCallback(() => {
     if (statusRef.current === 'on') {
@@ -262,10 +319,14 @@ export function useRouteGps({ enabled, userId }: UseRouteGpsOptions) {
     }
   }, [start, stop]);
 
-  // Garante clearWatch ao sair da tela ou desativar o hook
+  // Garante clearWatch ao sair da tela
   useEffect(() => {
     return () => {
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      if (
+        watchIdRef.current !== null &&
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation
+      ) {
         try {
           navigator.geolocation.clearWatch(watchIdRef.current);
         } catch {
@@ -281,6 +342,7 @@ export function useRouteGps({ enabled, userId }: UseRouteGpsOptions) {
     accuracyMeters,
     lastSentAt,
     errorMsg,
+    errorStatus,
     waitingPrecision,
     start,
     stop,

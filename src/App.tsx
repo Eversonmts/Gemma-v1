@@ -382,9 +382,11 @@ export default function App() {
   const handleProductCreateHandled = useCallback(() => setProductCreateRequest(0), []);
   const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
   const [serverTimeTick, setServerTimeTick] = useState(0);
+  const [inRouteOrderIds, setInRouteOrderIds] = useState<string[]>([]);
   const [inRouteOrdersCount, setInRouteOrdersCount] = useState(0);
   const [showGpsPromptBanner, setShowGpsPromptBanner] = useState(false);
   const [gpsPromptOrderName, setGpsPromptOrderName] = useState<string | null>(null);
+  const [gpsPromptOrderId, setGpsPromptOrderId] = useState<string | null>(null);
   const hadInRouteOrdersRef = useRef(false);
 
   const canOperateGps =
@@ -392,6 +394,8 @@ export default function App() {
   const routeGps = useRouteGps({
     enabled: canOperateGps,
     userId: currentUser?.id || null,
+    activePedidoIds: inRouteOrderIds,
+    restrictToDriver: currentUser?.perfil === 'entregador',
   });
 
   useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen || isMobileDrawerOpen);
@@ -1330,34 +1334,38 @@ export default function App() {
     refreshTrigger,
   ]);
 
-  // Live count of orders in route ('em_rota' | 'proxima') for GPS auto-stop & prompt
+  // Live list of orders in route ('em_rota' | 'proxima') for GPS upsert, auto-stop & prompt
   useEffect(() => {
     if (!isSupabaseConfigured || !currentUser?.id || !canOperateGps) {
+      setInRouteOrderIds([]);
       setInRouteOrdersCount(0);
       return;
     }
     let active = true;
-    const fetchInRouteCount = async () => {
+    const fetchInRouteOrders = async () => {
       try {
         let query = supabase
           .from('pedidos')
-          .select('id', { count: 'exact', head: true })
+          .select('id')
           .in('status', ['em_rota', 'proxima']);
         if (currentUser.perfil === 'entregador') {
           query = query.eq('entregador_id', currentUser.id);
         }
-        const { count, error } = await query;
+        const { data, error } = await query;
         if (!active || error) return;
-        const nextCount = count ?? 0;
-        setInRouteOrdersCount(nextCount);
-        if (nextCount > 0) {
+        const ids = Array.isArray(data)
+          ? data.map((row: any) => String(row.id)).filter(Boolean)
+          : [];
+        setInRouteOrderIds(ids);
+        setInRouteOrdersCount(ids.length);
+        if (ids.length > 0) {
           hadInRouteOrdersRef.current = true;
         }
       } catch {
         // ignore transient count error
       }
     };
-    void fetchInRouteCount();
+    void fetchInRouteOrders();
     return () => {
       active = false;
     };
@@ -1385,7 +1393,10 @@ export default function App() {
     if (!canOperateGps) return;
     const onOrderEnteredRoute = (ev: Event) => {
       if (routeGps.status === 'off') {
-        const detail = (ev as CustomEvent<{ clienteNome?: string }>).detail;
+        const detail = (
+          ev as CustomEvent<{ orderId?: string; clienteNome?: string }>
+        ).detail;
+        setGpsPromptOrderId(detail?.orderId || null);
         setGpsPromptOrderName(detail?.clienteNome || null);
         setShowGpsPromptBanner(true);
       }
@@ -2513,7 +2524,8 @@ export default function App() {
                         : 'GPS em operação desligado'
                   }
                   className={`relative h-9 md:h-[38px] ${
-                    routeGps.status === 'on' && routeGps.accuracyMeters !== null
+                    (routeGps.status === 'on' && routeGps.accuracyMeters !== null) ||
+                    routeGps.status === 'error'
                       ? 'px-2.5 gap-1.5'
                       : 'w-9 md:w-[38px]'
                   } rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
@@ -2534,6 +2546,11 @@ export default function App() {
                   {routeGps.status === 'on' && routeGps.accuracyMeters !== null && (
                     <span className="hidden sm:inline text-[10px] font-mono-num font-bold leading-none">
                       ±{routeGps.accuracyMeters}m
+                    </span>
+                  )}
+                  {routeGps.status === 'error' && (
+                    <span className="hidden sm:inline text-[10px] font-mono-num font-bold leading-none">
+                      {routeGps.errorStatus ? `ERR ${routeGps.errorStatus}` : 'ERRO'}
                     </span>
                   )}
                 </button>
@@ -2741,7 +2758,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    routeGps.start();
+                    routeGps.start(gpsPromptOrderId);
                     setShowGpsPromptBanner(false);
                   }}
                   className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
