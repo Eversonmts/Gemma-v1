@@ -68,6 +68,12 @@ import {
   previewParcelasCrediario,
 } from '../lib/crediarioApi';
 import {
+  buscarClientesRpc,
+  formatClientPhoneShort,
+  isClientSearchTermValid,
+  matchesClientSearchTerm,
+} from '../lib/clientSearchApi';
+import {
   Cliente,
   CreatedOrderSummary,
   ProdutoVariacao,
@@ -130,6 +136,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [clientMode, setClientMode] = useState<'cliente' | 'novo'>('cliente');
   const [selectedClientId, setSelectedClientId] = useState('');
   const [clientSearch, setClientSearch] = useState('');
+  const [rpcClientResults, setRpcClientResults] = useState<Cliente[] | null>(null);
+  const [rpcSearchingClients, setRpcSearchingClients] = useState(false);
+  const [clientDropdownOpen, setClientDropdownOpen] = useState(false);
+  const clientAutocompleteRef = useRef<HTMLDivElement | null>(null);
   const [legacyClientName, setLegacyClientName] = useState('');
 
   // Inline "Novo Cliente" inside NewOrderModal
@@ -543,18 +553,70 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     };
   }, [isOpen, selectedClient?.id, selectedClient?.dia_vencimento_crediario, empresaId]);
 
+  // Fecha dropdown de autocomplete ao clicar fora
+  useEffect(() => {
+    if (!clientDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        clientAutocompleteRef.current &&
+        !clientAutocompleteRef.current.contains(e.target as Node)
+      ) {
+        setClientDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [clientDropdownOpen]);
+
+  // Busca inteligente de clientes via RPC rpc_buscar_clientes (debounce 250ms, >= 2 chars/dígitos)
+  useEffect(() => {
+    if (!isOpen || clientMode !== 'cliente') {
+      setRpcClientResults(null);
+      setRpcSearchingClients(false);
+      return;
+    }
+
+    const trimmed = clientSearch.trim();
+    if (!isClientSearchTermValid(trimmed)) {
+      setRpcClientResults(null);
+      setRpcSearchingClients(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRpcSearchingClients(true);
+    const timer = window.setTimeout(async () => {
+      const res = await buscarClientesRpc({ empresaId, termo: trimmed });
+      if (cancelled) return;
+      if (res.ok) {
+        const scoped = res.clients.filter((c) => {
+          if (isSeller && c.tipo_cliente === 'revenda') return false;
+          if (restrictBySeller && currentUser?.id && c.vendedor_id && c.vendedor_id !== currentUser.id) {
+            return false;
+          }
+          return true;
+        });
+        setRpcClientResults(scoped);
+      } else {
+        setRpcClientResults(null);
+      }
+      setRpcSearchingClients(false);
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, clientMode, clientSearch, empresaId, isSeller, restrictBySeller, currentUser?.id]);
+
   const filteredClients = useMemo(() => {
-    const q = clientSearch.trim().toLowerCase();
-    if (!q) return clients;
-    return clients.filter(
-      (c) =>
-        c.nome.toLowerCase().includes(q) ||
-        (c.telefone || '').toLowerCase().includes(q) ||
-        (c.cidade || '').toLowerCase().includes(q) ||
-        (c.bairro || '').toLowerCase().includes(q) ||
-        c.id === selectedClientId
-    );
-  }, [clients, clientSearch, selectedClientId]);
+    const trimmed = clientSearch.trim();
+    if (!trimmed) return clients;
+    if (isClientSearchTermValid(trimmed) && rpcClientResults !== null) {
+      return rpcClientResults;
+    }
+    return clients.filter((c) => matchesClientSearchTerm(c, trimmed));
+  }, [clients, clientSearch, rpcClientResults]);
 
   const isReseller =
     !isSeller &&
@@ -2246,43 +2308,164 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
           {clientMode === 'cliente' ? (
             <div className="space-y-2">
-              {(justSavedClientName || (!isEditing && preselectedClient && selectedClient?.id === preselectedClient.id)) && selectedClient && (
-                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-900 dark:text-emerald-200 font-medium">
-                  Cliente <strong>{justSavedClientName || selectedClient.nome}</strong> selecionado · o pedido iniciará como <strong>Pendente</strong> para rota de entrega.
+              {selectedClient ? (
+                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5 text-xs text-emerald-950 dark:text-emerald-100">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-sm truncate">
+                        {justSavedClientName || selectedClient.nome}
+                      </span>
+                      {!isSeller && selectedClient.tipo_cliente === 'revenda' && (
+                        <span className="px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-900/50 text-violet-700 dark:text-violet-300 text-[10px] font-bold">
+                          Revenda
+                        </span>
+                      )}
+                    </div>
+                    {selectedClient.telefone && (
+                      <p className="font-mono text-[11px] text-emerald-800 dark:text-emerald-200/90">
+                        {formatClientPhoneShort(selectedClient.telefone)}
+                      </p>
+                    )}
+                    {(selectedClient.endereco || selectedClient.bairro || selectedClient.cidade) && (
+                      <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80 truncate">
+                        {[
+                          [selectedClient.endereco, selectedClient.numero]
+                            .filter(Boolean)
+                            .join(', '),
+                          [selectedClient.bairro, selectedClient.cidade]
+                            .filter(Boolean)
+                            .join(' / '),
+                        ]
+                          .filter(Boolean)
+                          .join(' — ')}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectClient('');
+                      setClientSearch('');
+                      setRpcClientResults(null);
+                      setClientDropdownOpen(true);
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-surface text-[11px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/60 cursor-pointer shrink-0"
+                  >
+                    Trocar
+                  </button>
                 </div>
-              )}
-
-              {clients.length > 0 && (
-                <div className="relative">
+              ) : (
+                <div ref={clientAutocompleteRef} className="relative">
                   <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Buscar cliente por nome, telefone, cidade ou bairro..."
+                    placeholder="Buscar por nome ou últimos dígitos do WhatsApp (ex.: Noe ou 8621)"
                     value={clientSearch}
-                    onChange={(e) => setClientSearch(e.target.value)}
-                    className="w-full min-h-[40px] pl-10 pr-3.5 py-2 bg-surface-2 border border-border rounded-xl text-xs text-ink outline-none focus:border-primary"
+                    disabled={loadingData}
+                    onFocus={() => setClientDropdownOpen(true)}
+                    onChange={(e) => {
+                      setClientSearch(e.target.value);
+                      setClientDropdownOpen(true);
+                    }}
+                    className="w-full min-h-[44px] pl-10 pr-20 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink placeholder:text-muted/75 outline-none focus:border-primary"
                   />
+                  {rpcSearchingClients && (
+                    <span className="text-[10px] font-semibold text-muted absolute right-3 top-1/2 -translate-y-1/2">
+                      Buscando...
+                    </span>
+                  )}
+
+                  {clientDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 bg-surface border border-border rounded-2xl shadow-xl overflow-hidden max-h-72 overflow-y-auto">
+                      {!isClientSearchTermValid(clientSearch) && filteredClients.length === 0 ? (
+                        <div className="px-3.5 py-3 text-xs text-muted">
+                          Digite pelo menos 2 letras ou 2 dígitos do WhatsApp para buscar.
+                        </div>
+                      ) : rpcSearchingClients && filteredClients.length === 0 ? (
+                        <div className="px-3.5 py-3 text-xs text-muted">
+                          Buscando clientes...
+                        </div>
+                      ) : filteredClients.length > 0 ? (
+                        <ul className="divide-y divide-border/60">
+                          {filteredClients.slice(0, 20).map((c) => {
+                            const streetSummary = [c.endereco, c.numero]
+                              .filter(Boolean)
+                              .join(', ');
+                            const regionSummary = [c.bairro, c.cidade]
+                              .filter(Boolean)
+                              .join(' / ');
+                            return (
+                              <li key={c.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applySelectedClientToOrder(c);
+                                    setJustSavedClientName(null);
+                                    setClientSearch('');
+                                    setClientDropdownOpen(false);
+                                  }}
+                                  className="w-full text-left px-3.5 py-2.5 hover:bg-surface-2 transition-colors cursor-pointer space-y-0.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-sm font-bold text-ink truncate">
+                                      {c.nome}
+                                    </span>
+                                    {!isSeller && c.tipo_cliente === 'revenda' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 text-[10px] font-bold shrink-0">
+                                        Revenda
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+                                    {c.telefone && (
+                                      <span className="font-mono font-semibold text-ink/80">
+                                        {formatClientPhoneShort(c.telefone)}
+                                      </span>
+                                    )}
+                                    {(regionSummary || streetSummary) && (
+                                      <span className="truncate">
+                                        {regionSummary}
+                                        {streetSummary
+                                          ? `${regionSummary ? ' · ' : ''}${streetSummary}`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <div className="p-3.5 space-y-2.5 text-center">
+                          <p className="text-xs text-muted">
+                            Nenhum cliente encontrado para{' '}
+                            <strong className="text-ink">"{clientSearch.trim()}"</strong>.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const raw = clientSearch.trim();
+                              const digits = cleanPhoneDigits(raw);
+                              handleSwitchClientMode('novo');
+                              if (digits.length >= 2 && !/[a-zA-ZÀ-ÿ]/.test(raw)) {
+                                setNewCliTelefone(digits);
+                              } else if (raw) {
+                                setNewCliNome(raw);
+                              }
+                              setClientDropdownOpen(false);
+                            }}
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-primary text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            + Cadastrar novo cliente
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
-
-              <select
-                value={selectedClientId}
-                onChange={(e) => handleSelectClient(e.target.value)}
-                disabled={loadingData}
-                className="w-full min-h-[44px] px-3.5 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
-              >
-                <option value="">Selecione um cliente...</option>
-                {filteredClients.map((c) => {
-                  const region = [c.cidade, c.bairro].filter(Boolean).join(' • ');
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {c.nome}
-                      {!isSeller && c.tipo_cliente === 'revenda' ? ' [Revenda]' : ''}
-                      {region ? ` (${region})` : ''}
-                    </option>
-                  );
-                })}
-              </select>
 
               {isEditing && !editingOrder?.cliente_id && !selectedClientId && (
                 <div className="space-y-1">

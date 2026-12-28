@@ -43,6 +43,11 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 import { RemarketingCrmView } from './RemarketingCrmView';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
+import {
+  buscarClientesRpc,
+  isClientSearchTermValid,
+  matchesClientSearchTerm,
+} from '../lib/clientSearchApi';
 
 export type ClientFilterTab = 'todos' | 'final' | 'revenda' | 'remarketing';
 
@@ -83,6 +88,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [clients, setClients] = useState<Cliente[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [rpcMatchIds, setRpcMatchIds] = useState<Set<string> | null>(null);
+  const [rpcSearching, setRpcSearching] = useState(false);
   const [typeFilter, setTypeFilter] = useState<ClientFilterTab>(() =>
     !isSeller && subTab === 'revenda' ? 'revenda' : 'todos'
   );
@@ -691,24 +698,45 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     return { total: final + revenda, final, revenda };
   }, [roleScopedClients]);
 
+  // Busca inteligente via RPC rpc_buscar_clientes (debounce 250ms, >= 2 chars/dígitos)
+  useEffect(() => {
+    if (typeFilter === 'remarketing' || !isClientSearchTermValid(search)) {
+      setRpcMatchIds(null);
+      setRpcSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRpcSearching(true);
+    const timer = window.setTimeout(async () => {
+      const res = await buscarClientesRpc({ empresaId, termo: search.trim() });
+      if (cancelled) return;
+      if (res.ok) {
+        setRpcMatchIds(new Set(res.clients.map((c) => c.id)));
+      } else {
+        setRpcMatchIds(null);
+      }
+      setRpcSearching(false);
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [search, empresaId, typeFilter]);
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const trimmed = search.trim();
     return roleScopedClients.filter((c) => {
       const isRevenda = c.tipo_cliente === 'revenda';
       if (typeFilter === 'revenda' && !isRevenda) return false;
       if (typeFilter === 'final' && isRevenda) return false;
       if (isAdmin && sellerFilter && c.vendedor_id !== sellerFilter) return false;
-      if (!q) return true;
-      return (
-        c.nome.toLowerCase().includes(q) ||
-        (c.telefone || '').toLowerCase().includes(q) ||
-        (c.cidade || '').toLowerCase().includes(q) ||
-        (c.bairro || '').toLowerCase().includes(q) ||
-        (c.endereco || '').toLowerCase().includes(q) ||
-        (c.numero || '').toLowerCase().includes(q)
-      );
+      if (!trimmed) return true;
+      if (rpcMatchIds !== null && rpcMatchIds.has(c.id)) return true;
+      return matchesClientSearchTerm(c, trimmed);
     });
-  }, [roleScopedClients, typeFilter, isAdmin, sellerFilter, search]);
+  }, [roleScopedClients, typeFilter, isAdmin, sellerFilter, search, rpcMatchIds]);
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-2.5">
@@ -753,9 +781,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar nome, fone, cidade ou bairro..."
-                className="w-full min-w-0 h-9 pl-8 pr-3 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
+                placeholder="Buscar por nome ou últimos dígitos do WhatsApp..."
+                className="w-full min-w-0 h-9 pl-8 pr-16 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
               />
+              {rpcSearching && (
+                <span className="text-[10px] font-semibold text-muted absolute right-2.5 top-1/2 -translate-y-1/2">
+                  Buscando...
+                </span>
+              )}
             </div>
 
             {isAdmin && sellerOptions.length > 0 && (
