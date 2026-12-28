@@ -285,6 +285,13 @@ export interface TrackedOrder {
   servidor_agora: string | null;
   idade_segundos: number | null;
   endereco_resumo?: string | null;
+  logradouro?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cidade?: string | null;
+  uf?: string | null;
+  ponto_referencia?: string | null;
+  observacao_cliente?: string | null;
   entregador_id?: string | null;
   observacoes?: string | null;
 }
@@ -384,6 +391,13 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
     servidor_agora: row?.servidor_agora ? String(row.servidor_agora) : null,
     idade_segundos: toFiniteNumber(row?.idade_segundos),
     endereco_resumo: row?.endereco_resumo ?? row?.endereco ?? null,
+    logradouro: row?.logradouro ? String(row.logradouro).trim() : null,
+    numero: row?.numero ? String(row.numero).trim() : null,
+    bairro: row?.bairro ? String(row.bairro).trim() : null,
+    cidade: row?.cidade ? String(row.cidade).trim() : null,
+    uf: row?.uf ? String(row.uf).trim().toUpperCase() : null,
+    ponto_referencia: row?.ponto_referencia ? String(row.ponto_referencia).trim() : null,
+    observacao_cliente: row?.observacao_cliente ? String(row.observacao_cliente).trim() : null,
     entregador_id: row?.entregador_id ? String(row.entregador_id) : null,
     observacoes: row?.observacoes ?? null,
   };

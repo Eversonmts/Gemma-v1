@@ -178,17 +178,28 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     };
   }, [open, empresaSlug, normalizedPhone, loadOrders]);
 
-  const openEditAddressModal = () => {
-    setEditRua(clientData?.endereco || '');
-    setEditNumero(clientData?.numero || '');
-    setEditBairro(clientData?.bairro || '');
-    const cidadeInicial = clientData?.cidade || 'Pinhais';
-    setEditCidade(cidadeInicial);
-    setEditEstado(
-      clientData?.estado || inferUfFromCity(cidadeInicial) || 'PR'
-    );
-    setEditReferencia(clientData?.ponto_referencia || '');
-    setEditObservacao(clientData?.observacoes || '');
+  const openEditAddressModal = (order?: TrackedOrder) => {
+    const logradouroVal = order?.logradouro || clientData?.endereco || '';
+    const numeroVal = order?.numero || clientData?.numero || '';
+    const bairroVal = order?.bairro || clientData?.bairro || '';
+    const cidadeVal = order?.cidade || clientData?.cidade || '';
+    const ufVal =
+      order?.uf ||
+      clientData?.estado ||
+      inferUfFromCity(cidadeVal) ||
+      'PR';
+    const refVal =
+      order?.ponto_referencia ?? clientData?.ponto_referencia ?? '';
+    const obsVal =
+      order?.observacao_cliente ?? clientData?.observacoes ?? '';
+
+    setEditRua(logradouroVal);
+    setEditNumero(numeroVal);
+    setEditBairro(bairroVal);
+    setEditCidade(cidadeVal);
+    setEditEstado(ufVal);
+    setEditReferencia(refVal);
+    setEditObservacao(obsVal);
     setAddressError(null);
     setIsAddressModalOpen(true);
   };
@@ -241,7 +252,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       onClientUpdated?.(result.client);
       setIsAddressModalOpen(false);
       toast.success('Endereço atualizado com sucesso!');
-      void loadOrders(true);
+      await loadOrders(true);
     } catch {
       setAddressError('Erro de conexão ao salvar o endereço.');
       toast.error('Erro de conexão ao salvar o endereço.');
@@ -253,7 +264,6 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   if (!open) return null;
 
   const formattedPhone = formatBrazilianWhatsAppMask(normalizedPhone);
-  const fullAddressText = clientData ? formatClientFullAddress(clientData) : '';
 
   return (
     <div
@@ -367,8 +377,30 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                 : `#${order.pedido_id.slice(0, 8).toUpperCase()}`;
 
               const displayClientName =
-                clientData?.nome || order.cliente_nome || clienteNome || 'Cliente';
-              const displayAddress = fullAddressText || order.endereco_resumo || '';
+                order.cliente_nome || clientData?.nome || clienteNome || 'Cliente';
+              const orderLogradouro = order.logradouro || clientData?.endereco || '';
+              const orderNumero = order.numero || clientData?.numero || '';
+              const orderBairro = order.bairro || clientData?.bairro || '';
+              const orderCidade = order.cidade || clientData?.cidade || '';
+              const orderUf =
+                order.uf ||
+                clientData?.estado ||
+                inferUfFromCity(orderCidade) ||
+                '';
+              const orderRef =
+                order.ponto_referencia ?? clientData?.ponto_referencia ?? '';
+              const orderObsCliente =
+                order.observacao_cliente ?? clientData?.observacoes ?? '';
+              const displayAddress =
+                formatClientFullAddress({
+                  endereco: orderLogradouro,
+                  numero: orderNumero,
+                  bairro: orderBairro,
+                  cidade: orderCidade,
+                  estado: orderUf,
+                }) ||
+                order.endereco_resumo ||
+                '';
               const itemsSubtotalSum = order.itens.reduce((sum, it) => {
                 const sub =
                   it.subtotal != null
@@ -454,7 +486,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       </p>
                       <button
                         type="button"
-                        onClick={openEditAddressModal}
+                        onClick={() => openEditAddressModal(order)}
                         disabled={isClosedForEdit}
                         title={
                           isClosedForEdit
@@ -483,16 +515,16 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                           <p className="font-semibold leading-snug">
                             {displayAddress || 'Endereço não informado.'}
                           </p>
-                          {clientData?.ponto_referencia && (
+                          {orderRef && (
                             <p className="text-[11px] text-[#5C645E]">
-                              <strong className="text-[#1F2421]">Ponto de referência:</strong>{' '}
-                              {clientData.ponto_referencia}
+                              <strong className="text-[#1F2421]">Ref.:</strong>{' '}
+                              {orderRef}
                             </p>
                           )}
-                          {clientData?.observacoes && (
+                          {orderObsCliente && (
                             <p className="text-[11px] text-[#5C645E]">
-                              <strong className="text-[#1F2421]">Observação:</strong>{' '}
-                              {clientData.observacoes}
+                              <strong className="text-[#1F2421]">Obs.:</strong>{' '}
+                              {orderObsCliente}
                             </p>
                           )}
                         </div>
