@@ -253,6 +253,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             bairro: basicClient?.bairro || '',
             cidade: basicClient?.cidade || cidade || 'Pinhais',
             estado: basicClient?.estado || estado || 'PR',
+            ponto_referencia: basicClient?.ponto_referencia || '',
+            observacoes: basicClient?.observacoes || '',
           },
           normalized
         );
@@ -1655,10 +1657,26 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       <StorefrontOrderTracker
         open={isTrackerOpen}
         onClose={() => setIsTrackerOpen(false)}
+        empresaId={empresaId}
         empresaSlug={empresaSlug}
         empresaNome={settings.nome_loja}
         telefone={confirmation?.telefone || identifiedPhone || lookupPhoneInput}
         clienteNome={identifiedClient?.nome || nome || undefined}
+        initialClient={identifiedClient}
+        onClientUpdated={(updated) => {
+          setIdentifiedClient(updated);
+          if (updated.endereco) setEndereco(updated.endereco);
+          if (updated.numero) setNumero(updated.numero);
+          if (updated.bairro) setBairro(updated.bairro);
+          if (updated.cidade) setCidade(updated.cidade);
+          if (updated.estado) setEstado(updated.estado);
+          if (updated.ponto_referencia !== undefined) {
+            setPontoReferencia(updated.ponto_referencia);
+          }
+          if (updated.observacoes !== undefined) {
+            setObservacaoCliente(updated.observacoes);
+          }
+        }}
       />
     </div>
   );

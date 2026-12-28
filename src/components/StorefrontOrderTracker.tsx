@@ -5,15 +5,26 @@ import {
   Clock,
   MapPin,
   Package,
+  Pencil,
+  Phone,
   RefreshCw,
   Truck,
+  User,
+  X,
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { formatarDataBR, formatBRL } from '../lib/format';
+import { COMMON_CITIES, formatarDataBR, formatBRL } from '../lib/format';
 import { useBodyScrollLock } from '../lib/scrollLock';
 import {
+  atualizarEnderecoClienteLoja,
+  BRAZIL_UFS,
+  buscarClienteBasicoLoja,
   formatBrazilianWhatsAppMask,
+  formatClientFullAddress,
   getTrackedOrderStatusMeta,
+  IdentifiedStorefrontClient,
+  inferUfFromCity,
   isPositionRecent,
   normalizeBrazilianWhatsApp,
   rastrearPedidosPorTelefone,
@@ -24,10 +35,13 @@ import { LiveDeliveryMap } from './LiveDeliveryMap';
 interface StorefrontOrderTrackerProps {
   open: boolean;
   onClose: () => void;
+  empresaId?: string | null;
   empresaSlug: string;
   empresaNome: string;
   telefone: string;
   clienteNome?: string;
+  initialClient?: IdentifiedStorefrontClient | null;
+  onClientUpdated?: (client: IdentifiedStorefrontClient) => void;
 }
 
 const PROGRESS_STEPS = ['Em Análise', 'Pendente', 'Em Rota', 'Entregue'] as const;
@@ -35,21 +49,50 @@ const PROGRESS_STEPS = ['Em Análise', 'Pendente', 'Em Rota', 'Entregue'] as con
 export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   open,
   onClose,
+  empresaId = null,
   empresaSlug,
   empresaNome,
   telefone,
   clienteNome,
+  initialClient = null,
+  onClientUpdated,
 }) => {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
+  const [clientData, setClientData] = useState<IdentifiedStorefrontClient | null>(
+    initialClient
+  );
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastAttemptAt, setLastAttemptAt] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  // Estado do modal "Editar endereço"
+  const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
+  const [editRua, setEditRua] = useState('');
+  const [editNumero, setEditNumero] = useState('');
+  const [editBairro, setEditBairro] = useState('');
+  const [editCidade, setEditCidade] = useState('');
+  const [editEstado, setEditEstado] = useState('PR');
+  const [editReferencia, setEditReferencia] = useState('');
+  const [editObservacao, setEditObservacao] = useState('');
+  const [savingAddress, setSavingAddress] = useState(false);
+  const [addressError, setAddressError] = useState<string | null>(null);
+
   useBodyScrollLock(open);
 
   const normalizedPhone = normalizeBrazilianWhatsApp(telefone);
+
+  useEffect(() => {
+    if (initialClient) {
+      setClientData((prev) => ({
+        ...initialClient,
+        ponto_referencia:
+          initialClient.ponto_referencia ?? prev?.ponto_referencia ?? '',
+        observacoes: initialClient.observacoes ?? prev?.observacoes ?? '',
+      }));
+    }
+  }, [initialClient]);
 
   const loadOrders = useCallback(
     async (isBackground = false) => {
@@ -58,7 +101,13 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       else setRefreshing(true);
 
       try {
-        const res = await rastrearPedidosPorTelefone(empresaSlug, normalizedPhone);
+        const [res, cli] = await Promise.all([
+          rastrearPedidosPorTelefone(empresaSlug, normalizedPhone),
+          buscarClienteBasicoLoja(empresaId, normalizedPhone),
+        ]);
+        if (cli) {
+          setClientData(cli);
+        }
         if (res.error) {
           if (!isBackground) {
             setErrorMsg(
@@ -86,7 +135,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
         setRefreshing(false);
       }
     },
-    [open, empresaSlug, normalizedPhone]
+    [open, empresaId, empresaSlug, normalizedPhone]
   );
 
   // Carrega ao abrir e rola para o topo
@@ -131,7 +180,82 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     };
   }, [open, empresaSlug, normalizedPhone, loadOrders]);
 
+  const openEditAddressModal = () => {
+    setEditRua(clientData?.endereco || '');
+    setEditNumero(clientData?.numero || '');
+    setEditBairro(clientData?.bairro || '');
+    const cidadeInicial = clientData?.cidade || 'Pinhais';
+    setEditCidade(cidadeInicial);
+    setEditEstado(
+      clientData?.estado || inferUfFromCity(cidadeInicial) || 'PR'
+    );
+    setEditReferencia(clientData?.ponto_referencia || '');
+    setEditObservacao(clientData?.observacoes || '');
+    setAddressError(null);
+    setIsAddressModalOpen(true);
+  };
+
+  const handleEditCidadeChange = (value: string) => {
+    setEditCidade(value);
+    const inferred = inferUfFromCity(value);
+    if (inferred) {
+      setEditEstado(inferred);
+    }
+  };
+
+  const handleSaveAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddressError(null);
+
+    if (!editRua.trim() || !editNumero.trim() || !editBairro.trim() || !editCidade.trim()) {
+      setAddressError('Preencha Rua/Logradouro, Número, Bairro e Cidade.');
+      return;
+    }
+
+    setSavingAddress(true);
+    try {
+      const displayName =
+        clientData?.nome || orders[0]?.cliente_nome || clienteNome || 'Cliente';
+      const result = await atualizarEnderecoClienteLoja({
+        empresaId,
+        empresaSlug,
+        clienteId: clientData?.id || null,
+        clienteNome: displayName,
+        telefone: normalizedPhone,
+        endereco: editRua,
+        numero: editNumero,
+        bairro: editBairro,
+        cidade: editCidade,
+        estado: editEstado,
+        ponto_referencia: editReferencia,
+        observacoes: editObservacao,
+      });
+
+      if (!result.ok || !result.client) {
+        const msg =
+          result.error || 'Não foi possível salvar o novo endereço agora.';
+        setAddressError(msg);
+        toast.error(msg);
+        return;
+      }
+
+      setClientData(result.client);
+      onClientUpdated?.(result.client);
+      setIsAddressModalOpen(false);
+      toast.success('Endereço atualizado com sucesso!');
+      void loadOrders(true);
+    } catch {
+      setAddressError('Erro de conexão ao salvar o endereço.');
+      toast.error('Erro de conexão ao salvar o endereço.');
+    } finally {
+      setSavingAddress(false);
+    }
+  };
+
   if (!open) return null;
+
+  const formattedPhone = formatBrazilianWhatsAppMask(normalizedPhone);
+  const fullAddressText = clientData ? formatClientFullAddress(clientData) : '';
 
   return (
     <div
@@ -178,9 +302,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
             <p className="text-xs text-[#5C645E]">
               {empresaNome} · WhatsApp{' '}
               <strong className="font-mono text-[#1F2421]">
-                {formatBrazilianWhatsAppMask(normalizedPhone)}
+                {formattedPhone}
               </strong>
-              {clienteNome ? ` · ${clienteNome}` : ''}
+              {(clientData?.nome || clienteNome)
+                ? ` · ${clientData?.nome || clienteNome}`
+                : ''}
             </p>
           </div>
           {lastAttemptAt && (
@@ -229,6 +355,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               const statusMeta = getTrackedOrderStatusMeta(order.status);
               const isCancelled = order.status === 'cancelado';
               const isDelivered = order.status === 'entregue';
+              const isClosedForEdit = isDelivered || isCancelled;
               const hasRecentCoords =
                 order.em_rota === true &&
                 order.lat != null &&
@@ -241,6 +368,31 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                   ? order.codigo_curto
                   : `#${order.codigo_curto}`
                 : `#${order.pedido_id.slice(0, 8).toUpperCase()}`;
+
+              const displayClientName =
+                clientData?.nome || order.cliente_nome || clienteNome || 'Cliente';
+              const displayAddress = fullAddressText || order.endereco_resumo || '';
+              const itemsSubtotalSum = order.itens.reduce((sum, it) => {
+                const sub =
+                  it.subtotal != null
+                    ? it.subtotal
+                    : it.preco_unitario != null
+                      ? it.preco_unitario * it.quantidade
+                      : null;
+                return sub != null ? sum + sub : sum;
+              }, 0);
+              const hasPricedItems = order.itens.some(
+                (it) => it.subtotal != null || it.preco_unitario != null
+              );
+              const subtotalProdutos =
+                order.valor_produtos != null && Number.isFinite(order.valor_produtos)
+                  ? order.valor_produtos
+                  : hasPricedItems
+                    ? Number(itemsSubtotalSum.toFixed(2))
+                    : Math.max(
+                        0,
+                        Number((order.valor_total - order.taxa_entrega).toFixed(2))
+                      );
 
               return (
                 <article
@@ -261,7 +413,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         )}
                       </div>
                       <h2 className="text-sm font-extrabold text-[#1F2421] mt-1 truncate">
-                        {order.cliente_nome}
+                        {displayClientName}
                       </h2>
                     </div>
 
@@ -296,6 +448,67 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       })}
                     </div>
                   )}
+
+                  {/* Bloco de Dados do Cliente e Endereço de Entrega */}
+                  <div className="rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
+                        Dados do Cliente e Endereço
+                      </p>
+                      <button
+                        type="button"
+                        onClick={openEditAddressModal}
+                        disabled={isClosedForEdit}
+                        title={
+                          isClosedForEdit
+                            ? 'Não é possível editar o endereço de um pedido entregue ou cancelado.'
+                            : 'Editar apenas o endereço de entrega'
+                        }
+                        className="h-7 px-2.5 rounded-lg border border-[#166534]/30 bg-white text-[#166534] hover:bg-[#DCFCE7]/50 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Editar endereço</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 text-xs text-[#1F2421]">
+                      <p className="flex items-center gap-2">
+                        <User className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
+                        <span className="font-bold">{displayClientName}</span>
+                      </p>
+                      <p className="flex items-center gap-2">
+                        <Phone className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
+                        <span className="font-mono font-semibold">{formattedPhone}</span>
+                      </p>
+                      <div className="flex items-start gap-2">
+                        <MapPin className="w-3.5 h-3.5 text-[#166534] shrink-0 mt-0.5" />
+                        <div className="space-y-0.5 min-w-0">
+                          <p className="font-semibold leading-snug">
+                            {displayAddress || 'Endereço não informado.'}
+                          </p>
+                          {clientData?.ponto_referencia && (
+                            <p className="text-[11px] text-[#5C645E]">
+                              <strong className="text-[#1F2421]">Ponto de referência:</strong>{' '}
+                              {clientData.ponto_referencia}
+                            </p>
+                          )}
+                          {clientData?.observacoes && (
+                            <p className="text-[11px] text-[#5C645E]">
+                              <strong className="text-[#1F2421]">Observação:</strong>{' '}
+                              {clientData.observacoes}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {isClosedForEdit && (
+                      <p className="text-[11px] text-[#8A6A3A] bg-[#F3ECE0]/70 border border-[#EAE5DC] rounded-xl px-2.5 py-1.5">
+                        Edição de endereço indisponível para pedidos com status{' '}
+                        <strong>{statusMeta.label}</strong>.
+                      </p>
+                    )}
+                  </div>
 
                   {/* Mapa ao vivo — exibido APENAS quando em_rota === true e lat/lng != null */}
                   {order.em_rota === true ? (
@@ -333,75 +546,93 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                     </div>
                   ) : null}
 
-                  {/* Itens e quantidades */}
-                  <div className="rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] p-3 space-y-2">
+                  {/* Discriminação completa do pedido */}
+                  <div className="rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        Itens do Pedido
+                        Produtos / Itens do Pedido
                       </p>
                       {order.quantidade_total !== null && (
                         <span className="text-[10px] font-mono font-bold text-[#166534] bg-[#DCFCE7] px-2 py-0.5 rounded-full">
-                          Qtd total: {order.quantidade_total}
+                          {order.quantidade_total}{' '}
+                          {order.quantidade_total === 1 ? 'item' : 'itens'}
                         </span>
                       )}
                     </div>
 
-                    {order.itens_resumo ? (
-                      <p className="text-xs font-medium text-[#1F2421] leading-relaxed whitespace-pre-line">
-                        {order.itens_resumo}
-                      </p>
-                    ) : order.itens.length > 0 ? (
-                      <ul className="space-y-1">
-                        {order.itens.map((item, idx) => (
-                          <li
-                            key={`${order.pedido_id}-item-${idx}`}
-                            className="flex items-center justify-between gap-2 text-xs text-[#1F2421]"
-                          >
-                            <span className="truncate">
-                              <strong className="font-mono text-[#166534]">
-                                {item.quantidade}x
-                              </strong>{' '}
-                              {item.nome}
-                            </span>
-                            {item.preco_unitario !== null &&
-                              item.preco_unitario !== undefined && (
-                                <span className="font-mono text-[#5C645E] shrink-0">
-                                  {formatBRL(item.preco_unitario * item.quantidade)}
+                    {order.itens.length > 0 ? (
+                      <ul className="divide-y divide-[#EAE5DC]/70">
+                        {order.itens.map((item, idx) => {
+                          const itemSubtotal =
+                            item.subtotal != null
+                              ? item.subtotal
+                              : item.preco_unitario != null
+                                ? item.preco_unitario * item.quantidade
+                                : null;
+                          return (
+                            <li
+                              key={`${order.pedido_id}-item-${idx}`}
+                              className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs text-[#1F2421]"
+                            >
+                              <span className="min-w-0 leading-snug">
+                                <strong className="font-mono text-[#166534]">
+                                  {item.quantidade}x
+                                </strong>{' '}
+                                {item.nome}
+                              </span>
+                              {itemSubtotal !== null && (
+                                <span className="font-mono font-semibold text-[#1F2421] shrink-0">
+                                  — {formatBRL(itemSubtotal)}
                                 </span>
                               )}
-                          </li>
-                        ))}
+                            </li>
+                          );
+                        })}
                       </ul>
                     ) : (
-                      <p className="text-xs text-[#5C645E]">
-                        Consulte os detalhes com nossa equipe pelo WhatsApp.
-                      </p>
+                      <div className="space-y-1.5">
+                        {order.itens_resumo ? (
+                          <p className="text-xs font-medium text-[#1F2421] leading-relaxed whitespace-pre-line">
+                            {order.itens_resumo}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[#5C645E]">
+                            Produtos conforme registrado no pedido.
+                          </p>
+                        )}
+                        {order.observacoes && (
+                          <p className="text-[11px] text-[#5C645E] leading-relaxed border-t border-[#EAE5DC]/70 pt-1.5">
+                            <strong className="text-[#1F2421]">Observações do pedido:</strong>{' '}
+                            {order.observacoes}
+                          </p>
+                        )}
+                      </div>
                     )}
 
-                    <div className="pt-2 border-t border-[#EAE5DC] space-y-1 text-xs">
+                    {/* Valores discriminados */}
+                    <div className="pt-2.5 border-t border-[#EAE5DC] space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2 text-[#5C645E]">
+                        <span>Subtotal dos produtos</span>
+                        <span className="font-mono font-semibold text-[#1F2421]">
+                          {formatBRL(subtotalProdutos)}
+                        </span>
+                      </div>
                       <div className="flex items-center justify-between gap-2 text-[#5C645E]">
                         <span>Taxa de entrega</span>
                         <span className="font-mono font-semibold text-[#1F2421]">
-                          {order.taxa_entrega === 0
-                            ? 'Grátis'
-                            : formatBRL(order.taxa_entrega)}
+                          {formatBRL(order.taxa_entrega)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#1F2421]">Total</span>
-                        <span className="font-mono text-sm font-extrabold text-[#15803D]">
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[#DFD8CC]">
+                        <span className="font-extrabold text-[#1F2421]">
+                          Total do pedido
+                        </span>
+                        <span className="font-mono text-base font-extrabold text-[#15803D]">
                           {formatBRL(order.valor_total)}
                         </span>
                       </div>
                     </div>
                   </div>
-
-                  {order.endereco_resumo && (
-                    <p className="text-[11px] text-[#5C645E] flex items-start gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#166534]" />
-                      <span>{order.endereco_resumo}</span>
-                    </p>
-                  )}
 
                   {isDelivered && (
                     <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#166534]">
@@ -415,6 +646,179 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           </div>
         )}
       </main>
+
+      {/* Modal: Editar endereço */}
+      {isAddressModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Editar endereço"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingAddress) {
+              setIsAddressModalOpen(false);
+            }
+          }}
+        >
+          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-[#EAE5DC] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#EAE5DC] flex items-center justify-between gap-3 bg-[#FAF8F5]">
+              <div>
+                <h2 className="text-base font-extrabold text-[#1F2421]">
+                  Editar endereço
+                </h2>
+                <p className="text-[11px] text-[#5C645E]">
+                  Atualiza apenas o endereço de entrega deste cadastro.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !savingAddress && setIsAddressModalOpen(false)}
+                aria-label="Fechar"
+                className="w-8 h-8 rounded-full bg-white border border-[#EAE5DC] text-[#5C645E] hover:text-[#1F2421] inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveAddress}
+              className="p-5 space-y-3.5 overflow-y-auto"
+            >
+              {addressError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {addressError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-12 gap-2.5">
+                <div className="col-span-8 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Rua / Logradouro *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editRua}
+                    onChange={(e) => setEditRua(e.target.value)}
+                    placeholder="Ex.: Rua das Flores"
+                    className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                  />
+                </div>
+                <div className="col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Número *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editNumero}
+                    onChange={(e) => setEditNumero(e.target.value)}
+                    placeholder="Ex.: 123"
+                    className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#1F2421]">
+                  Bairro *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editBairro}
+                  onChange={(e) => setEditBairro(e.target.value)}
+                  placeholder="Ex.: Centro"
+                  className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-12 gap-2.5">
+                <div className="col-span-8 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Cidade *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    list="tracker-edit-cities"
+                    value={editCidade}
+                    onChange={(e) => handleEditCidadeChange(e.target.value)}
+                    placeholder="Ex.: Pinhais"
+                    className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                  />
+                  <datalist id="tracker-edit-cities">
+                    {COMMON_CITIES.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="col-span-4 space-y-1">
+                  <label className="block text-[11px] font-bold text-[#1F2421]">
+                    Estado (UF) *
+                  </label>
+                  <select
+                    required
+                    value={editEstado}
+                    onChange={(e) => setEditEstado(e.target.value)}
+                    className="w-full h-10 px-2.5 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm font-semibold text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                  >
+                    {BRAZIL_UFS.map((uf) => (
+                      <option key={uf} value={uf}>
+                        {uf}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#1F2421]">
+                  Ponto de referência <span className="font-normal text-[#5C645E]">(opcional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={editReferencia}
+                  onChange={(e) => setEditReferencia(e.target.value)}
+                  placeholder="Ex.: Próximo ao mercado, portão verde"
+                  className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#1F2421]">
+                  Observação <span className="font-normal text-[#5C645E]">(opcional)</span>
+                </label>
+                <textarea
+                  rows={2}
+                  value={editObservacao}
+                  onChange={(e) => setEditObservacao(e.target.value)}
+                  placeholder="Ex.: Interfone não funciona, chamar no WhatsApp"
+                  className="w-full px-3 py-2 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white resize-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddressModalOpen(false)}
+                  disabled={savingAddress}
+                  className="h-11 px-4 rounded-xl border border-[#DDD6C9] bg-white text-[#5C645E] text-xs font-bold cursor-pointer hover:bg-[#FAF8F5] disabled:opacity-60"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAddress}
+                  className="flex-1 h-11 rounded-xl bg-[#166534] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
+                >
+                  {savingAddress ? 'Salvando...' : 'Salvar endereço'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

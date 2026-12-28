@@ -194,13 +194,72 @@ export interface IdentifiedStorefrontClient {
   bairro: string;
   cidade: string;
   estado: string;
+  ponto_referencia?: string;
   observacoes?: string;
+}
+
+export function parseClientObservacoes(raw?: string | null): {
+  pontoReferencia: string;
+  observacao: string;
+} {
+  const text = String(raw || '').trim();
+  if (!text) return { pontoReferencia: '', observacao: '' };
+  const parts = text
+    .split(/\s*•\s*|\s*\|\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let pontoReferencia = '';
+  const obsParts: string[] = [];
+  for (const part of parts) {
+    const refMatch = part.match(/^(?:ponto\s+de\s+ref\.?|ref\.?)\s*:\s*(.+)$/i);
+    if (refMatch && !pontoReferencia) {
+      pontoReferencia = refMatch[1].trim();
+    } else {
+      obsParts.push(part);
+    }
+  }
+  return {
+    pontoReferencia,
+    observacao: obsParts.join(' • '),
+  };
+}
+
+export function composeClientObservacoes(
+  pontoReferencia?: string | null,
+  observacao?: string | null
+): string | null {
+  const ref = String(pontoReferencia || '').trim();
+  const obs = String(observacao || '').trim();
+  const parts = [ref ? `Ref: ${ref}` : null, obs || null].filter(Boolean);
+  return parts.length > 0 ? parts.join(' • ') : null;
+}
+
+export function formatClientFullAddress(client: {
+  endereco?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cidade?: string | null;
+  estado?: string | null;
+}): string {
+  const rua = String(client.endereco || '').trim();
+  const numero = String(client.numero || '').trim();
+  const bairro = String(client.bairro || '').trim();
+  const cidade = String(client.cidade || '').trim();
+  const uf = String(client.estado || '').trim().toUpperCase() || inferUfFromCity(cidade);
+
+  const streetPart = [rua, numero].filter(Boolean).join(', ');
+  const cityPart = [cidade, uf].filter(Boolean).join('/');
+  const localityPart = [bairro, cityPart].filter(Boolean).join(', ');
+
+  if (streetPart && localityPart) return `${streetPart} — ${localityPart}`;
+  return streetPart || localityPart || '';
 }
 
 export interface TrackedOrderItem {
   nome: string;
   quantidade: number;
   preco_unitario?: number | null;
+  subtotal?: number | null;
 }
 
 export interface TrackedOrder {
@@ -240,16 +299,33 @@ function parseTrackedItems(raw: any): TrackedOrderItem[] {
   }
   if (!Array.isArray(raw)) return [];
   return raw
-    .map((it: any) => ({
-      nome: String(it?.produto_nome || it?.nome || it?.titulo || 'Produto').trim(),
-      quantidade: Math.max(1, Number(it?.quantidade ?? it?.qtd ?? 1) || 1),
-      preco_unitario:
-        it?.preco_unitario_venda !== undefined
+    .map((it: any) => {
+      const quantidade = Math.max(1, Number(it?.quantidade ?? it?.qtd ?? 1) || 1);
+      const rawUnit =
+        it?.preco_unitario_venda !== undefined && it?.preco_unitario_venda !== null
           ? Number(it.preco_unitario_venda)
-          : it?.preco_unitario !== undefined
+          : it?.preco_unitario !== undefined && it?.preco_unitario !== null
             ? Number(it.preco_unitario)
-            : null,
-    }))
+            : it?.valor_unitario !== undefined && it?.valor_unitario !== null
+              ? Number(it.valor_unitario)
+              : null;
+      const precoUnit = rawUnit !== null && Number.isFinite(rawUnit) ? rawUnit : null;
+      const rawSub =
+        it?.subtotal !== undefined && it?.subtotal !== null
+          ? Number(it.subtotal)
+          : it?.valor_total !== undefined && it?.valor_total !== null
+            ? Number(it.valor_total)
+            : precoUnit !== null
+              ? precoUnit * quantidade
+              : null;
+      const subtotal = rawSub !== null && Number.isFinite(rawSub) ? rawSub : null;
+      return {
+        nome: String(it?.produto_nome || it?.nome || it?.titulo || 'Produto').trim(),
+        quantidade,
+        preco_unitario: precoUnit,
+        subtotal,
+      };
+    })
     .filter((it) => Boolean(it.nome));
 }
 
@@ -344,9 +420,83 @@ export async function rastrearPedidosPorTelefone(
         ? [data]
         : [];
 
-  const orders = rawArray
+  const orders: TrackedOrder[] = rawArray
     .map(normalizeTrackedOrderRow)
     .filter((o: TrackedOrder) => Boolean(o.pedido_id));
+
+  // Enriquecimento opcional com itens reais (`pedido_itens`) e valores (`pedidos`) quando disponíveis
+  const idsNeedingDetails = orders
+    .filter(
+      (o) =>
+        o.itens.length === 0 ||
+        o.itens.every((it) => it.preco_unitario == null && it.subtotal == null) ||
+        o.valor_produtos == null ||
+        !o.observacoes
+    )
+    .map((o) => o.pedido_id);
+
+  if (idsNeedingDetails.length > 0) {
+    try {
+      const [itensRes, pedidosRes] = await Promise.all([
+        supabase
+          .from('pedido_itens')
+          .select('pedido_id, produto_nome, quantidade, preco_unitario_venda')
+          .in('pedido_id', idsNeedingDetails),
+        supabase
+          .from('pedidos')
+          .select('id, valor_produtos, taxa_entrega, valor_total, observacoes')
+          .in('id', idsNeedingDetails),
+      ]);
+
+      const itemsByOrder = new Map<string, TrackedOrderItem[]>();
+      if (!itensRes.error && Array.isArray(itensRes.data)) {
+        for (const row of itensRes.data as any[]) {
+          const pid = String(row.pedido_id || '');
+          if (!pid) continue;
+          const qtd = Math.max(1, Number(row.quantidade ?? 1) || 1);
+          const unit = toFiniteNumber(row.preco_unitario_venda);
+          const list = itemsByOrder.get(pid) || [];
+          list.push({
+            nome: String(row.produto_nome || 'Produto').trim(),
+            quantidade: qtd,
+            preco_unitario: unit,
+            subtotal: unit !== null ? Number((unit * qtd).toFixed(2)) : null,
+          });
+          itemsByOrder.set(pid, list);
+        }
+      }
+
+      const pedidoMap = new Map<string, any>();
+      if (!pedidosRes.error && Array.isArray(pedidosRes.data)) {
+        for (const row of pedidosRes.data as any[]) {
+          const pid = String(row.id || '');
+          if (pid) pedidoMap.set(pid, row);
+        }
+      }
+
+      for (const order of orders) {
+        const fetchedItems = itemsByOrder.get(order.pedido_id);
+        if (fetchedItems && fetchedItems.length > 0) {
+          order.itens = fetchedItems;
+          if (order.quantidade_total == null) {
+            order.quantidade_total = fetchedItems.reduce((s, it) => s + it.quantidade, 0);
+          }
+        }
+        const meta = pedidoMap.get(order.pedido_id);
+        if (meta) {
+          const vp = toFiniteNumber(meta.valor_produtos);
+          if (order.valor_produtos == null && vp !== null) {
+            order.valor_produtos = vp;
+          }
+          if (!order.observacoes && meta.observacoes) {
+            order.observacoes = String(meta.observacoes);
+          }
+        }
+      }
+    } catch {
+      // RLS pode impedir leitura direta em anon; mantém dados retornados pela RPC
+    }
+  }
 
   return { orders, error: null };
 }
@@ -391,20 +541,194 @@ export async function buscarClienteBasicoLoja(
     const match = data.find((c: any) => phonesMatch(c.telefone, telefone));
     if (!match) return null;
 
-    const cidade = String(match.cidade || '').trim();
+    const matchRow = match as Record<string, any>;
+    const cidade = String(matchRow.cidade || '').trim();
+    const rawObs = matchRow.observacoes ? String(matchRow.observacoes) : '';
+    const parsedObs = parseClientObservacoes(rawObs);
     return {
-      id: match.id ? String(match.id) : null,
-      nome: String(match.nome || '').trim(),
-      telefone: normalizeBrazilianWhatsApp(match.telefone || telefone),
-      endereco: String(match.endereco || '').trim(),
-      numero: String(match.numero || '').trim(),
-      bairro: String(match.bairro || '').trim(),
+      id: matchRow.id ? String(matchRow.id) : null,
+      nome: String(matchRow.nome || '').trim(),
+      telefone: normalizeBrazilianWhatsApp(matchRow.telefone || telefone),
+      endereco: String(matchRow.endereco || '').trim(),
+      numero: String(matchRow.numero || '').trim(),
+      bairro: String(matchRow.bairro || '').trim(),
       cidade,
-      estado: inferUfFromCity(cidade) || '',
-      observacoes: match.observacoes ? String(match.observacoes) : '',
+      estado: String(matchRow.estado || '').trim().toUpperCase() || inferUfFromCity(cidade) || '',
+      ponto_referencia: String(matchRow.ponto_referencia || parsedObs.pontoReferencia || '').trim(),
+      observacoes: parsedObs.observacao || '',
     };
   } catch {
     return null;
+  }
+}
+
+export interface UpdateStorefrontClientAddressInput {
+  empresaId?: string | null;
+  empresaSlug: string;
+  clienteId?: string | null;
+  clienteNome?: string | null;
+  telefone: string;
+  endereco: string;
+  numero: string;
+  bairro: string;
+  cidade: string;
+  estado: string;
+  ponto_referencia?: string;
+  observacoes?: string;
+}
+
+/**
+ * Atualiza o endereço do cliente na Loja Virtual via RPC `rpc_atualizar_endereco_cliente_loja`
+ * (ou fallback direto em `clientes` filtrado por `empresa_id` + telefone normalizado).
+ */
+export async function atualizarEnderecoClienteLoja(
+  input: UpdateStorefrontClientAddressInput
+): Promise<{
+  ok: boolean;
+  error?: string;
+  client?: IdentifiedStorefrontClient;
+}> {
+  const slug = (input.empresaSlug || 'sabor-caipira').trim().toLowerCase() || 'sabor-caipira';
+  const telefone = normalizeBrazilianWhatsApp(input.telefone);
+  const endereco = input.endereco.trim();
+  const numero = input.numero.trim();
+  const bairro = input.bairro.trim();
+  const cidade = input.cidade.trim();
+  const estado = (input.estado.trim().toUpperCase() || inferUfFromCity(cidade)).slice(0, 2);
+  const pontoReferencia = (input.ponto_referencia || '').trim();
+  const observacao = (input.observacoes || '').trim();
+  const observacoesCompostas = composeClientObservacoes(pontoReferencia, observacao);
+
+  if (telefone.length < 10) {
+    return { ok: false, error: 'WhatsApp do cliente inválido.' };
+  }
+  if (!endereco || !numero || !bairro || !cidade) {
+    return {
+      ok: false,
+      error: 'Preencha Rua/Logradouro, Número, Bairro e Cidade.',
+    };
+  }
+
+  const updatedClient: IdentifiedStorefrontClient = {
+    id: input.clienteId || null,
+    nome: String(input.clienteNome || '').trim(),
+    telefone,
+    endereco,
+    numero,
+    bairro,
+    cidade,
+    estado,
+    ponto_referencia: pontoReferencia,
+    observacoes: observacao,
+  };
+
+  try {
+    // 1. Tenta RPC dedicada primeiro
+    const rpcRes = await supabase.rpc('rpc_atualizar_endereco_cliente_loja', {
+      p_empresa_slug: slug,
+      p_telefone: telefone,
+      p_endereco: endereco,
+      p_numero: numero,
+      p_bairro: bairro,
+      p_cidade: cidade,
+      p_estado: estado || null,
+      p_ponto_referencia: pontoReferencia || null,
+      p_observacao: observacao || null,
+    });
+
+    if (!rpcRes.error) {
+      return { ok: true, client: updatedClient };
+    }
+
+    const rpcCode = String(rpcRes.error.code || '');
+    const rpcMsg = String(rpcRes.error.message || '').toLowerCase();
+    const isMissingRpc =
+      rpcCode === '42883' ||
+      rpcCode === 'PGRST202' ||
+      (rpcMsg.includes('function') && rpcMsg.includes('does not exist')) ||
+      rpcMsg.includes('could not find the function');
+
+    if (!isMissingRpc) {
+      return {
+        ok: false,
+        error: rpcRes.error.message || 'Erro ao atualizar endereço via RPC.',
+      };
+    }
+
+    // 2. Fallback direto na tabela `clientes` filtrado por empresa_id + telefone normalizado
+    let targetId = input.clienteId || null;
+    if (!targetId) {
+      let findQuery = supabase
+        .from('clientes')
+        .select('id, telefone')
+        .limit(1000);
+      if (input.empresaId) {
+        findQuery = findQuery.eq('empresa_id', input.empresaId);
+      }
+      const findRes = await findQuery;
+      if (!findRes.error && Array.isArray(findRes.data)) {
+        const matched = findRes.data.find((c: any) => phonesMatch(c.telefone, telefone));
+        if (matched?.id) targetId = String(matched.id);
+      }
+    }
+
+    const basePayload: Record<string, any> = {
+      endereco,
+      numero,
+      bairro,
+      cidade,
+      observacoes: observacoesCompostas,
+    };
+
+    let updateQuery = supabase.from('clientes').update(basePayload);
+    if (targetId) {
+      updateQuery = updateQuery.eq('id', targetId);
+      if (input.empresaId) {
+        updateQuery = updateQuery.eq('empresa_id', input.empresaId);
+      }
+    } else {
+      updateQuery = updateQuery.eq('telefone', telefone);
+      if (input.empresaId) {
+        updateQuery = updateQuery.eq('empresa_id', input.empresaId);
+      }
+    }
+
+    let updateRes = await updateQuery.select('id');
+
+    if (
+      updateRes.error &&
+      (String(updateRes.error.code) === '42703' ||
+        String(updateRes.error.message || '').toLowerCase().includes('empresa_id'))
+    ) {
+      const retryQuery = targetId
+        ? supabase.from('clientes').update(basePayload).eq('id', targetId).select('id')
+        : supabase.from('clientes').update(basePayload).eq('telefone', telefone).select('id');
+      updateRes = await retryQuery;
+    }
+
+    if (updateRes.error) {
+      return {
+        ok: false,
+        error: updateRes.error.message || 'Não foi possível atualizar o endereço.',
+      };
+    }
+
+    if (!Array.isArray(updateRes.data) || updateRes.data.length === 0) {
+      return {
+        ok: false,
+        error: 'Cadastro do cliente não encontrado para atualização.',
+      };
+    }
+
+    return {
+      ok: true,
+      client: { ...updatedClient, id: String(updateRes.data[0].id || targetId || '') || null },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Erro inesperado ao salvar endereço.',
+    };
   }
 }
 
