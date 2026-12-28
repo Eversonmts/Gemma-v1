@@ -82,7 +82,6 @@ async function persistRouteLocation(params: {
   lng: number;
   accuracy: number;
 }): Promise<{ ok: boolean; error?: string; status?: number }> {
-  const atualizadoEm = new Date().toISOString();
   const precisaoM = Math.round(params.accuracy);
 
   if (!params.empresaId) {
@@ -99,7 +98,6 @@ async function persistRouteLocation(params: {
         latitude: params.lat,
         longitude: params.lng,
         precisao_m: precisaoM,
-        atualizado_em: atualizadoEm,
       };
 
       let res = pedidoId
@@ -132,7 +130,6 @@ async function persistRouteLocation(params: {
               latitude: params.lat,
               longitude: params.lng,
               precisao_m: precisaoM,
-              atualizado_em: atualizadoEm,
             })
             .eq('id', existing.data.id);
         } else {

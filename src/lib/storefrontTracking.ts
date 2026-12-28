@@ -282,6 +282,8 @@ export interface TrackedOrder {
   lng: number | null;
   precisao_m: number | null;
   posicao_atualizada_em: string | null;
+  servidor_agora: string | null;
+  idade_segundos: number | null;
   endereco_resumo?: string | null;
   entregador_id?: string | null;
   observacoes?: string | null;
@@ -379,6 +381,8 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
     ),
     posicao_atualizada_em:
       row?.posicao_atualizada_em ?? row?.localizacao_atualizada_em ?? row?.updated_at_gps ?? null,
+    servidor_agora: row?.servidor_agora ? String(row.servidor_agora) : null,
+    idade_segundos: toFiniteNumber(row?.idade_segundos),
     endereco_resumo: row?.endereco_resumo ?? row?.endereco ?? null,
     entregador_id: row?.entregador_id ? String(row.entregador_id) : null,
     observacoes: row?.observacoes ?? null,
@@ -797,11 +801,38 @@ export function isPositionRecent(
   return ageMs <= maxAgeMinutes * 60 * 1000 && ageMs >= -5 * 60 * 1000;
 }
 
+export function formatSaoPauloDateTime(raw: string | null | undefined): string {
+  if (!raw) return 'Aguardando atualização';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return String(raw);
+  return d.toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+export function formatSaoPauloTime(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return String(raw);
+  return d.toLocaleTimeString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 export function formatPosicaoAtualizada(raw: string | null | undefined): string {
   if (!raw) return 'Aguardando atualização';
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) return String(raw);
   return d.toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
     day: '2-digit',
     month: '2-digit',
     hour: '2-digit',

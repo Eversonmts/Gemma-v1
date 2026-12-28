@@ -9,6 +9,7 @@ interface LiveDeliveryMapProps {
   lng: number;
   accuracyMeters?: number | null;
   updatedAt?: string | null;
+  idadeSegundos?: number | null;
 }
 
 export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
@@ -16,6 +17,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
   lng,
   accuracyMeters = null,
   updatedAt = null,
+  idadeSegundos = null,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -109,9 +111,14 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
         </span>
         <span className="inline-flex items-center gap-1 text-[#5B4570]">
           <Clock className="w-3 h-3" />
-          Atualizado: {formatPosicaoAtualizada(updatedAt)}
+          Posição atualizada em: {formatPosicaoAtualizada(updatedAt)}
         </span>
       </div>
+      {idadeSegundos != null && Number.isFinite(idadeSegundos) && idadeSegundos > 900 && (
+        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-semibold text-amber-800">
+          Sinal antigo (última posição recebida há mais de 15 min) — aguardando nova atualização do entregador.
+        </div>
+      )}
       <div ref={containerRef} className="w-full h-56 sm:h-64 z-0" />
     </div>
   );

@@ -22,10 +22,10 @@ import {
   buscarClienteBasicoLoja,
   formatBrazilianWhatsAppMask,
   formatClientFullAddress,
+  formatSaoPauloTime,
   getTrackedOrderStatusMeta,
   IdentifiedStorefrontClient,
   inferUfFromCity,
-  isPositionRecent,
   normalizeBrazilianWhatsApp,
   rastrearPedidosPorTelefone,
   TrackedOrder,
@@ -63,7 +63,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   );
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastAttemptAt, setLastAttemptAt] = useState<string | null>(null);
+  const [servidorAgora, setServidorAgora] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -119,18 +119,16 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
         }
         setErrorMsg(null);
         setOrders(res.orders);
+        const serverTs =
+          res.orders.find((o) => Boolean(o.servidor_agora))?.servidor_agora || null;
+        if (serverTs) {
+          setServidorAgora(serverTs);
+        }
       } catch {
         if (!isBackground) {
           setErrorMsg('Erro de conexão ao consultar seus pedidos.');
         }
       } finally {
-        setLastAttemptAt(
-          new Date().toLocaleTimeString('pt-BR', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })
-        );
         setLoading(false);
         setRefreshing(false);
       }
@@ -309,10 +307,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                 : ''}
             </p>
           </div>
-          {lastAttemptAt && (
+          {servidorAgora && (
             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-[#EAE5DC] text-[10px] font-mono font-semibold text-[#5C645E] shrink-0">
               <Clock className="w-3 h-3 text-[#6D28D9]" />
-              Última tentativa: {lastAttemptAt}
+              Última verificação: {formatSaoPauloTime(servidorAgora)}
             </span>
           )}
         </div>
@@ -356,13 +354,12 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               const isCancelled = order.status === 'cancelado';
               const isDelivered = order.status === 'entregue';
               const isClosedForEdit = isDelivered || isCancelled;
-              const hasRecentCoords =
+              const hasCoords =
                 order.em_rota === true &&
                 order.lat != null &&
                 order.lng != null &&
                 Number.isFinite(order.lat) &&
-                Number.isFinite(order.lng) &&
-                isPositionRecent(order.posicao_atualizada_em, 30);
+                Number.isFinite(order.lng);
               const displayCode = order.codigo_curto
                 ? order.codigo_curto.startsWith('#')
                   ? order.codigo_curto
@@ -518,21 +515,19 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         <span>Seu pedido está a caminho!</span>
                       </div>
 
-                      {hasRecentCoords ? (
+                      {hasCoords ? (
                         <LiveDeliveryMap
                           lat={order.lat!}
                           lng={order.lng!}
                           accuracyMeters={order.precisao_m}
                           updatedAt={order.posicao_atualizada_em}
+                          idadeSegundos={order.idade_segundos}
                         />
                       ) : (
                         <div className="p-3 rounded-2xl bg-[#F4EEF8] border border-[#DFD2EA] text-xs text-[#3B184B] flex items-center gap-2">
                           <Clock className="w-4 h-4 shrink-0 text-[#6D28D9]" />
                           <span>
-                            {order.lat != null && order.lng != null
-                              ? 'Aguardando uma localização mais recente do entregador em tempo real.'
-                              : 'Aguardando o sinal de GPS do entregador.'}{' '}
-                            Esta tela atualiza automaticamente a cada 15 segundos.
+                            Aguardando o sinal de GPS do entregador. Esta tela atualiza automaticamente a cada 15 segundos.
                           </span>
                         </div>
                       )}
