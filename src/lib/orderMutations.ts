@@ -8,6 +8,8 @@ import {
 } from './format';
 import { recordAuditLog } from './auditLog';
 import { lancarMovimentacaoManual } from './financeApi';
+import { abaterEstoqueVariacao } from './variacoesApi';
+import { criarContratoCrediario } from './crediarioApi';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -24,6 +26,16 @@ export interface CreateOrderCartItem {
   quantidade: number;
   precoUnitario: number;
   precoCusto: number;
+  variacaoId?: string | null;
+  codigoSku?: string | null;
+}
+
+export interface CreateOrderCrediarioConfig {
+  qtdParcelas: number;
+  diaVencimento: number;
+  motivoOverrideLimite?: string | null;
+  aprovadoPor?: string | null;
+  empresaId?: string | null;
 }
 
 export interface CreateOrderInput {
@@ -41,6 +53,7 @@ export interface CreateOrderInput {
   entregadorNome?: string | null;
   observacoes?: string;
   currentUser?: UsuarioEquipe | null;
+  crediario?: CreateOrderCrediarioConfig | null;
 }
 
 export const PAYMENT_METHOD_DISPLAY: Record<string, string> = {
@@ -48,6 +61,7 @@ export const PAYMENT_METHOD_DISPLAY: Record<string, string> = {
   dinheiro: 'Dinheiro',
   cartao: 'Cartão',
   fiado: 'Fiado',
+  crediario: 'Crediário Próprio',
   nao_informado: 'Pgto a definir',
   '': 'Pgto a definir',
 };
@@ -93,14 +107,28 @@ export async function createOrderWithInventoryAndFiado(
     };
   }
 
+  const isCrediario = formaPagamento === 'crediario' || statusPagamento === 'crediario';
   const effectivePayStatus: PaymentStatus =
-    formaPagamento === 'fiado' || statusPagamento === 'fiado' ? 'fiado' : 'pago';
+    isCrediario
+      ? 'crediario'
+      : formaPagamento === 'fiado' || statusPagamento === 'fiado'
+      ? 'fiado'
+      : 'pago';
 
   if (effectivePayStatus === 'fiado' && client?.tipo_cliente !== 'revenda') {
     return {
       ok: false,
       error: {
         message: 'Pagamento em Fiado é exclusivo para clientes Revenda.',
+        details: null,
+      },
+    };
+  }
+  if (effectivePayStatus === 'crediario' && !clienteId) {
+    return {
+      ok: false,
+      error: {
+        message: 'Selecione um cliente cadastrado para vender no Crediário Próprio.',
         details: null,
       },
     };
@@ -120,7 +148,7 @@ export async function createOrderWithInventoryAndFiado(
     const newRootUnits = new Map<string, { root: Produto; units: number }>();
 
     for (const line of cartItems) {
-      if (!line.produtoId) continue;
+      if (!line.produtoId || line.variacaoId) continue;
       const freshProd = latestProducts.find((p) => p.id === line.produtoId);
       const spec = resolveRootProductSpec(freshProd, latestProducts);
       if (!spec) {
@@ -236,21 +264,46 @@ export async function createOrderWithInventoryAndFiado(
     }
 
     // 3. Insert pedido_itens
-    const itemsPayload = resolvedItems.map((line) => ({
+    const itemsPayload: Array<Record<string, any>> = resolvedItems.map((line) => ({
       pedido_id: orderData.id,
       produto_id: line.produtoId,
       produto_nome: line.produtoNome,
       quantidade: line.quantidade,
       preco_unitario_venda: line.precoUnitario,
       preco_unitario_custo: line.resolvedCost,
+      ...(line.variacaoId ? { variacao_id: line.variacaoId } : {}),
+      ...(line.codigoSku ? { codigo_sku: line.codigoSku } : {}),
     }));
 
-    const { error: itemsErr } = await supabase.from('pedido_itens').insert(itemsPayload);
+    let { error: itemsErr } = await supabase.from('pedido_itens').insert(itemsPayload);
+    if (
+      itemsErr &&
+      (String(itemsErr.code) === '42703' ||
+        String(itemsErr.code) === 'PGRST204' ||
+        String(itemsErr.message || '').toLowerCase().includes('variacao_id') ||
+        String(itemsErr.message || '').toLowerCase().includes('codigo_sku'))
+    ) {
+      const cleaned = itemsPayload.map((row) => {
+        const copy = { ...row };
+        delete copy.variacao_id;
+        delete copy.codigo_sku;
+        return copy;
+      });
+      const retryItems = await supabase.from('pedido_itens').insert(cleaned);
+      itemsErr = retryItems.error;
+    }
     if (itemsErr) {
       return { ok: false, error: extractSupabaseError(itemsErr) };
     }
 
-    // Estoque é abatido automaticamente por trigger no banco de dados ao inserir em pedido_itens
+    // 3b. Abate estoque de variações (produto_variacoes) quando houver SKU/variação no item
+    for (const line of resolvedItems) {
+      if (line.variacaoId) {
+        await abaterEstoqueVariacao(line.variacaoId, line.quantidade);
+      }
+    }
+
+    // Estoque de produtos simples/kit é abatido automaticamente por trigger no banco ao inserir em pedido_itens
 
     // 4. If Fiado for reseller, record ledger entry and increment saldo_devedor
     if (effectivePayStatus === 'fiado' && clienteId) {
@@ -292,8 +345,31 @@ export async function createOrderWithInventoryAndFiado(
       }
     }
 
-    // 6. Optional direct delivery cost (Admin / permitted financial operator only)
+    // 4b. If Crediário Próprio, create new contract + installments (NEVER overwrite existing contracts)
     let financeWarning: string | undefined;
+    if (effectivePayStatus === 'crediario' && clienteId) {
+      const credRes = await criarContratoCrediario({
+        empresaId: input.crediario?.empresaId || null,
+        clienteId,
+        pedidoId: orderData.id,
+        valorTotal,
+        qtdParcelas: input.crediario?.qtdParcelas || 1,
+        diaVencimento: input.crediario?.diaVencimento || client?.dia_vencimento_crediario || 10,
+        observacoes: observacoes?.trim() || null,
+        motivoOverrideLimite: input.crediario?.motivoOverrideLimite || null,
+        aprovadoPor: input.crediario?.aprovadoPor || null,
+        baseDateISO: getHojeLocalISO(),
+      });
+      if (!credRes.ok) {
+        financeWarning =
+          extractSupabaseError(
+            credRes.error,
+            'Pedido salvo, mas não foi possível gerar o contrato de Crediário.'
+          ).message;
+      }
+    }
+
+    // 6. Optional direct delivery cost (Admin / permitted financial operator only)
     const numericDeliveryCost = Number((Number(custoEntregaReal) || 0).toFixed(2));
     const canOperateFinance =
       currentUser?.perfil === 'admin' ||
@@ -368,7 +444,9 @@ export async function createOrderWithInventoryAndFiado(
         taxaEntrega: delivery,
         valorTotal,
         formaPagamentoLabel:
-          effectivePayStatus === 'fiado'
+          effectivePayStatus === 'crediario'
+            ? `Crediário Próprio (${input.crediario?.qtdParcelas || 1}x)`
+            : effectivePayStatus === 'fiado'
             ? 'Fiado (Revenda)'
             : PAYMENT_METHOD_DISPLAY[formaPagamento || 'nao_informado'] || 'Pgto a definir',
         dataEntrega: scheduledDate,

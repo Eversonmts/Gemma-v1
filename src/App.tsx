@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Clock,
+  CreditCard,
   DollarSign,
   History,
   Home,
@@ -1785,6 +1786,13 @@ export default function App() {
           icon: Wallet,
           active: activeTab === 'financeiro' && activeFinanceSubHint === 'fiado',
           onClick: () => navigateFinanceSub('fiado'),
+        },
+        {
+          id: 'fin-crediario',
+          label: 'Crediário',
+          icon: CreditCard,
+          active: activeTab === 'financeiro' && activeFinanceSubHint === 'crediario',
+          onClick: () => navigateFinanceSub('crediario'),
         },
         ...(isAdmin
           ? [

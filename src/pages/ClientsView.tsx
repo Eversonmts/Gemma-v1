@@ -109,6 +109,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [bairro, setBairro] = useState('');
   const [taxaEntrega, setTaxaEntrega] = useState('');
   const [precoRevenda, setPrecoRevenda] = useState('');
+  const [cpf, setCpf] = useState('');
+  const [limiteCrediario, setLimiteCrediario] = useState('');
+  const [diaVencimentoCrediario, setDiaVencimentoCrediario] = useState('10');
   const [observacoes, setObservacoes] = useState('');
   const [pasteClientText, setPasteClientText] = useState('');
 
@@ -273,6 +276,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setBairro('');
     setTaxaEntrega('');
     setPrecoRevenda('');
+    setCpf('');
+    setLimiteCrediario('');
+    setDiaVencimentoCrediario('10');
     setObservacoes('');
     setPasteClientText('');
     setModalError(null);
@@ -311,6 +317,17 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       isRevenda && c.preco_padrao_revenda !== null && c.preco_padrao_revenda !== undefined
         ? String(c.preco_padrao_revenda)
         : ''
+    );
+    setCpf(c.cpf || '');
+    setLimiteCrediario(
+      c.limite_crediario !== null && c.limite_crediario !== undefined && Number(c.limite_crediario) > 0
+        ? String(c.limite_crediario)
+        : ''
+    );
+    setDiaVencimentoCrediario(
+      c.dia_vencimento_crediario && Number(c.dia_vencimento_crediario) >= 1
+        ? String(Math.min(28, Number(c.dia_vencimento_crediario)))
+        : '10'
     );
     setObservacoes(c.observacoes || '');
     setPasteClientText('');
@@ -421,7 +438,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         }
       }
 
-      const payload = {
+      const parsedLimite = Number(String(limiteCrediario).replace(',', '.'));
+      const clampedDiaVenc = Math.max(
+        1,
+        Math.min(28, parseInt(diaVencimentoCrediario, 10) || 10)
+      );
+
+      const payload: Record<string, any> = {
         nome: nome.trim(),
         telefone: telefone.trim() || null,
         endereco: endereco.trim() || null,
@@ -433,6 +456,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         tipo_cliente: effectiveTipoCliente,
         eh_revenda: effectiveTipoCliente === 'revenda',
         preco_padrao_revenda: effectiveTipoCliente === 'revenda' ? numericRevendaPrice : null,
+        cpf: cpf.trim() || null,
+        limite_crediario: !Number.isNaN(parsedLimite) && parsedLimite > 0 ? Number(parsedLimite.toFixed(2)) : 0,
+        dia_vencimento_crediario: clampedDiaVenc,
         ...(editing
           ? {}
           : {
@@ -441,13 +467,35 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             }),
       };
 
-      const isMissingEhRevendaCol = (err: any) => {
+      const isMissingOptionalClientCol = (err: any) => {
         const msg = String(err?.message || '').toLowerCase();
         return (
           String(err?.code) === '42703' ||
           String(err?.code) === 'PGRST204' ||
-          msg.includes('eh_revenda')
+          msg.includes('eh_revenda') ||
+          msg.includes('cpf') ||
+          msg.includes('limite_crediario') ||
+          msg.includes('dia_vencimento_crediario')
         );
+      };
+
+      const stripMissingClientCols = (target: Record<string, any>, err: any) => {
+        const msg = String(err?.message || '').toLowerCase();
+        if (msg.includes('eh_revenda')) delete target.eh_revenda;
+        if (msg.includes('cpf')) delete target.cpf;
+        if (msg.includes('limite_crediario')) delete target.limite_crediario;
+        if (msg.includes('dia_vencimento_crediario')) delete target.dia_vencimento_crediario;
+        if (
+          !msg.includes('eh_revenda') &&
+          !msg.includes('cpf') &&
+          !msg.includes('limite_crediario') &&
+          !msg.includes('dia_vencimento_crediario')
+        ) {
+          delete target.eh_revenda;
+          delete target.cpf;
+          delete target.limite_crediario;
+          delete target.dia_vencimento_crediario;
+        }
       };
 
       if (editing) {
@@ -470,11 +518,20 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         });
 
         let { error } = await supabase.from('clientes').update(payload).eq('id', editing.id);
-        if (error && isMissingEhRevendaCol(error)) {
+        if (error && isMissingOptionalClientCol(error)) {
           const fallbackPayload: Record<string, any> = { ...payload };
-          delete fallbackPayload.eh_revenda;
+          stripMissingClientCols(fallbackPayload, error);
           const retry = await supabase.from('clientes').update(fallbackPayload).eq('id', editing.id);
           error = retry.error;
+        }
+        if (error && isMissingOptionalClientCol(error)) {
+          const fallbackPayload: Record<string, any> = { ...payload };
+          delete fallbackPayload.eh_revenda;
+          delete fallbackPayload.cpf;
+          delete fallbackPayload.limite_crediario;
+          delete fallbackPayload.dia_vencimento_crediario;
+          const retry2 = await supabase.from('clientes').update(fallbackPayload).eq('id', editing.id);
+          error = retry2.error;
         }
         if (error) {
           const parsed = extractSupabaseError(error);
@@ -512,9 +569,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         .select()
         .single();
 
-      if (error && isMissingEhRevendaCol(error)) {
+      if (error && isMissingOptionalClientCol(error)) {
         const fallbackPayload: Record<string, any> = { ...payload };
-        delete fallbackPayload.eh_revenda;
+        stripMissingClientCols(fallbackPayload, error);
         const retry = await supabase
           .from('clientes')
           .insert([fallbackPayload])
@@ -522,6 +579,20 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           .single();
         createdClient = retry.data;
         error = retry.error;
+      }
+      if (error && isMissingOptionalClientCol(error)) {
+        const fallbackPayload: Record<string, any> = { ...payload };
+        delete fallbackPayload.eh_revenda;
+        delete fallbackPayload.cpf;
+        delete fallbackPayload.limite_crediario;
+        delete fallbackPayload.dia_vencimento_crediario;
+        const retry2 = await supabase
+          .from('clientes')
+          .insert([fallbackPayload])
+          .select()
+          .single();
+        createdClient = retry2.data;
+        error = retry2.error;
       }
 
       if (error) {
@@ -1225,6 +1296,57 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     value={bairro}
                     onChange={(e) => setBairro(e.target.value)}
                     className="w-full min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Campos de Crediário Próprio */}
+            <div className="p-3 rounded-xl bg-surface-2/60 border border-border space-y-2.5">
+              <p className="text-[11px] font-bold text-ink">
+                Crediário Próprio (opcional)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    CPF
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="000.000.000-00"
+                    value={cpf}
+                    onChange={(e) => setCpf(e.target.value)}
+                    className="w-full h-9 px-3 bg-surface border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Limite Crediário (R$)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="Ex: 500,00"
+                    value={limiteCrediario}
+                    onChange={(e) => setLimiteCrediario(e.target.value)}
+                    className="w-full h-9 px-3 bg-surface border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Dia Vencimento (1–28)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="28"
+                    step="1"
+                    inputMode="numeric"
+                    value={diaVencimentoCrediario}
+                    onChange={(e) => setDiaVencimentoCrediario(e.target.value)}
+                    className="w-full h-9 px-3 bg-surface border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
                   />
                 </div>
               </div>

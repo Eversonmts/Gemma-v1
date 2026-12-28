@@ -6,8 +6,15 @@ export type OrderStatus =
   | 'remarcar'
   | 'entregue'
   | 'cancelado';
-export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'fiado' | 'nao_informado' | '';
-export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'aguardando' | 'cancelado';
+export type PaymentMethod =
+  | 'pix'
+  | 'dinheiro'
+  | 'cartao'
+  | 'fiado'
+  | 'crediario'
+  | 'nao_informado'
+  | '';
+export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'crediario' | 'aguardando' | 'cancelado';
 export type OrderOrigin =
   | 'nao_registrada'
   | 'painel'
@@ -120,6 +127,9 @@ export interface Cliente {
   data_ultima_entrega?: string | null;
   vendedor_id?: string | null;
   eh_revenda?: boolean | null;
+  cpf?: string | null;
+  limite_crediario?: number | null;
+  dia_vencimento_crediario?: number | null;
   vendedor?: {
     id: string;
     nome: string;
@@ -141,6 +151,23 @@ export interface Produto {
   exibir_loja_virtual?: boolean | null;
   tipo_venda?: ProductSaleAudience | null;
   imagem_url?: string | null;
+  usa_grade?: boolean | null;
+  empresa_id?: string | null;
+}
+
+export interface ProdutoVariacao {
+  id: string;
+  created_at?: string;
+  empresa_id?: string | null;
+  produto_id: string;
+  codigo_sku: string;
+  codigo_barras?: string | null;
+  tamanho?: string | null;
+  cor?: string | null;
+  estoque_qtd: number;
+  preco_override?: number | null;
+  foto_url?: string | null;
+  ativo?: boolean | null;
 }
 
 export interface PedidoItem {
@@ -151,6 +178,8 @@ export interface PedidoItem {
   quantidade: number;
   preco_unitario_venda: number;
   preco_unitario_custo: number;
+  variacao_id?: string | null;
+  codigo_sku?: string | null;
 }
 
 export interface Pedido {
@@ -469,6 +498,89 @@ export interface FechamentoMensagem {
   autor_perfil: TeamRole | 'sistema';
   mensagem: string;
   anexo_url: string | null;
+}
+
+export interface ModulosAtivos {
+  pedidos?: boolean;
+  entregas?: boolean;
+  clientes?: boolean;
+  produtos?: boolean;
+  grade_variacoes?: boolean;
+  etiquetas?: boolean;
+  pdv?: boolean;
+  financeiro?: boolean;
+  fiado_revenda?: boolean;
+  crediario?: boolean;
+  comissoes?: boolean;
+  crm_remarketing?: boolean;
+  loja_virtual?: boolean;
+  [key: string]: boolean | undefined;
+}
+
+export interface EmpresaAtiva {
+  id: string;
+  nome: string;
+  slug: string;
+  logo_url?: string | null;
+  favicon_url?: string | null;
+  cor_primaria?: string | null;
+  cor_secundaria?: string | null;
+  chave_pix?: string | null;
+  whatsapp_oficial?: string | null;
+  metodos_pagamento?: unknown;
+  modulos_ativos?: ModulosAtivos | null;
+  status_assinatura?: string | null;
+}
+
+export type CrediarioContratoStatus = 'ativo' | 'quitado' | 'cancelado';
+export type CrediarioParcelaStatus = 'aberta' | 'parcial' | 'paga' | 'vencida' | 'cancelada';
+
+export interface CrediarioContrato {
+  id: string;
+  created_at?: string;
+  empresa_id?: string | null;
+  cliente_id: string;
+  pedido_id?: string | null;
+  valor_total: number;
+  qtd_parcelas: number;
+  dia_vencimento: number;
+  status: CrediarioContratoStatus | string;
+  observacoes?: string | null;
+  motivo_override_limite?: string | null;
+  aprovado_por?: string | null;
+}
+
+export interface CrediarioParcela {
+  id: string;
+  created_at?: string;
+  empresa_id?: string | null;
+  contrato_id: string;
+  cliente_id?: string | null;
+  numero_parcela: number;
+  total_parcelas?: number | null;
+  valor_parcela: number;
+  valor_pago: number;
+  data_vencimento: string;
+  data_pagamento?: string | null;
+  status: CrediarioParcelaStatus | string;
+}
+
+export interface CrediarioResumoVencimento {
+  cliente_id: string;
+  cliente_nome: string;
+  telefone?: string | null;
+  cpf?: string | null;
+  limite_crediario?: number | null;
+  dia_vencimento_crediario?: number | null;
+  saldo_aberto: number;
+  valor_vencido: number;
+  valor_vence_hoje: number;
+  valor_a_vencer?: number;
+  qtd_contratos_ativos?: number;
+  qtd_parcelas_abertas?: number;
+  proximo_vencimento?: string | null;
+  menor_vencimento?: string | null;
+  status_vencimento?: string | null;
 }
 
 

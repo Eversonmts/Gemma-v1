@@ -7,14 +7,36 @@ import {
   Plus,
   Power,
   Search,
+  Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
-import { ProductSaleAudience, ProductType, Produto, UsuarioEquipe } from '../types/gema';
+import {
+  ProductSaleAudience,
+  ProductType,
+  Produto,
+  ProdutoVariacao,
+  UsuarioEquipe,
+} from '../types/gema';
 import { normalizeProductAudience, uploadStoreImage } from '../lib/storefrontApi';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
+import {
+  fetchTodasVariacoes,
+  fetchVariacoesByProduto,
+  gerarProximoCodigoSku,
+  QUICK_SIZE_CHIPS,
+  salvarVariacoesProduto,
+  validateVariacoesDraft,
+  VariacaoDraftInput,
+} from '../lib/variacoesApi';
+import {
+  buildVariacoesForLabels,
+  EtiquetasPrintModal,
+} from '../components/EtiquetasPrintModal';
 import {
   canViewProductCost,
   canViewProfit,
@@ -48,18 +70,27 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onCreateRequestHandled,
   onProductsChanged,
 }) => {
+  const { empresaId } = useEmpresaAtiva();
   const isAdmin = currentUser?.perfil === 'admin';
   const canSeeCost = canViewProductCost(currentUser);
   const canSeeProfit = canViewProfit(currentUser);
   const canEditProducts =
     isAdmin || Boolean(currentUser?.editar_produtos_estoque || currentUser?.gerenciar_produtos);
   const [products, setProducts] = useState<Produto[]>([]);
+  const [variacoesByProduct, setVariacoesByProduct] = useState<Record<string, ProdutoVariacao[]>>({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<ProductTabFilter>('todos');
   const [quickStockId, setQuickStockId] = useState<string | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
+
+  // Etiquetas modal
+  const [labelTarget, setLabelTarget] = useState<{
+    productName: string;
+    basePrice: number;
+    variations: ProdutoVariacao[];
+  } | null>(null);
 
   // Modal / full-screen detail state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -82,12 +113,20 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [previewImgError, setPreviewImgError] = useState(false);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Grade de Variações state (desligado por padrão)
+  const [usaGrade, setUsaGrade] = useState(false);
+  const [draftVariacoes, setDraftVariacoes] = useState<Array<VariacaoDraftInput & { localKey: string }>>([]);
+  const [removedVariacaoIds, setRemovedVariacaoIds] = useState<string[]>([]);
+  const [loadingVariacoes, setLoadingVariacoes] = useState(false);
+  const [generatingSkuKey, setGeneratingSkuKey] = useState<string | null>(null);
+  const [activeSizeChipKey, setActiveSizeChipKey] = useState<string | null>(null);
+
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
       const selectCols = canSeeCost || canSeeProfit
         ? '*'
-        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url';
+        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url, usa_grade, empresa_id';
       const res = await supabase
         .from('produtos')
         .select(selectCols)
@@ -115,12 +154,24 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
       setSupabaseError(null);
       setProducts((data || []) as unknown as Produto[]);
+
+      // Carrega variações para busca por SKU/código e impressão rápida de etiquetas
+      const vRes = await fetchTodasVariacoes(empresaId);
+      if (!vRes.error && vRes.data) {
+        const map: Record<string, ProdutoVariacao[]> = {};
+        for (const v of vRes.data) {
+          if (!v.produto_id) continue;
+          if (!map[v.produto_id]) map[v.produto_id] = [];
+          map[v.produto_id].push(v);
+        }
+        setVariacoesByProduct(map);
+      }
     } catch (err: any) {
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar produtos'));
     } finally {
       setLoading(false);
     }
-  }, [canSeeCost, canSeeProfit]);
+  }, [canSeeCost, canSeeProfit, empresaId]);
 
   useEffect(() => {
     loadProducts();
@@ -155,6 +206,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setTipoVenda('ambos');
     setImagemUrl('');
     setPreviewImgError(false);
+    setUsaGrade(false);
+    setDraftVariacoes([]);
+    setRemovedVariacaoIds([]);
+    setActiveSizeChipKey(null);
     setModalError(null);
     setIsModalOpen(true);
   }, [rootProducts]);
@@ -181,8 +236,120 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setTipoVenda(normalizeProductAudience(p.tipo_venda));
     setImagemUrl(p.imagem_url || '');
     setPreviewImgError(false);
+    setUsaGrade(Boolean(p.usa_grade));
+    setRemovedVariacaoIds([]);
+    setActiveSizeChipKey(null);
     setModalError(null);
+
+    const cached = variacoesByProduct[p.id] || [];
+    setDraftVariacoes(
+      cached.map((v, idx) => ({
+        localKey: v.id || `var-${idx}-${Date.now()}`,
+        id: v.id,
+        codigo_sku: v.codigo_sku || '',
+        codigo_barras: v.codigo_barras || '',
+        tamanho: v.tamanho || '',
+        cor: v.cor || '',
+        estoque_qtd: Math.max(0, Number(v.estoque_qtd) || 0),
+        preco_override:
+          v.preco_override !== null && v.preco_override !== undefined
+            ? Number(v.preco_override)
+            : null,
+        foto_url: v.foto_url || '',
+      }))
+    );
+
+    if (p.usa_grade || cached.length > 0) {
+      setLoadingVariacoes(true);
+      void fetchVariacoesByProduto(p.id).then((res) => {
+        if (!res.error && res.data.length > 0) {
+          setUsaGrade(true);
+          setDraftVariacoes(
+            res.data.map((v, idx) => ({
+              localKey: v.id || `var-${idx}-${Date.now()}`,
+              id: v.id,
+              codigo_sku: v.codigo_sku || '',
+              codigo_barras: v.codigo_barras || '',
+              tamanho: v.tamanho || '',
+              cor: v.cor || '',
+              estoque_qtd: Math.max(0, Number(v.estoque_qtd) || 0),
+              preco_override:
+                v.preco_override !== null && v.preco_override !== undefined
+                  ? Number(v.preco_override)
+                  : null,
+              foto_url: v.foto_url || '',
+            }))
+          );
+        }
+        setLoadingVariacoes(false);
+      });
+    }
+
     setIsModalOpen(true);
+  };
+
+  const addDraftVariacao = async (autoSku = false) => {
+    const localKey = `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let codigoSku = '';
+    if (autoSku) {
+      setGeneratingSkuKey('new');
+      const res = await gerarProximoCodigoSku(
+        empresaId,
+        'V',
+        draftVariacoes.map((d) => d.codigo_sku)
+      );
+      codigoSku = res.codigo;
+      setGeneratingSkuKey(null);
+    }
+    setDraftVariacoes((prev) => [
+      ...prev,
+      {
+        localKey,
+        codigo_sku: codigoSku,
+        codigo_barras: '',
+        tamanho: '',
+        cor: '',
+        estoque_qtd: 0,
+        preco_override: null,
+        foto_url: '',
+      },
+    ]);
+    setActiveSizeChipKey(localKey);
+  };
+
+  const handleGenerateSkuForRow = async (localKey: string) => {
+    setGeneratingSkuKey(localKey);
+    try {
+      const otherSkus = draftVariacoes
+        .filter((d) => d.localKey !== localKey)
+        .map((d) => d.codigo_sku);
+      const res = await gerarProximoCodigoSku(empresaId, 'V', otherSkus);
+      setDraftVariacoes((prev) =>
+        prev.map((d) =>
+          d.localKey === localKey ? { ...d, codigo_sku: res.codigo } : d
+        )
+      );
+      toast.success(`Código ${res.codigo} gerado!`);
+    } finally {
+      setGeneratingSkuKey(null);
+    }
+  };
+
+  const updateDraftVariacao = (
+    localKey: string,
+    patch: Partial<VariacaoDraftInput>
+  ) => {
+    setDraftVariacoes((prev) =>
+      prev.map((d) => (d.localKey === localKey ? { ...d, ...patch } : d))
+    );
+  };
+
+  const removeDraftVariacao = (localKey: string) => {
+    const target = draftVariacoes.find((d) => d.localKey === localKey);
+    if (target?.id) {
+      setRemovedVariacaoIds((prev) => [...prev, target.id!]);
+    }
+    setDraftVariacoes((prev) => prev.filter((d) => d.localKey !== localKey));
   };
 
   const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -238,18 +405,36 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       }
     }
 
+    if (usaGrade && tipoProduto === 'raiz') {
+      if (draftVariacoes.length === 0) {
+        toast.error('Adicione pelo menos uma variação ou desligue o modo Grade.');
+        return;
+      }
+      const varError = validateVariacoesDraft(draftVariacoes);
+      if (varError) {
+        toast.error(varError);
+        return;
+      }
+    }
+
     setSaving(true);
     setModalError(null);
     try {
+      const gradeTotalStock = usaGrade && tipoProduto === 'raiz'
+        ? draftVariacoes.reduce((sum, v) => sum + Math.max(0, Math.floor(Number(v.estoque_qtd) || 0)), 0)
+        : Math.max(0, stock);
+
       const payload: Record<string, any> = {
         nome: nome.trim(),
         variacao: variacao.trim() || null,
         preco_venda: sale,
-        estoque_atual: tipoProduto === 'raiz' ? Math.max(0, stock) : 0,
+        estoque_atual: tipoProduto === 'raiz' ? gradeTotalStock : 0,
         ativo,
         tipo_produto: tipoProduto,
         produto_raiz_id: tipoProduto === 'kit' ? produtoRaizId : null,
         quantidade_por_kit: tipoProduto === 'kit' ? kitQty : 1,
+        usa_grade: tipoProduto === 'raiz' ? usaGrade : false,
+        ...(empresaId ? { empresa_id: empresaId } : {}),
         ...(isAdmin
           ? {
               exibir_loja_virtual: exibirLojaVirtual,
@@ -271,29 +456,35 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           String(err?.code) === 'PGRST204' ||
           msg.includes('exibir_loja_virtual') ||
           msg.includes('tipo_venda') ||
-          msg.includes('imagem_url')
+          msg.includes('imagem_url') ||
+          msg.includes('usa_grade') ||
+          msg.includes('empresa_id')
         );
       };
 
       const stripMissingCols = (err: any) => {
         const msg = String(err?.message || '').toLowerCase();
-        if (msg.includes('imagem_url')) {
-          delete payload.imagem_url;
-        }
-        if (msg.includes('exibir_loja_virtual') || msg.includes('tipo_venda')) {
-          delete payload.exibir_loja_virtual;
-          delete payload.tipo_venda;
-        }
+        if (msg.includes('imagem_url')) delete payload.imagem_url;
+        if (msg.includes('exibir_loja_virtual')) delete payload.exibir_loja_virtual;
+        if (msg.includes('tipo_venda')) delete payload.tipo_venda;
+        if (msg.includes('usa_grade')) delete payload.usa_grade;
+        if (msg.includes('empresa_id')) delete payload.empresa_id;
         if (
           !msg.includes('imagem_url') &&
           !msg.includes('exibir_loja_virtual') &&
-          !msg.includes('tipo_venda')
+          !msg.includes('tipo_venda') &&
+          !msg.includes('usa_grade') &&
+          !msg.includes('empresa_id')
         ) {
           delete payload.exibir_loja_virtual;
           delete payload.tipo_venda;
           delete payload.imagem_url;
+          delete payload.usa_grade;
+          delete payload.empresa_id;
         }
       };
+
+      let savedProdutoId = editing?.id || '';
 
       if (editing) {
         let { error } = await supabase.from('produtos').update(payload).eq('id', editing.id);
@@ -306,6 +497,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           delete payload.exibir_loja_virtual;
           delete payload.tipo_venda;
           delete payload.imagem_url;
+          delete payload.usa_grade;
+          delete payload.empresa_id;
           const retry2 = await supabase.from('produtos').update(payload).eq('id', editing.id);
           error = retry2.error;
         }
@@ -315,19 +508,27 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           setSupabaseError(parsed);
           return;
         }
-        toast.success('Produto atualizado');
+        savedProdutoId = editing.id;
       } else {
-        let { error } = await supabase.from('produtos').insert([payload]);
+        let { data: createdRow, error } = await supabase
+          .from('produtos')
+          .insert([payload])
+          .select('id')
+          .single();
         if (error && isMissingStoreCols(error)) {
           stripMissingCols(error);
-          const retry = await supabase.from('produtos').insert([payload]);
+          const retry = await supabase.from('produtos').insert([payload]).select('id').single();
+          createdRow = retry.data;
           error = retry.error;
         }
         if (error && isMissingStoreCols(error)) {
           delete payload.exibir_loja_virtual;
           delete payload.tipo_venda;
           delete payload.imagem_url;
-          const retry2 = await supabase.from('produtos').insert([payload]);
+          delete payload.usa_grade;
+          delete payload.empresa_id;
+          const retry2 = await supabase.from('produtos').insert([payload]).select('id').single();
+          createdRow = retry2.data;
           error = retry2.error;
         }
         if (error) {
@@ -336,9 +537,28 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           setSupabaseError(parsed);
           return;
         }
-        toast.success('Produto cadastrado');
+        savedProdutoId = createdRow?.id || '';
       }
 
+      if (usaGrade && tipoProduto === 'raiz' && savedProdutoId) {
+        const varSave = await salvarVariacoesProduto({
+          produtoId: savedProdutoId,
+          empresaId,
+          rows: draftVariacoes,
+          removedIds: removedVariacaoIds,
+        });
+        if (!varSave.ok) {
+          const parsed = extractSupabaseError(
+            varSave.error,
+            'Produto salvo, mas houve erro ao salvar variações.'
+          );
+          setModalError(parsed);
+          setSupabaseError(parsed);
+          return;
+        }
+      }
+
+      toast.success(editing ? 'Produto atualizado' : 'Produto cadastrado');
       setIsModalOpen(false);
       await loadProducts();
       onProductsChanged();
@@ -441,9 +661,18 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       if (filterMode === 'unitarios' && isKit) return false;
       if (filterMode === 'kits' && !isKit) return false;
       if (!q) return true;
+      const prodVars = variacoesByProduct[p.id] || [];
+      const matchesVar = prodVars.some(
+        (v) =>
+          (v.codigo_sku || '').toLowerCase().includes(q) ||
+          (v.codigo_barras || '').toLowerCase().includes(q) ||
+          (v.tamanho || '').toLowerCase().includes(q) ||
+          (v.cor || '').toLowerCase().includes(q)
+      );
       return (
         p.nome.toLowerCase().includes(q) ||
-        (p.variacao || '').toLowerCase().includes(q)
+        (p.variacao || '').toLowerCase().includes(q) ||
+        matchesVar
       );
     });
     if (filterMode === 'estoque') {
@@ -455,7 +684,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       });
     }
     return list;
-  }, [products, search, filterMode, isAdmin]);
+  }, [products, search, filterMode, isAdmin, variacoesByProduct]);
 
   const previewVirtualStock = useMemo(() => {
     if (tipoProduto !== 'kit' || !produtoRaizId) return null;
@@ -690,6 +919,25 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       className="flex items-center gap-1 shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {(p.usa_grade || (variacoesByProduct[p.id]?.length || 0) > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const list = buildVariacoesForLabels(p, variacoesByProduct[p.id] || []);
+                            setLabelTarget({
+                              productName: p.nome,
+                              basePrice: Number(p.preco_venda) || 0,
+                              variations: list,
+                            });
+                          }}
+                          title="Imprimir Etiquetas"
+                          aria-label={`Imprimir etiquetas de ${p.nome}`}
+                          className="w-7 h-7 rounded-md bg-surface-2 text-primary hover:bg-primary hover:text-white border border-border inline-flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <Tag className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() =>
@@ -1077,18 +1325,306 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
 
           {tipoProduto === 'raiz' && (
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold text-muted">
-                Estoque Físico Atual
-              </label>
-              <input
-                type="number"
-                min="0"
-                inputMode="numeric"
-                value={estoqueAtual}
-                onChange={(e) => setEstoqueAtual(e.target.value)}
-                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
-              />
+            <div className="space-y-3">
+              {/* Toggle usa_grade (desligado por padrão) */}
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-surface-2/70 border border-border">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-ink">
+                    Usar Grade de Variações (Tamanho, Cor, Estoque e Código)
+                  </p>
+                  <p className="text-[10px] text-muted">
+                    Ative para controlar SKUs curtos (V152/V153), tamanhos, cores e impressão de etiquetas.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={usaGrade}
+                  onClick={() => setUsaGrade((prev) => !prev)}
+                  className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                    usaGrade ? 'bg-primary' : 'bg-border'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      usaGrade ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {!usaGrade ? (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-muted">
+                    Estoque Físico Atual
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    inputMode="numeric"
+                    value={estoqueAtual}
+                    onChange={(e) => setEstoqueAtual(e.target.value)}
+                    className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-surface-2/50 border border-border space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-ink">
+                        Grade de Variações ({draftVariacoes.length})
+                      </p>
+                      <p className="text-[10px] text-muted font-mono-num">
+                        Estoque total somado:{' '}
+                        <strong className="text-ink">
+                          {draftVariacoes.reduce(
+                            (sum, v) => sum + Math.max(0, Math.floor(Number(v.estoque_qtd) || 0)),
+                            0
+                          )}{' '}
+                          un
+                        </strong>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {draftVariacoes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const list: ProdutoVariacao[] = draftVariacoes.map((d, idx) => ({
+                              id: d.id || `draft-${idx}`,
+                              produto_id: editing?.id || 'draft',
+                              codigo_sku: d.codigo_sku || `V${idx + 1}`,
+                              codigo_barras: d.codigo_barras || null,
+                              tamanho: d.tamanho || null,
+                              cor: d.cor || null,
+                              estoque_qtd: Math.max(0, Math.floor(Number(d.estoque_qtd) || 0)),
+                              preco_override: d.preco_override ?? null,
+                              foto_url: d.foto_url || imagemUrl || null,
+                            }));
+                            setLabelTarget({
+                              productName: nome || 'Produto',
+                              basePrice: Number(String(precoVenda).replace(',', '.')) || 0,
+                              variations: list,
+                            });
+                          }}
+                          className="h-7 px-2.5 rounded-lg border border-border bg-surface text-ink hover:border-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Tag className="w-3.5 h-3.5 text-primary" />
+                          Imprimir Etiquetas
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={generatingSkuKey === 'new'}
+                        onClick={() => void addDraftVariacao(true)}
+                        className="h-7 px-2.5 rounded-lg bg-primary text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 disabled:opacity-60"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {generatingSkuKey === 'new' ? 'Gerando...' : 'Gerar Próximo Código'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void addDraftVariacao(false)}
+                        className="h-7 px-2.5 rounded-lg border border-border bg-surface text-ink hover:border-primary text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Nova Linha
+                      </button>
+                    </div>
+                  </div>
+
+                  {loadingVariacoes ? (
+                    <SkeletonBlock className="h-20 w-full rounded-lg" />
+                  ) : draftVariacoes.length === 0 ? (
+                    <p className="text-xs text-muted text-center py-3 border border-dashed border-border rounded-lg">
+                      Toque em <strong>&ldquo;Gerar Próximo Código&rdquo;</strong> para adicionar a primeira variação.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {draftVariacoes.map((v, idx) => (
+                        <div
+                          key={v.localKey}
+                          className="p-2.5 rounded-xl bg-surface border border-border space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase text-muted">
+                              Variação #{idx + 1}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={generatingSkuKey === v.localKey}
+                                onClick={() => void handleGenerateSkuForRow(v.localKey)}
+                                className="h-6 px-2 rounded-md bg-primary-soft text-primary text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                {generatingSkuKey === v.localKey ? '...' : 'Gerar SKU'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeDraftVariacao(v.localKey)}
+                                aria-label="Remover variação"
+                                className="w-6 h-6 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            <div className="space-y-0.5">
+                              <label className="text-[10px] font-semibold text-muted">
+                                Código SKU *
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Ex: V152"
+                                value={v.codigo_sku}
+                                onChange={(e) =>
+                                  updateDraftVariacao(v.localKey, {
+                                    codigo_sku: e.target.value.toUpperCase(),
+                                  })
+                                }
+                                className="w-full h-8 px-2 bg-surface-2 border border-border rounded-lg text-xs font-mono-num font-bold text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div className="space-y-0.5">
+                              <label className="text-[10px] font-semibold text-muted">
+                                Cód. Barras
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Opcional"
+                                value={v.codigo_barras || ''}
+                                onChange={(e) =>
+                                  updateDraftVariacao(v.localKey, { codigo_barras: e.target.value })
+                                }
+                                className="w-full h-8 px-2 bg-surface-2 border border-border rounded-lg text-xs font-mono-num text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div className="space-y-0.5">
+                              <label className="text-[10px] font-semibold text-muted">
+                                Tamanho
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="M, 38, Único"
+                                value={v.tamanho || ''}
+                                onFocus={() => setActiveSizeChipKey(v.localKey)}
+                                onChange={(e) =>
+                                  updateDraftVariacao(v.localKey, { tamanho: e.target.value })
+                                }
+                                className="w-full h-8 px-2 bg-surface-2 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div className="space-y-0.5">
+                              <label className="text-[10px] font-semibold text-muted">
+                                Cor
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Ex: Preto"
+                                value={v.cor || ''}
+                                onChange={(e) =>
+                                  updateDraftVariacao(v.localKey, { cor: e.target.value })
+                                }
+                                className="w-full h-8 px-2 bg-surface-2 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Chips rápidos de tamanho */}
+                          {activeSizeChipKey === v.localKey && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {QUICK_SIZE_CHIPS.map((chip) => (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  onClick={() => updateDraftVariacao(v.localKey, { tamanho: chip })}
+                                  className={`h-6 px-2 rounded-md text-[10px] font-bold border cursor-pointer transition-colors ${
+                                    (v.tamanho || '').toUpperCase() === chip.toUpperCase()
+                                      ? 'bg-primary text-white border-primary'
+                                      : 'bg-surface-2 text-ink border-border hover:border-primary'
+                                  }`}
+                                >
+                                  {chip}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 items-end">
+                            <div className="space-y-0.5">
+                              <label className="text-[10px] font-semibold text-muted">
+                                Estoque *
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                inputMode="numeric"
+                                value={v.estoque_qtd}
+                                onChange={(e) =>
+                                  updateDraftVariacao(v.localKey, {
+                                    estoque_qtd: Math.max(0, parseInt(e.target.value, 10) || 0),
+                                  })
+                                }
+                                className="w-full h-8 px-2 bg-surface-2 border border-border rounded-lg text-xs font-mono-num font-bold text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div className="space-y-0.5">
+                              <label className="text-[10px] font-semibold text-muted">
+                                Preço Diferenciado (R$)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                inputMode="decimal"
+                                placeholder="Usar padrão"
+                                value={
+                                  v.preco_override !== null && v.preco_override !== undefined
+                                    ? v.preco_override
+                                    : ''
+                                }
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updateDraftVariacao(v.localKey, {
+                                    preco_override: raw === '' ? null : Number(raw.replace(',', '.')),
+                                  });
+                                }}
+                                className="w-full h-8 px-2 bg-surface-2 border border-border rounded-lg text-xs font-mono-num text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div className="col-span-2 sm:col-span-1 flex items-center gap-1.5">
+                              {(v.foto_url || imagemUrl) ? (
+                                <img
+                                  src={v.foto_url || imagemUrl}
+                                  alt={v.codigo_sku || 'Variação'}
+                                  className="w-8 h-8 rounded-md object-cover border border-border shrink-0 bg-surface-2"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-md border border-dashed border-border bg-surface-2 shrink-0 flex items-center justify-center text-muted">
+                                  <Package className="w-3.5 h-3.5 opacity-60" />
+                                </div>
+                              )}
+                              <input
+                                type="text"
+                                placeholder="Foto URL (opcional)"
+                                value={v.foto_url || ''}
+                                onChange={(e) =>
+                                  updateDraftVariacao(v.localKey, { foto_url: e.target.value })
+                                }
+                                className="flex-1 min-w-0 h-8 px-2 bg-surface-2 border border-border rounded-lg text-[11px] text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1190,6 +1726,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
         </form>
       </FullScreenDetailOverlay>
+
+      {/* Modal de Impressão de Etiquetas */}
+      <EtiquetasPrintModal
+        open={Boolean(labelTarget)}
+        onClose={() => setLabelTarget(null)}
+        productName={labelTarget?.productName || ''}
+        basePrice={labelTarget?.basePrice || 0}
+        variations={labelTarget?.variations || []}
+      />
     </div>
   );
 };

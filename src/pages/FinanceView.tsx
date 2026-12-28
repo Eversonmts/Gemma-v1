@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  CreditCard,
   Eye,
   Filter,
   Package,
@@ -76,8 +77,9 @@ import { FullScreenDetailOverlay } from '../components/ui/FullScreenDetailOverla
 import { EmptyState } from '../components/ui/EmptyState';
 import { FinanceCommissionsTab } from '../components/FinanceCommissionsTab';
 import { FinanceFiadoTab } from '../components/FinanceFiadoTab';
+import { CrediarioTab } from '../components/CrediarioTab';
 
-export type FinanceSubTab = 'extrato' | 'fiado' | 'vendedores';
+export type FinanceSubTab = 'extrato' | 'fiado' | 'crediario' | 'vendedores';
 
 interface FinanceViewProps {
   refreshTrigger: number;
@@ -745,6 +747,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       badge: String(fiadoBadgeCount !== null ? fiadoBadgeCount : openFiadoList.length),
       icon: <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />,
     },
+    {
+      id: 'crediario',
+      label: 'Crediário',
+      shortLabel: 'Crediário',
+      icon: <CreditCard className="w-3.5 h-3.5 shrink-0" />,
+    },
     ...(isAdmin
       ? [
           {
@@ -1406,6 +1414,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           canOperate={canOperate}
           canOpenResellers={canOpenResellers}
           onOpenResellers={onOpenResellers}
+          onDataChanged={() => {
+            void loadData();
+            onDataChanged();
+          }}
+        />
+      )}
+
+      {/* TAB 2B: CREDIÁRIO PRÓPRIO */}
+      {activeSubTab === 'crediario' && (
+        <CrediarioTab
+          refreshTrigger={refreshTrigger}
           onDataChanged={() => {
             void loadData();
             onDataChanged();

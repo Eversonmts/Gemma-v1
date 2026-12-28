@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -60,9 +61,16 @@ import {
   parseWhatsAppOrderSummary,
 } from '../lib/whatsappOrderParser';
 import { parseEnderecoBrasileiro } from '../lib/addressParser';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
+import { fetchTodasVariacoes } from '../lib/variacoesApi';
+import {
+  fetchSaldoAbertoCrediarioCliente,
+  previewParcelasCrediario,
+} from '../lib/crediarioApi';
 import {
   Cliente,
   CreatedOrderSummary,
+  ProdutoVariacao,
   PaymentMethod,
   PaymentStatus,
   Pedido,
@@ -95,6 +103,12 @@ interface CartLine {
   quantidade: number;
   precoUnitario: string;
   precoCusto: number;
+  variacaoId?: string | null;
+  codigoSku?: string | null;
+  tamanho?: string | null;
+  cor?: string | null;
+  fotoUrl?: string | null;
+  variacaoEstoque?: number | null;
 }
 
 export const NewOrderModal: React.FC<NewOrderModalProps> = ({
@@ -105,8 +119,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   onClose,
   onOrderCreated,
 }) => {
+  const { empresaId } = useEmpresaAtiva();
   const [clients, setClients] = useState<Cliente[]>([]);
   const [allProducts, setAllProducts] = useState<Produto[]>([]);
+  const [allVariacoes, setAllVariacoes] = useState<ProdutoVariacao[]>([]);
   const [drivers, setDrivers] = useState<Array<{ id: string; nome: string }>>([]);
   const [originalItems, setOriginalItems] = useState<PedidoItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -152,7 +168,16 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [productSearch, setProductSearch] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
   const [modalError, setModalError] = useState<SupabaseErrorState | null>(null);
+
+  // Crediário Próprio state
+  const [crediarioParcelas, setCrediarioParcelas] = useState(1);
+  const [crediarioDiaVenc, setCrediarioDiaVenc] = useState(10);
+  const [saldoAbertoCrediario, setSaldoAbertoCrediario] = useState(0);
+  const [loadingSaldoCrediario, setLoadingSaldoCrediario] = useState(false);
+  const [adminOverrideLimite, setAdminOverrideLimite] = useState(false);
+  const [motivoOverrideLimite, setMotivoOverrideLimite] = useState('');
 
   // WhatsApp AI Summary Quick-Paste & Auto-Fill
   const [pastePanelOpen, setPastePanelOpen] = useState(true);
@@ -189,9 +214,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       try {
         let clientQuery = supabase
           .from('clientes')
-          .select(
-            'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
-          )
+          .select('*')
           .order('nome', { ascending: true });
         if (restrictBySeller && currentUser?.id) {
           clientQuery = clientQuery.eq('vendedor_id', currentUser.id);
@@ -202,9 +225,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
         const productCols = isAdmin
           ? '*'
-          : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda';
+          : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url, usa_grade, empresa_id';
 
-        const [cRes, pRes, iRes, driversRes, storeCfg, feesRes] = await Promise.all([
+        const [cRes, pRes, iRes, driversRes, storeCfg, feesRes, varsRes] = await Promise.all([
           clientQuery,
           supabase.from('produtos').select(productCols).order('nome', { ascending: true }),
           editingOrder
@@ -220,7 +243,14 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             : Promise.resolve({ data: [], error: null }),
           fetchStorefrontSettings(),
           fetchTaxasEntregaBairros(),
+          fetchTodasVariacoes(empresaId),
         ]);
+
+        if (!varsRes.error && varsRes.data) {
+          setAllVariacoes(varsRes.data);
+        } else {
+          setAllVariacoes([]);
+        }
 
         const loadedDefaultFee = Math.max(
           0,
@@ -482,6 +512,36 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     if (clientMode !== 'cliente') return null;
     return clients.find((c) => c.id === selectedClientId) || null;
   }, [clientMode, clients, selectedClientId]);
+
+  // Atualiza saldo aberto e dia de vencimento padrão do crediário ao trocar cliente
+  useEffect(() => {
+    if (!isOpen || !selectedClient?.id) {
+      setSaldoAbertoCrediario(0);
+      setAdminOverrideLimite(false);
+      setMotivoOverrideLimite('');
+      return;
+    }
+    const clientDueDay = selectedClient.dia_vencimento_crediario;
+    if (clientDueDay && Number(clientDueDay) >= 1) {
+      setCrediarioDiaVenc(Math.max(1, Math.min(28, Number(clientDueDay))));
+    } else {
+      setCrediarioDiaVenc(10);
+    }
+    setAdminOverrideLimite(false);
+    setMotivoOverrideLimite('');
+
+    let cancelled = false;
+    setLoadingSaldoCrediario(true);
+    void fetchSaldoAbertoCrediarioCliente(selectedClient.id, empresaId).then((res) => {
+      if (!cancelled) {
+        setSaldoAbertoCrediario(res.saldoAberto);
+        setLoadingSaldoCrediario(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, selectedClient?.id, selectedClient?.dia_vencimento_crediario, empresaId]);
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -790,6 +850,61 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     return Math.floor(remainingRootUnits / spec.multiplier);
   };
 
+  const getRemainingAvailableForVariacao = (v: ProdutoVariacao): number => {
+    const dbStock = Math.max(0, Number(v.estoque_qtd) || 0);
+    const inCart = cart.find((l) => l.variacaoId === v.id)?.quantidade || 0;
+    return Math.max(0, dbStock - inCart);
+  };
+
+  const addVariacaoToCart = (p: Produto, v: ProdutoVariacao) => {
+    const remaining = getRemainingAvailableForVariacao(v);
+    if (remaining <= 0) {
+      toast.error(`Estoque esgotado para "${v.codigo_sku}" (${p.nome}).`);
+      return;
+    }
+    const lineKey = `var:${v.id}`;
+    const labelParts = [
+      v.codigo_sku,
+      v.tamanho ? `Tam ${v.tamanho}` : null,
+      v.cor || null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const displayName = `${p.nome} [${labelParts}]`;
+    const unitPrice =
+      v.preco_override !== null && v.preco_override !== undefined && v.preco_override > 0
+        ? Number(v.preco_override)
+        : getDefaultSalePriceForClient(p, selectedClient);
+    const costPrice = getItemUnitCostPrice(p);
+
+    setCart((prev) => {
+      const existing = prev.find((l) => l.lineKey === lineKey);
+      if (existing) {
+        return prev.map((l) =>
+          l.lineKey === lineKey ? { ...l, quantidade: l.quantidade + 1 } : l
+        );
+      }
+      return [
+        ...prev,
+        {
+          lineKey,
+          produto: p,
+          produtoId: p.id,
+          produtoNome: displayName,
+          quantidade: 1,
+          precoUnitario: String(unitPrice),
+          precoCusto: costPrice,
+          variacaoId: v.id,
+          codigoSku: v.codigo_sku,
+          tamanho: v.tamanho || null,
+          cor: v.cor || null,
+          fotoUrl: v.foto_url || p.imagem_url || null,
+          variacaoEstoque: Math.max(0, Number(v.estoque_qtd) || 0),
+        },
+      ];
+    });
+  };
+
   const addProduct = (p: Produto) => {
     const remaining = getRemainingAvailableForProduct(p);
     if (remaining <= 0) {
@@ -800,10 +915,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     }
 
     setCart((prev) => {
-      const existing = prev.find((line) => line.produtoId === p.id);
+      const existing = prev.find((line) => line.produtoId === p.id && !line.variacaoId);
       if (existing) {
         return prev.map((line) =>
-          line.produtoId === p.id
+          line.produtoId === p.id && !line.variacaoId
             ? { ...line, quantidade: line.quantidade + 1 }
             : line
         );
@@ -820,6 +935,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           quantidade: 1,
           precoUnitario: String(salePrice),
           precoCusto: costPrice,
+          fotoUrl: p.imagem_url || null,
         },
       ];
     });
@@ -829,13 +945,21 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     const targetLine = cart.find((l) => l.lineKey === lineKey);
     if (!targetLine) return;
 
-    if (delta > 0 && targetLine.produto) {
-      const remaining = getRemainingAvailableForProduct(targetLine.produto);
-      if (remaining < delta) {
-        const spec = resolveRootProductSpec(targetLine.produto, allProducts);
-        const rootName = spec?.rootProduct.nome || targetLine.produtoNome;
-        toast.error(`Limite de estoque atingido para "${rootName}".`);
-        return;
+    if (delta > 0) {
+      if (targetLine.variacaoId) {
+        const vObj = allVariacoes.find((v) => v.id === targetLine.variacaoId);
+        if (vObj && getRemainingAvailableForVariacao(vObj) < delta) {
+          toast.error(`Limite de estoque atingido para "${vObj.codigo_sku}".`);
+          return;
+        }
+      } else if (targetLine.produto) {
+        const remaining = getRemainingAvailableForProduct(targetLine.produto);
+        if (remaining < delta) {
+          const spec = resolveRootProductSpec(targetLine.produto, allProducts);
+          const rootName = spec?.rootProduct.nome || targetLine.produtoNome;
+          toast.error(`Limite de estoque atingido para "${rootName}".`);
+          return;
+        }
       }
     }
 
@@ -882,15 +1006,64 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     };
   }, [cart, taxaEntrega]);
 
+  const filteredVariacoes = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    const list: Array<{ produto: Produto; variacao: ProdutoVariacao }> = [];
+    for (const v of allVariacoes) {
+      const prod = activeProducts.find((p) => p.id === v.produto_id);
+      if (!prod) continue;
+      if (!q) {
+        // Quando há busca vazia, só mostra variações se o produto estiver marcado usa_grade
+        if (prod.usa_grade) {
+          list.push({ produto: prod, variacao: v });
+        }
+        continue;
+      }
+      const match =
+        (v.codigo_sku || '').toLowerCase().includes(q) ||
+        (v.codigo_barras || '').toLowerCase().includes(q) ||
+        (v.tamanho || '').toLowerCase().includes(q) ||
+        (v.cor || '').toLowerCase().includes(q) ||
+        prod.nome.toLowerCase().includes(q);
+      if (match) {
+        list.push({ produto: prod, variacao: v });
+      }
+    }
+    return list;
+  }, [allVariacoes, activeProducts, productSearch]);
+
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
-    if (!q) return activeProducts;
-    return activeProducts.filter(
-      (p) =>
+    const productsWithGradeIds = new Set(
+      allVariacoes.map((v) => v.produto_id).filter(Boolean)
+    );
+    return activeProducts.filter((p) => {
+      // Se o produto tem grade de variações cadastrada, as variações aparecem separadas com foto/SKU/estoque
+      if (productsWithGradeIds.has(p.id) && p.usa_grade) return false;
+      if (!q) return true;
+      return (
         p.nome.toLowerCase().includes(q) ||
         (p.variacao || '').toLowerCase().includes(q)
+      );
+    });
+  }, [activeProducts, allVariacoes, productSearch]);
+
+  const limiteCrediarioCliente = Number(selectedClient?.limite_crediario) || 0;
+  const crediarioAposCompra = Number((saldoAbertoCrediario + totals.valorTotal).toFixed(2));
+  const excedeuLimiteCrediario =
+    formaPagamento === 'crediario' &&
+    limiteCrediarioCliente > 0 &&
+    crediarioAposCompra > limiteCrediarioCliente + 0.009;
+
+  const parcelasPreview = useMemo(() => {
+    if (formaPagamento !== 'crediario' || totals.valorTotal <= 0) return [];
+    return previewParcelasCrediario(
+      totals.valorTotal,
+      crediarioParcelas,
+      crediarioDiaVenc,
+      getHojeLocalISO()
     );
-  }, [activeProducts, productSearch]);
+  }, [formaPagamento, totals.valorTotal, crediarioParcelas, crediarioDiaVenc]);
 
   const handlePasteFromClipboard = async () => {
     try {
@@ -1074,6 +1247,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   };
 
   const executeOrderSave = async (autoCreateNewClient: boolean) => {
+    if (submittingRef.current || saving) return;
     if (cart.length === 0) {
       toast.error('Adicione pelo menos um produto ao pedido');
       return;
@@ -1214,13 +1388,43 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
     const effectiveIsReseller =
       !isSeller && resolvedClientObj?.tipo_cliente === 'revenda';
+    const isCrediarioOrder = formaPagamento === 'crediario' || statusPagamento === 'crediario';
     const effectivePayStatus: PaymentStatus =
-      formaPagamento === 'fiado' || statusPagamento === 'fiado' ? 'fiado' : 'pago';
+      isCrediarioOrder
+        ? 'crediario'
+        : formaPagamento === 'fiado' || statusPagamento === 'fiado'
+        ? 'fiado'
+        : 'pago';
 
     if (effectivePayStatus === 'fiado' && !effectiveIsReseller) {
       setSaving(false);
       toast.error('Pagamento em Fiado é exclusivo para clientes Revenda');
       return;
+    }
+
+    if (effectivePayStatus === 'crediario') {
+      if (!clienteId || !resolvedClientObj) {
+        setSaving(false);
+        toast.error('Selecione um cliente cadastrado para vender no Crediário Próprio.');
+        return;
+      }
+      const lim = Number(resolvedClientObj.limite_crediario) || 0;
+      if (!editingOrder && lim > 0 && saldoAbertoCrediario + totals.valorTotal > lim + 0.009) {
+        if (!isAdmin) {
+          setSaving(false);
+          toast.error(
+            `Limite de crediário excedido (${formatBRL(saldoAbertoCrediario + totals.valorTotal)} > ${formatBRL(lim)}). Solicite autorização do Administrador.`
+          );
+          return;
+        }
+        if (!adminOverrideLimite || motivoOverrideLimite.trim().length < 3) {
+          setSaving(false);
+          toast.error(
+            'Limite excedido: marque a confirmação de Administrador e informe o motivo para liberar.'
+          );
+          return;
+        }
+      }
     }
 
     if (editingOrder && isSeller && editingOrder.vendedor_id !== currentUser?.id) {
@@ -1229,6 +1433,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSaving(true);
     setModalError(null);
     try {
@@ -1661,6 +1866,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           quantidade: line.quantidade,
           precoUnitario: Number(String(line.precoUnitario).replace(',', '.')) || 0,
           precoCusto: line.precoCusto,
+          variacaoId: line.variacaoId || null,
+          codigoSku: line.codigoSku || null,
         })),
         taxaEntrega: totals.delivery,
         formaPagamento: formaPagamento || 'nao_informado',
@@ -1670,6 +1877,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         entregadorNome: selectedDriverName,
         observacoes,
         currentUser,
+        crediario:
+          effectivePayStatus === 'crediario'
+            ? {
+                qtdParcelas: Math.max(1, Math.min(24, crediarioParcelas)),
+                diaVencimento: Math.max(1, Math.min(28, crediarioDiaVenc)),
+                motivoOverrideLimite:
+                  excedeuLimiteCrediario && isAdmin && adminOverrideLimite
+                    ? motivoOverrideLimite.trim()
+                    : null,
+                aprovadoPor:
+                  excedeuLimiteCrediario && isAdmin && adminOverrideLimite
+                    ? currentUser?.nome || 'Admin'
+                    : null,
+                empresaId,
+              }
+            : null,
       });
 
       if (!createRes.ok) {
@@ -1687,6 +1910,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     } catch (err: any) {
       setModalError(extractSupabaseError(err, 'Erro ao salvar pedido'));
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -2402,16 +2626,83 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Filtrar produtos e kits ativos..."
+              placeholder="Buscar nome, código SKU (ex: V153) ou cód. barras..."
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
               className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-surface-2 border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+            {/* Variações (grade / SKU / código de barras) com conferência visual */}
+            {filteredVariacoes.map(({ produto: p, variacao: v }) => {
+              const inCart = cart.find((l) => l.variacaoId === v.id);
+              const remaining = getRemainingAvailableForVariacao(v);
+              const outOfStock = remaining <= 0;
+              const unitPrice =
+                v.preco_override !== null && v.preco_override !== undefined && v.preco_override > 0
+                  ? Number(v.preco_override)
+                  : getDefaultSalePriceForClient(p, selectedClient);
+              const thumb = v.foto_url || p.imagem_url || null;
+
+              return (
+                <button
+                  key={`var-${v.id}`}
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={() => addVariacaoToCart(p, v)}
+                  className={`min-h-[64px] p-2.5 rounded-2xl border text-left transition-colors flex items-center justify-between gap-2.5 ${
+                    outOfStock
+                      ? 'border-border bg-surface-2 opacity-50 cursor-not-allowed'
+                      : inCart
+                      ? 'border-primary bg-primary-soft cursor-pointer'
+                      : 'border-border bg-surface hover:bg-surface-2 cursor-pointer'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={v.codigo_sku}
+                        className="w-11 h-11 rounded-xl object-cover border border-border shrink-0 bg-surface-2"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-xl border border-dashed border-border bg-surface-2 shrink-0 flex items-center justify-center text-muted">
+                        <Package className="w-4 h-4 opacity-60" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-primary text-white font-mono-num text-[10px] font-black shrink-0">
+                          {v.codigo_sku}
+                        </span>
+                        <p className="text-xs font-semibold text-ink truncate">{p.nome}</p>
+                      </div>
+                      <p className="text-[11px] text-muted truncate tabular-nums mt-0.5">
+                        {[v.tamanho ? `Tam ${v.tamanho}` : null, v.cor || null]
+                          .filter(Boolean)
+                          .join(' · ') || 'Variação'}{' '}
+                        · Est: <strong className={remaining <= 2 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>{remaining}</strong>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="font-mono-num text-sm font-bold text-primary">
+                      {formatBRL(unitPrice)}
+                    </p>
+                    {inCart && (
+                      <p className="text-[11px] font-bold text-ink tabular-nums">
+                        {inCart.quantidade}x
+                      </p>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+
+            {/* Produtos simples / kits */}
             {filteredProducts.map((p) => {
-              const inCart = cart.find((l) => l.produtoId === p.id);
+              const inCart = cart.find((l) => l.produtoId === p.id && !l.variacaoId);
               const remaining = getRemainingAvailableForProduct(p);
               const isKit = p.tipo_produto === 'kit';
               const qtyPerKit = Math.max(1, Number(p.quantidade_por_kit) || 1);
@@ -2432,11 +2723,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       : 'border-border bg-surface hover:bg-surface-2 cursor-pointer'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-ink truncate">{p.nome}</p>
-                    <p className="text-xs text-muted truncate tabular-nums">
-                      {isKit ? `Kit ${qtyPerKit} un` : p.variacao || 'Raiz'} · Restam {remaining}
-                    </p>
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {p.imagem_url && (
+                      <img
+                        src={p.imagem_url}
+                        alt={p.nome}
+                        className="w-9 h-9 rounded-lg object-cover border border-border shrink-0 bg-surface-2"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-ink truncate">{p.nome}</p>
+                      <p className="text-xs text-muted truncate tabular-nums">
+                        {isKit ? `Kit ${qtyPerKit} un` : p.variacao || 'Raiz'} · Restam {remaining}
+                      </p>
+                    </div>
                   </div>
                   <div className="text-right shrink-0">
                     <p className="font-mono-num text-sm font-bold text-primary">
@@ -2451,9 +2751,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </button>
               );
             })}
-            {!loadingData && filteredProducts.length === 0 && (
+            {!loadingData && filteredProducts.length === 0 && filteredVariacoes.length === 0 && (
               <p className="col-span-full text-xs text-muted py-4 text-center">
-                Nenhum produto ativo disponível.
+                Nenhum produto ou código SKU correspondente.
               </p>
             )}
           </div>
@@ -2640,18 +2940,21 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         {/* Forma de Pagamento */}
         <div className="space-y-1.5">
           <label className="block text-xs font-semibold text-muted">Forma de Pagamento</label>
-          <div className={`grid gap-2 ${isSeller ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
+          <div className={`grid gap-2 ${isSeller ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-5'}`}>
             {(
               [
                 { id: 'pix', label: 'PIX', resellerOnly: false },
                 { id: 'dinheiro', label: 'Dinheiro', resellerOnly: false },
                 { id: 'cartao', label: 'Cartão', resellerOnly: false },
+                { id: 'crediario', label: 'Crediário Próprio', resellerOnly: false },
                 { id: 'fiado', label: 'Fiado (Revenda)', resellerOnly: true },
               ] as const
             )
               .filter((pm) => !(isSeller && pm.resellerOnly))
               .map((pm) => {
-                const disabled = pm.resellerOnly && !isReseller;
+                const disabled =
+                  (pm.resellerOnly && !isReseller) ||
+                  (pm.id === 'crediario' && !selectedClientId);
                 const isSelected = formaPagamento === pm.id;
                 return (
                   <button
@@ -2664,7 +2967,13 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                         setStatusPagamento('pago');
                       } else {
                         setFormaPagamento(pm.id);
-                        setStatusPagamento(pm.id === 'fiado' ? 'fiado' : 'pago');
+                        setStatusPagamento(
+                          pm.id === 'fiado'
+                            ? 'fiado'
+                            : pm.id === 'crediario'
+                            ? 'crediario'
+                            : 'pago'
+                        );
                       }
                     }}
                     className={`min-h-[44px] px-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -2680,12 +2989,137 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 );
               })}
           </div>
-          {(!formaPagamento || formaPagamento === 'nao_informado') && statusPagamento !== 'fiado' && (
-            <p className="text-[11px] text-muted">
-              Não informado — selecione apenas se o cliente já definiu
-            </p>
-          )}
+          {(!formaPagamento || formaPagamento === 'nao_informado') &&
+            statusPagamento !== 'fiado' &&
+            statusPagamento !== 'crediario' && (
+              <p className="text-[11px] text-muted">
+                Não informado — selecione apenas se o cliente já definiu
+              </p>
+            )}
         </div>
+
+        {/* Painel Crediário Próprio Parcelado */}
+        {formaPagamento === 'crediario' && selectedClient && (
+          <div className="p-3.5 rounded-2xl bg-primary-soft/35 border border-primary/30 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-primary shrink-0" />
+                <p className="text-xs font-bold text-ink">
+                  Crediário Próprio — {selectedClient.nome}
+                </p>
+              </div>
+              <span className="text-[11px] font-mono-num text-muted">
+                {loadingSaldoCrediario
+                  ? 'Consultando saldo...'
+                  : `Em aberto: ${formatBRL(saldoAbertoCrediario)}${
+                      limiteCrediarioCliente > 0 ? ` / Limite: ${formatBRL(limiteCrediarioCliente)}` : ''
+                    }`}
+              </span>
+            </div>
+
+            {excedeuLimiteCrediario && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800/70 space-y-2 text-xs text-rose-800 dark:text-rose-200">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Limite de Crediário Excedido</p>
+                    <p className="text-[11px] mt-0.5">
+                      Saldo em aberto ({formatBRL(saldoAbertoCrediario)}) + pedido ({formatBRL(totals.valorTotal)}) ={' '}
+                      <strong>{formatBRL(crediarioAposCompra)}</strong>, acima do limite de{' '}
+                      <strong>{formatBRL(limiteCrediarioCliente)}</strong>.
+                    </p>
+                  </div>
+                </div>
+                {isAdmin ? (
+                  <div className="space-y-2 pt-1 border-t border-rose-200 dark:border-rose-800/60">
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={adminOverrideLimite}
+                        onChange={(e) => setAdminOverrideLimite(e.target.checked)}
+                        className="w-4 h-4 accent-rose-600 rounded"
+                      />
+                      Autorizar exceção como Administrador
+                    </label>
+                    {adminOverrideLimite && (
+                      <input
+                        type="text"
+                        placeholder="Informe o motivo da liberação acima do limite..."
+                        value={motivoOverrideLimite}
+                        onChange={(e) => setMotivoOverrideLimite(e.target.value)}
+                        className="w-full h-9 px-3 bg-surface border border-rose-300 dark:border-rose-700 rounded-lg text-xs text-ink outline-none focus:border-rose-500"
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] font-semibold">
+                    Confirmação bloqueada. Solicite liberação de um Administrador.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Parcelas (1 a 24)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={24}
+                  step={1}
+                  inputMode="numeric"
+                  value={crediarioParcelas}
+                  onChange={(e) =>
+                    setCrediarioParcelas(Math.max(1, Math.min(24, parseInt(e.target.value, 10) || 1)))
+                  }
+                  className="w-full h-9 px-3 bg-surface border border-border rounded-lg text-sm font-mono-num font-bold text-ink outline-none focus:border-primary"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Dia de Vencimento (1–28)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  step={1}
+                  inputMode="numeric"
+                  value={crediarioDiaVenc}
+                  onChange={(e) =>
+                    setCrediarioDiaVenc(Math.max(1, Math.min(28, parseInt(e.target.value, 10) || 10)))
+                  }
+                  className="w-full h-9 px-3 bg-surface border border-border rounded-lg text-sm font-mono-num font-bold text-ink outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            {parcelasPreview.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-muted">
+                  Prévia das Parcelas (arredondamento exato em centavos)
+                </p>
+                <div className="max-h-36 overflow-y-auto divide-y divide-border rounded-xl border border-border bg-surface">
+                  {parcelasPreview.map((par) => (
+                    <div
+                      key={par.numero}
+                      className="flex items-center justify-between px-3 py-1.5 text-xs"
+                    >
+                      <span className="font-semibold text-ink">
+                        {par.numero}/{par.totalParcelas} · Venc. {formatarDataBR(par.dataVencimento)}
+                      </span>
+                      <span className="font-mono-num font-bold text-primary">
+                        {formatBRL(par.valor)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Status de Pagamento (Pago vs Fiado) */}
         {isReseller && (formaPagamento !== 'nao_informado' || statusPagamento === 'fiado') && (
