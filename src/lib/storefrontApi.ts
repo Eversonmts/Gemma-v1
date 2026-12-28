@@ -1,4 +1,6 @@
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
+import { getActiveEmpresaId } from './empresaTenant';
+import { normalizeBrazilianWhatsApp } from './storefrontTracking';
 import {
   PaymentMethod,
   ProductSaleAudience,
@@ -506,6 +508,7 @@ export async function resolveSellerByStoreSlug(
 export async function fetchPublicStorefrontContext(params: {
   sellerSlug?: string | null;
   isResellerMode: boolean;
+  empresaId?: string | null;
 }): Promise<{
   settings: StorefrontSettings;
   seller: { id: string; nome: string; slug: string } | null;
@@ -514,12 +517,27 @@ export async function fetchPublicStorefrontContext(params: {
   deliveryFees: TaxaEntregaBairro[];
   error?: SupabaseErrorState | null;
 }> {
-  const [settings, seller, prodRes, feesRes] = await Promise.all([
+  const activeEmpresaId = params.empresaId ?? getActiveEmpresaId();
+  let prodQuery = supabase.from('produtos').select('*').order('nome', { ascending: true });
+  if (activeEmpresaId) {
+    prodQuery = prodQuery.eq('empresa_id', activeEmpresaId);
+  }
+
+  const [settings, seller, initialProdRes, feesRes] = await Promise.all([
     fetchStorefrontSettings(),
     resolveSellerByStoreSlug(params.sellerSlug),
-    supabase.from('produtos').select('*').order('nome', { ascending: true }),
+    prodQuery,
     fetchTaxasEntregaBairros(),
   ]);
+
+  let prodRes = initialProdRes;
+  if (
+    prodRes.error &&
+    (String(prodRes.error.code) === '42703' ||
+      String(prodRes.error.message || '').toLowerCase().includes('empresa_id'))
+  ) {
+    prodRes = await supabase.from('produtos').select('*').order('nome', { ascending: true });
+  }
 
   const deliveryFees = feesRes.ok && feesRes.data ? feesRes.data : [];
 
@@ -555,7 +573,10 @@ export interface SubmitStorefrontOrderInput {
   endereco: string;
   numero: string;
   cidade: string;
+  estado?: string;
   bairro: string;
+  pontoReferencia?: string;
+  observacaoCliente?: string;
   formaPagamento: 'dinheiro' | 'cartao' | 'pix';
   vendedorId?: string | null;
   vendedorNome?: string | null;
@@ -563,28 +584,34 @@ export interface SubmitStorefrontOrderInput {
   items: Array<{ produto: Produto; quantidade: number }>;
   allProducts: Produto[];
   taxaEntrega?: number;
+  empresaId?: string | null;
 }
 
 export async function submitPublicStorefrontOrder(
   input: SubmitStorefrontOrderInput
-): Promise<StorefrontApiResult<{ pedidoId: string; total: number }>> {
+): Promise<StorefrontApiResult<{ pedidoId: string; total: number; telefoneNormalizado: string }>> {
+  const activeEmpresaId = input.empresaId ?? getActiveEmpresaId();
   const cleanName = input.nome.trim();
-  const cleanDigits = cleanPhoneDigits(input.telefone);
+  const cleanDigits = normalizeBrazilianWhatsApp(input.telefone);
   const cleanRua = input.endereco.trim();
   const cleanNumero = input.numero.trim();
   const cleanCidade = input.cidade.trim();
+  const cleanEstado = (input.estado || '').trim().toUpperCase().slice(0, 2);
   const cleanBairro = input.bairro.trim();
+  const cleanRef = (input.pontoReferencia || '').trim();
+  const cleanObs = (input.observacaoCliente || '').trim();
+  const cidadeComUf = cleanEstado ? `${cleanCidade} - ${cleanEstado}` : cleanCidade;
 
-  if (!cleanName || !cleanDigits) {
+  if (!cleanName || cleanDigits.length < 10) {
     return {
       ok: false,
-      error: { message: 'Preencha seu nome e telefone/WhatsApp.' },
+      error: { message: 'Preencha seu nome e WhatsApp válido com DDD.' },
     };
   }
   if (!cleanRua || !cleanCidade || !cleanBairro) {
     return {
       ok: false,
-      error: { message: 'Preencha Rua/Av., Cidade e Bairro para a entrega.' },
+      error: { message: 'Preencha Rua/Logradouro, Bairro e Cidade para a entrega.' },
     };
   }
 
@@ -597,12 +624,27 @@ export async function submitPublicStorefrontOrder(
   }
 
   try {
-    // 1. Reaproveita ou cria cliente em `clientes`
+    // 1. Reaproveita ou cria cliente em `clientes` (respeitando empresa_id)
     let clienteId: string | null = null;
-    const { data: existingClients } = await supabase
+    let existingQuery = supabase
       .from('clientes')
       .select('id, telefone')
       .limit(1000);
+    if (activeEmpresaId) {
+      existingQuery = existingQuery.eq('empresa_id', activeEmpresaId);
+    }
+    let existingClientsRes = await existingQuery;
+    if (
+      existingClientsRes.error &&
+      (String(existingClientsRes.error.code) === '42703' ||
+        String(existingClientsRes.error.message || '').toLowerCase().includes('empresa_id'))
+    ) {
+      existingClientsRes = await supabase
+        .from('clientes')
+        .select('id, telefone')
+        .limit(1000);
+    }
+    const existingClients = existingClientsRes.data;
 
     if (Array.isArray(existingClients)) {
       const matched = existingClients.find((c: any) =>
@@ -610,14 +652,20 @@ export async function submitPublicStorefrontOrder(
       );
       if (matched?.id) {
         clienteId = String(matched.id);
+        const obsClientParts = [
+          cleanRef ? `Ref: ${cleanRef}` : null,
+          cleanObs || null,
+        ].filter(Boolean);
         await supabase
           .from('clientes')
           .update({
             nome: cleanName,
+            telefone: cleanDigits,
             ...(cleanRua ? { endereco: cleanRua } : {}),
             ...(cleanNumero ? { numero: cleanNumero } : {}),
             ...(cleanCidade ? { cidade: cleanCidade } : {}),
             ...(cleanBairro ? { bairro: cleanBairro } : {}),
+            ...(obsClientParts.length > 0 ? { observacoes: obsClientParts.join(' • ') } : {}),
             ...(input.isResellerMode ? { tipo_cliente: 'revenda', eh_revenda: true } : {}),
           })
           .eq('id', clienteId)
@@ -627,6 +675,7 @@ export async function submitPublicStorefrontOrder(
                 .from('clientes')
                 .update({
                   nome: cleanName,
+                  telefone: cleanDigits,
                   ...(cleanRua ? { endereco: cleanRua } : {}),
                   ...(cleanNumero ? { numero: cleanNumero } : {}),
                   ...(cleanCidade ? { cidade: cleanCidade } : {}),
@@ -639,6 +688,11 @@ export async function submitPublicStorefrontOrder(
     }
 
     if (!clienteId) {
+      const obsClientParts = [
+        cleanRef ? `Ref: ${cleanRef}` : null,
+        cleanObs || null,
+      ].filter(Boolean);
+
       const clientPayload: Record<string, any> = {
         nome: cleanName,
         telefone: cleanDigits,
@@ -646,11 +700,13 @@ export async function submitPublicStorefrontOrder(
         numero: cleanNumero || null,
         cidade: cleanCidade || null,
         bairro: cleanBairro || null,
+        observacoes: obsClientParts.length > 0 ? obsClientParts.join(' • ') : null,
         tipo_cliente: input.isResellerMode ? 'revenda' : 'final',
         eh_revenda: input.isResellerMode,
         taxa_entrega_padrao: 0,
         saldo_devedor: 0,
         vendedor_id: input.vendedorId || null,
+        ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
       };
 
       let insertCli = await supabase
@@ -661,6 +717,7 @@ export async function submitPublicStorefrontOrder(
 
       if (insertCli.error && isMissingColumnOrSchemaError(insertCli.error)) {
         delete clientPayload.eh_revenda;
+        delete clientPayload.empresa_id;
         insertCli = await supabase
           .from('clientes')
           .insert([clientPayload])
@@ -727,7 +784,9 @@ export async function submitPublicStorefrontOrder(
 
     const obsParts = [
       `Pedido via Loja Virtual (${input.isResellerMode ? 'Revenda' : 'Consumidor Final'})`,
-      'Entrega: Motoboy ou Uber Moto (até 2 dias, sem retirada)',
+      `Cidade/UF: ${cidadeComUf}`,
+      cleanRef ? `Ponto de ref.: ${cleanRef}` : null,
+      cleanObs ? `Obs. cliente: ${cleanObs}` : null,
       `Taxa de entrega aplicada: R$ ${taxaEntrega.toFixed(2).replace('.', ',')}`,
       `Pagamento na entrega: ${payLabel}`,
       input.vendedorNome ? `Link vendedor: ${input.vendedorNome}` : null,
@@ -750,6 +809,7 @@ export async function submitPublicStorefrontOrder(
       lucro_estimado: lucroEstimado,
       data_entrega: null,
       observacoes: obsParts.join(' • '),
+      ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
     };
 
     let orderInsert = await supabase
@@ -760,6 +820,7 @@ export async function submitPublicStorefrontOrder(
 
     if (orderInsert.error && isMissingColumnOrSchemaError(orderInsert.error)) {
       delete orderPayload.origem;
+      delete orderPayload.empresa_id;
       orderInsert = await supabase
         .from('pedidos')
         .insert([orderPayload])
@@ -811,7 +872,7 @@ export async function submitPublicStorefrontOrder(
       };
     }
 
-    return { ok: true, data: { pedidoId, total: valorTotal } };
+    return { ok: true, data: { pedidoId, total: valorTotal, telefoneNormalizado: cleanDigits } };
   } catch (err: any) {
     return {
       ok: false,

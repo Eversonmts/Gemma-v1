@@ -7,6 +7,7 @@ import {
   supabaseUrl,
 } from './supabase';
 import { EQUIPE_PROFILE_COLUMNS } from './authProfile';
+import { getActiveEmpresaId } from './empresaTenant';
 import { EquipePermission, TeamRole, UsuarioEquipe } from '../types/gema';
 
 export type SellerPermissionsPayload = Record<EquipePermission, boolean>;
@@ -241,9 +242,12 @@ async function persistTeamMemberRow(params: {
     };
   }
 
-  const insertPayload: Record<string, unknown> = params.authUserId
-    ? { id: params.authUserId, ...dbPayload }
-    : dbPayload;
+  const activeEmpresaId = getActiveEmpresaId();
+  const insertPayload: Record<string, unknown> = {
+    ...(params.authUserId ? { id: params.authUserId } : {}),
+    ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
+    ...dbPayload,
+  };
 
   const { data, error } = await supabase
     .from('usuarios_equipe')

@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { formatBRL, formatarDataBR, getHojeLocalISO } from './format';
+import { getActiveEmpresaId } from './empresaTenant';
 import type {
   CrediarioContrato,
   CrediarioParcela,
@@ -37,7 +38,7 @@ export function calcularParcelasCentavos(valorTotal: number, qtdParcelas: number
 
 /**
  * Gera datas mensais respeitando dia_vencimento (1..28).
- * Se a data base já passou (ou for igual/menor que hoje) no mês atual, inicia no mês seguinte.
+ * Se a data base já passou (ou for <= hoje) no mês atual, inicia no mês seguinte.
  */
 export function gerarDatasVencimentoMensais(
   qtdParcelas: number,
@@ -50,10 +51,9 @@ export function gerarDatasVencimentoMensais(
   const baseStr = baseDateISO || getHojeLocalISO();
   const [yStr, mStr, dStr] = baseStr.split('-');
   const year = parseInt(yStr, 10) || new Date().getFullYear();
-  const monthIdx = (parseInt(mStr, 10) || new Date().getMonth() + 1) - 1; // 0..11
+  const monthIdx = (parseInt(mStr, 10) || new Date().getMonth() + 1) - 1;
   const day = parseInt(dStr, 10) || new Date().getDate();
 
-  // Se o dia de vencimento já passou no mês atual, começa no mês seguinte
   const startOffset = clampedDay <= day ? 1 : 0;
 
   const dates: string[] = [];
@@ -86,54 +86,27 @@ export function previewParcelasCrediario(
 }
 
 /**
- * Soma GREATEST(valor_parcela - valor_pago, 0) das parcelas abertas do cliente.
+ * Soma GREATEST(valor_parcela - valor_pago, 0) em crediario_parcelas com status != 'pago' / 'cancelada'.
  */
 export async function fetchSaldoAbertoCrediarioCliente(
   clienteId: string,
   empresaId?: string | null
 ): Promise<{ saldoAberto: number; error: any | null }> {
   if (!clienteId) return { saldoAberto: 0, error: null };
+  const resolvedEmpresaId = empresaId || getActiveEmpresaId();
 
   try {
-    // Tenta buscar diretamente pelas parcelas vinculadas ao cliente
     let query = supabase
       .from('crediario_parcelas')
-      .select('id, valor_parcela, valor_pago, status, contrato_id')
+      .select('id, valor_parcela, valor_pago, status')
       .eq('cliente_id', clienteId)
-      .neq('status', 'paga')
-      .neq('status', 'cancelada');
+      .in('status', ['pendente', 'parcial']);
 
-    if (empresaId) {
-      query = query.or(`empresa_id.eq.${empresaId},empresa_id.is.null`);
+    if (resolvedEmpresaId) {
+      query = query.eq('empresa_id', resolvedEmpresaId);
     }
 
-    let { data, error } = await query;
-
-    // Caso a coluna cliente_id não exista em crediario_parcelas, busca via crediario_contratos
-    if (error && (String(error.message || '').toLowerCase().includes('cliente_id') || String(error.message || '').toLowerCase().includes('empresa_id'))) {
-      const { data: contratos, error: cErr } = await supabase
-        .from('crediario_contratos')
-        .select('id')
-        .eq('cliente_id', clienteId)
-        .neq('status', 'cancelado');
-
-      if (cErr) {
-        if (isSchemaMissingError(cErr)) return { saldoAberto: 0, error: null };
-        return { saldoAberto: 0, error: cErr };
-      }
-
-      const ids = (contratos || []).map((c: any) => c.id).filter(Boolean);
-      if (ids.length === 0) return { saldoAberto: 0, error: null };
-
-      const retry = await supabase
-        .from('crediario_parcelas')
-        .select('id, valor_parcela, valor_pago, status, contrato_id')
-        .in('contrato_id', ids)
-        .neq('status', 'paga')
-        .neq('status', 'cancelada');
-      data = retry.data;
-      error = retry.error;
-    }
+    const { data, error } = await query;
 
     if (error) {
       if (isSchemaMissingError(error)) return { saldoAberto: 0, error: null };
@@ -152,7 +125,8 @@ export async function fetchSaldoAbertoCrediarioCliente(
 }
 
 /**
- * Insere um NOVO contrato em crediario_contratos + suas parcelas em crediario_parcelas.
+ * Insere NOVO contrato em crediario_contratos (status='aberto', descricao)
+ * e parcelas em crediario_parcelas (status='pendente', total_parcelas, forma_pagamento=null).
  * Nunca sobrescreve contratos anteriores do cliente no mesmo ciclo.
  */
 export async function criarContratoCrediario(params: {
@@ -185,74 +159,56 @@ export async function criarContratoCrediario(params: {
     baseDateISO,
   } = params;
 
+  const resolvedEmpresaId = empresaId || getActiveEmpresaId();
   const parcelas = previewParcelasCrediario(valorTotal, qtdParcelas, diaVencimento, baseDateISO);
+
+  const descParts = [
+    `Pedido #${pedidoId.slice(0, 8)} (${parcelas.length}x)`,
+    observacoes?.trim() || null,
+    motivoOverrideLimite
+      ? `Liberação acima do limite por ${aprovadoPor || 'Admin'}: ${motivoOverrideLimite.trim()}`
+      : null,
+  ].filter(Boolean);
 
   try {
     const contratoPayload: Record<string, any> = {
+      empresa_id: resolvedEmpresaId,
       cliente_id: clienteId,
       pedido_id: pedidoId,
+      descricao: descParts.join(' · '),
       valor_total: Number(valorTotal.toFixed(2)),
       qtd_parcelas: parcelas.length,
       dia_vencimento: Math.max(1, Math.min(28, Math.floor(diaVencimento))),
-      status: 'ativo',
-      observacoes: observacoes?.trim() || null,
-      ...(empresaId ? { empresa_id: empresaId } : {}),
-      ...(motivoOverrideLimite ? { motivo_override_limite: motivoOverrideLimite.trim() } : {}),
-      ...(aprovadoPor ? { aprovado_por: aprovadoPor } : {}),
+      status: 'aberto',
     };
 
-    let { data: contratoData, error: cErr } = await supabase
+    const { data: contratoData, error: cErr } = await supabase
       .from('crediario_contratos')
       .insert([contratoPayload])
       .select('id')
       .single();
 
-    // Retry removendo colunas opcionais caso não existam na migração
-    if (cErr && String(cErr.code) === '42703' || String(cErr?.code) === 'PGRST204') {
-      const msg = String(cErr.message || '').toLowerCase();
-      if (msg.includes('motivo_override_limite')) delete contratoPayload.motivo_override_limite;
-      if (msg.includes('aprovado_por')) delete contratoPayload.aprovado_por;
-      if (msg.includes('empresa_id')) delete contratoPayload.empresa_id;
-      if (msg.includes('observacoes')) delete contratoPayload.observacoes;
-      const retry = await supabase
-        .from('crediario_contratos')
-        .insert([contratoPayload])
-        .select('id')
-        .single();
-      contratoData = retry.data;
-      cErr = retry.error;
-    }
-
     if (cErr || !contratoData?.id) {
       return { ok: false, error: cErr || new Error('Contrato não retornado pelo banco.') };
     }
 
-    const parcelasPayload: Array<Record<string, any>> = parcelas.map((p) => ({
-      contrato_id: contratoData!.id,
+    const parcelasPayload = parcelas.map((p) => ({
+      empresa_id: resolvedEmpresaId,
+      contrato_id: contratoData.id,
       cliente_id: clienteId,
       numero_parcela: p.numero,
+      total_parcelas: p.totalParcelas,
+      data_vencimento: p.dataVencimento,
       valor_parcela: Number(p.valor.toFixed(2)),
       valor_pago: 0,
-      data_vencimento: p.dataVencimento,
-      status: 'aberta',
-      ...(empresaId ? { empresa_id: empresaId } : {}),
+      data_pagamento: null,
+      forma_pagamento: null,
+      status: 'pendente',
     }));
 
-    let { error: pErr } = await supabase
+    const { error: pErr } = await supabase
       .from('crediario_parcelas')
       .insert(parcelasPayload);
-
-    if (pErr && (String(pErr.code) === '42703' || String(pErr.code) === 'PGRST204')) {
-      const cleaned = parcelasPayload.map((row) => {
-        const copy = { ...row };
-        const msg = String(pErr!.message || '').toLowerCase();
-        if (msg.includes('cliente_id')) delete copy.cliente_id;
-        if (msg.includes('empresa_id')) delete copy.empresa_id;
-        return copy;
-      });
-      const retry = await supabase.from('crediario_parcelas').insert(cleaned);
-      pErr = retry.error;
-    }
 
     if (pErr) {
       return { ok: false, error: pErr };
@@ -275,7 +231,7 @@ export interface ClienteCrediarioAgrupado {
     data_vencimento: string;
     total_aberto: number;
     qtd_parcelas: number;
-    status: 'vencida' | 'hoje' | 'aberta';
+    status: 'vencida' | 'hoje' | 'pendente';
   }>;
 }
 
@@ -291,8 +247,9 @@ export interface CrediarioDashboardData {
 export async function fetchCrediarioDashboard(
   empresaId?: string | null
 ): Promise<{ data: CrediarioDashboardData; error: any | null }> {
+  const resolvedEmpresaId = empresaId || getActiveEmpresaId();
   const hoje = getHojeLocalISO();
-  const mesPrefix = hoje.slice(0, 7); // YYYY-MM
+  const mesPrefix = hoje.slice(0, 7);
 
   const empty: CrediarioDashboardData = {
     clientes: [],
@@ -304,24 +261,18 @@ export async function fetchCrediarioDashboard(
   };
 
   try {
-    // 1. Buscar contratos e parcelas
+    // 1. Contratos
     let cQuery = supabase
       .from('crediario_contratos')
-      .select('*')
+      .select('id, empresa_id, cliente_id, pedido_id, descricao, valor_total, qtd_parcelas, dia_vencimento, status, created_at')
+      .neq('status', 'cancelado')
       .order('created_at', { ascending: false });
-    if (empresaId) {
-      cQuery = cQuery.or(`empresa_id.eq.${empresaId},empresa_id.is.null`);
-    }
-    let { data: contratosData, error: cErr } = await cQuery;
-    if (cErr && String(cErr.message || '').toLowerCase().includes('empresa_id')) {
-      const retry = await supabase
-        .from('crediario_contratos')
-        .select('*')
-        .order('created_at', { ascending: false });
-      contratosData = retry.data;
-      cErr = retry.error;
+
+    if (resolvedEmpresaId) {
+      cQuery = cQuery.eq('empresa_id', resolvedEmpresaId);
     }
 
+    const { data: contratosData, error: cErr } = await cQuery;
     if (cErr) {
       if (isSchemaMissingError(cErr)) {
         return { data: { ...empty, schemaMissing: true }, error: null };
@@ -329,19 +280,24 @@ export async function fetchCrediarioDashboard(
       return { data: empty, error: cErr };
     }
 
-    const contratos = ((contratosData || []) as CrediarioContrato[]).filter(
-      (c) => c.status !== 'cancelado'
-    );
-
+    const contratos = (contratosData || []) as CrediarioContrato[];
     const contratoIds = contratos.map((c) => c.id);
+
+    // 2. Parcelas
     let parcelas: CrediarioParcela[] = [];
     if (contratoIds.length > 0) {
-      const { data: pData, error: pErr } = await supabase
+      let pQuery = supabase
         .from('crediario_parcelas')
-        .select('*')
+        .select('id, empresa_id, contrato_id, cliente_id, numero_parcela, total_parcelas, data_vencimento, valor_parcela, valor_pago, data_pagamento, forma_pagamento, status')
         .in('contrato_id', contratoIds)
         .order('data_vencimento', { ascending: true })
         .order('numero_parcela', { ascending: true });
+
+      if (resolvedEmpresaId) {
+        pQuery = pQuery.eq('empresa_id', resolvedEmpresaId);
+      }
+
+      const { data: pData, error: pErr } = await pQuery;
       if (pErr) {
         if (isSchemaMissingError(pErr)) {
           return { data: { ...empty, schemaMissing: true }, error: null };
@@ -351,7 +307,7 @@ export async function fetchCrediarioDashboard(
       parcelas = (pData || []) as CrediarioParcela[];
     }
 
-    // 2. Buscar clientes envolvidos
+    // 3. Clientes envolvidos
     const clienteIds = Array.from(new Set(contratos.map((c) => c.cliente_id).filter(Boolean)));
     const clientesMap = new Map<string, any>();
     if (clienteIds.length > 0) {
@@ -364,77 +320,69 @@ export async function fetchCrediarioDashboard(
       }
     }
 
-    // 3. Tentar ler vw_crediario_resumo_vencimento (preferencial)
-    const viewResumoMap = new Map<string, CrediarioResumoVencimento>();
+    // 4. Ler vw_crediario_resumo_vencimento (consolida parcelas abertas por cliente e data_vencimento)
+    const viewByClient = new Map<
+      string,
+      Array<{ data_vencimento: string; total_aberto: number; qtd_parcelas: number }>
+    >();
     try {
       let vQuery = supabase.from('vw_crediario_resumo_vencimento').select('*');
-      if (empresaId) {
-        vQuery = vQuery.or(`empresa_id.eq.${empresaId},empresa_id.is.null`);
+      if (resolvedEmpresaId) {
+        vQuery = vQuery.eq('empresa_id', resolvedEmpresaId);
       }
-      let { data: vData, error: vErr } = await vQuery;
-      if (vErr && String(vErr.message || '').toLowerCase().includes('empresa_id')) {
-        const retry = await supabase.from('vw_crediario_resumo_vencimento').select('*');
-        vData = retry.data;
-        vErr = retry.error;
-      }
+      const { data: vData, error: vErr } = await vQuery;
       if (!vErr && Array.isArray(vData)) {
         for (const row of vData as any[]) {
-          if (row.cliente_id) {
-            viewResumoMap.set(row.cliente_id, {
-              cliente_id: row.cliente_id,
-              cliente_nome: row.cliente_nome || clientesMap.get(row.cliente_id)?.nome || 'Cliente',
-              telefone: row.telefone ?? clientesMap.get(row.cliente_id)?.telefone ?? null,
-              cpf: row.cpf ?? clientesMap.get(row.cliente_id)?.cpf ?? null,
-              limite_crediario: row.limite_crediario ?? clientesMap.get(row.cliente_id)?.limite_crediario ?? null,
-              dia_vencimento_crediario: row.dia_vencimento_crediario ?? clientesMap.get(row.cliente_id)?.dia_vencimento_crediario ?? null,
-              saldo_aberto: Number(row.saldo_aberto) || 0,
-              valor_vencido: Number(row.valor_vencido) || 0,
-              valor_vence_hoje: Number(row.valor_vence_hoje) || 0,
-              valor_a_vencer: Number(row.valor_a_vencer) || 0,
-              qtd_contratos_ativos: Number(row.qtd_contratos_ativos) || 0,
-              qtd_parcelas_abertas: Number(row.qtd_parcelas_abertas) || 0,
-              proximo_vencimento: row.proximo_vencimento || row.menor_vencimento || null,
-              status_vencimento: row.status_vencimento || null,
-            });
-          }
+          if (!row.cliente_id || !row.data_vencimento) continue;
+          const dv = String(row.data_vencimento).slice(0, 10);
+          const total =
+            Number(row.valor_aberto ?? row.total_aberto ?? row.saldo_aberto ?? 0) || 0;
+          const qtd = Number(row.qtd_parcelas ?? 1) || 1;
+          const list = viewByClient.get(row.cliente_id) || [];
+          list.push({ data_vencimento: dv, total_aberto: total, qtd_parcelas: qtd });
+          viewByClient.set(row.cliente_id, list);
         }
       }
     } catch {
-      // Fallback para agregação local abaixo
+      // Fallback para agregação das parcelas já carregadas
     }
 
-    // 4. Recebido no mês em movimentacoes_financeiras referentes ao crediário
+    // 5. Recebido no mês em movimentacoes_financeiras referentes ao crediário
     let recebidoNoMes = 0;
     try {
-      const { data: movs } = await supabase
+      let movQuery = supabase
         .from('movimentacoes_financeiras')
         .select('tipo, valor, data_movimentacao, descricao, categoria')
         .gte('data_movimentacao', `${mesPrefix}-01`);
 
+      if (resolvedEmpresaId) {
+        movQuery = movQuery.eq('empresa_id', resolvedEmpresaId);
+      }
+
+      const { data: movs } = await movQuery;
       if (Array.isArray(movs)) {
         for (const m of movs as any[]) {
           const desc = String(m.descricao || '').toLowerCase();
           const cat = String(m.categoria || '').toLowerCase();
-          const isCrediario = desc.includes('crediário') || desc.includes('crediario') || cat.includes('crediário') || cat.includes('crediario');
+          const isCrediario =
+            desc.includes('crediário') ||
+            desc.includes('crediario') ||
+            cat.includes('crediário') ||
+            cat.includes('crediario');
           if (!isCrediario) continue;
           const val = Number(m.valor) || 0;
-          if (m.tipo === 'entrada' || m.tipo === 'receita') {
-            recebidoNoMes += val;
-          } else if (m.tipo === 'estorno') {
-            recebidoNoMes -= val;
-          }
+          if (m.tipo === 'entrada' || m.tipo === 'receita') recebidoNoMes += val;
+          else if (m.tipo === 'estorno') recebidoNoMes -= val;
         }
       }
     } catch {
-      // Se falhar, soma a partir das parcelas pagas no mês
       recebidoNoMes = parcelas
         .filter((p) => p.data_pagamento && String(p.data_pagamento).startsWith(mesPrefix))
         .reduce((acc, p) => acc + (Number(p.valor_pago) || 0), 0);
     }
-
     if (recebidoNoMes < 0) recebidoNoMes = 0;
 
-    // 5. Agrupar por cliente
+    // 6. Agrupar por cliente
     const parcelasPorContrato = new Map<string, CrediarioParcela[]>();
     for (const p of parcelas) {
       const list = parcelasPorContrato.get(p.contrato_id) || [];
@@ -450,9 +398,8 @@ export async function fetchCrediarioDashboard(
       if (existing) {
         existing.contratos.push({ ...c, parcelas: cParcelas });
       } else {
-        const viewResumo = viewResumoMap.get(c.cliente_id);
         groupedMap.set(c.cliente_id, {
-          resumo: viewResumo || {
+          resumo: {
             cliente_id: c.cliente_id,
             cliente_nome: cli?.nome || 'Cliente',
             telefone: cli?.telefone || null,
@@ -485,13 +432,13 @@ export async function fetchCrediarioDashboard(
       let calcHoje = 0;
       let calcAVencer = 0;
       let qtdAbertas = 0;
-      let qtdContratosAtivos = 0;
+      let qtdContratosAbertos = 0;
       let nextDue: string | null = null;
 
       for (const ct of item.contratos) {
         let hasOpen = false;
         for (const p of ct.parcelas) {
-          if (p.status === 'cancelada' || p.status === 'paga') continue;
+          if (p.status === 'cancelada' || p.status === 'pago') continue;
           const rest = Math.max(0, (Number(p.valor_parcela) || 0) - (Number(p.valor_pago) || 0));
           if (rest <= 0.009) continue;
           hasOpen = true;
@@ -499,16 +446,10 @@ export async function fetchCrediarioDashboard(
           calcSaldo += rest;
 
           const dv = String(p.data_vencimento || '').slice(0, 10);
-          if (dv && (!nextDue || dv < nextDue)) {
-            nextDue = dv;
-          }
-          if (dv && dv < hoje) {
-            calcVencido += rest;
-          } else if (dv === hoje) {
-            calcHoje += rest;
-          } else {
-            calcAVencer += rest;
-          }
+          if (dv && (!nextDue || dv < nextDue)) nextDue = dv;
+          if (dv && dv < hoje) calcVencido += rest;
+          else if (dv === hoje) calcHoje += rest;
+          else calcAVencer += rest;
 
           if (dv) {
             const cur = vencMap.get(dv) || { total: 0, qtd: 0 };
@@ -517,47 +458,57 @@ export async function fetchCrediarioDashboard(
             vencMap.set(dv, cur);
           }
         }
-        if (hasOpen || ct.status === 'ativo') qtdContratosAtivos += 1;
+        if (hasOpen || ct.status === 'aberto') qtdContratosAbertos += 1;
       }
 
-      // Sempre consolida saldos reais das parcelas abertas para garantir precisão
-      const saldoFinal = Number(calcSaldo.toFixed(2));
-      const vencidoFinal = Number(calcVencido.toFixed(2));
-      const hojeFinal = Number(calcHoje.toFixed(2));
+      // Usa agrupamento da view quando disponível
+      const viewRows = viewByClient.get(item.resumo.cliente_id);
+      if (viewRows && viewRows.length > 0) {
+        item.porVencimento = viewRows
+          .sort((a, b) => a.data_vencimento.localeCompare(b.data_vencimento))
+          .map((vr) => ({
+            ...vr,
+            status:
+              vr.data_vencimento < hoje
+                ? 'vencida'
+                : vr.data_vencimento === hoje
+                ? 'hoje'
+                : 'pendente',
+          }));
+      } else {
+        item.porVencimento = Array.from(vencMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([data_vencimento, info]) => ({
+            data_vencimento,
+            total_aberto: Number(info.total.toFixed(2)),
+            qtd_parcelas: info.qtd,
+            status:
+              data_vencimento < hoje
+                ? 'vencida'
+                : data_vencimento === hoje
+                ? 'hoje'
+                : 'pendente',
+          }));
+      }
 
       item.resumo = {
         ...item.resumo,
-        saldo_aberto: saldoFinal,
-        valor_vencido: vencidoFinal,
-        valor_vence_hoje: hojeFinal,
+        saldo_aberto: Number(calcSaldo.toFixed(2)),
+        valor_vencido: Number(calcVencido.toFixed(2)),
+        valor_vence_hoje: Number(calcHoje.toFixed(2)),
         valor_a_vencer: Number(calcAVencer.toFixed(2)),
-        qtd_contratos_ativos: qtdContratosAtivos,
+        qtd_contratos_ativos: qtdContratosAbertos,
         qtd_parcelas_abertas: qtdAbertas,
-        proximo_vencimento: nextDue || item.resumo.proximo_vencimento,
+        proximo_vencimento: nextDue,
       };
 
-      item.porVencimento = Array.from(vencMap.entries())
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([data_vencimento, info]) => ({
-          data_vencimento,
-          total_aberto: Number(info.total.toFixed(2)),
-          qtd_parcelas: info.qtd,
-          status:
-            data_vencimento < hoje
-              ? 'vencida'
-              : data_vencimento === hoje
-              ? 'hoje'
-              : 'aberta',
-        }));
-
-      totalEmCrediario += saldoFinal;
-      totalVencidos += vencidoFinal;
-      totalVenceHoje += hojeFinal;
+      totalEmCrediario += item.resumo.saldo_aberto;
+      totalVencidos += item.resumo.valor_vencido;
+      totalVenceHoje += item.resumo.valor_vence_hoje;
 
       clientesList.push(item);
     }
 
-    // Ordena: vencidos primeiro, depois vence hoje, depois maior saldo
     clientesList.sort((a, b) => {
       if (a.resumo.valor_vencido > 0 && b.resumo.valor_vencido <= 0) return -1;
       if (b.resumo.valor_vencido > 0 && a.resumo.valor_vencido <= 0) return 1;
@@ -583,7 +534,8 @@ export async function fetchCrediarioDashboard(
 }
 
 /**
- * Baixa pagamento FIFO no crediário via RPC rpc_baixar_crediario_fifo.
+ * RPC exata:
+ * rpc_baixar_crediario_fifo(p_empresa_id, p_cliente_id, p_valor_pagamento, p_forma_pagamento, p_data_pagamento, p_observacao)
  */
 export async function baixarCrediarioFifo(params: {
   empresaId: string | null;
@@ -594,34 +546,27 @@ export async function baixarCrediarioFifo(params: {
   observacao?: string;
 }): Promise<{ ok: boolean; data?: any; error?: any }> {
   const { empresaId, clienteId, valorPago, formaPagamento, dataPagamento, observacao } = params;
+  const resolvedEmpresaId = empresaId || getActiveEmpresaId();
+
   if (!clienteId || valorPago <= 0) {
     return { ok: false, error: { message: 'Informe um valor de pagamento maior que zero.' } };
   }
 
   try {
-    let res = await supabase.rpc('rpc_baixar_crediario_fifo', {
-      p_empresa_id: empresaId,
+    const { data, error } = await supabase.rpc('rpc_baixar_crediario_fifo', {
+      p_empresa_id: resolvedEmpresaId,
       p_cliente_id: clienteId,
-      p_valor: Number(valorPago.toFixed(2)),
+      p_valor_pagamento: Number(valorPago.toFixed(2)),
       p_forma_pagamento: formaPagamento,
       p_data_pagamento: dataPagamento,
       p_observacao: observacao?.trim() || null,
     });
 
-    if (res.error && isSchemaMissingError(res.error)) {
-      res = await supabase.rpc('rpc_baixar_crediario_fifo', {
-        p_cliente_id: clienteId,
-        p_valor_pago: Number(valorPago.toFixed(2)),
-        p_forma_pagamento: formaPagamento,
-        p_data_pagamento: dataPagamento,
-      });
+    if (error) {
+      return { ok: false, error };
     }
 
-    if (res.error) {
-      return { ok: false, error: res.error };
-    }
-
-    return { ok: true, data: res.data };
+    return { ok: true, data };
   } catch (err: any) {
     return { ok: false, error: err };
   }
@@ -641,20 +586,23 @@ export function buildCrediarioCarneMessage(params: {
   ];
 
   const ativos = contratos.filter((c) =>
-    c.parcelas.some((p) => p.status !== 'paga' && p.status !== 'cancelada')
+    c.parcelas.some((p) => p.status !== 'pago' && p.status !== 'cancelada')
   );
 
   if (ativos.length > 0) {
     lines.push('*Contratos Ativos:*');
     ativos.forEach((ct, idx) => {
-      const pagas = ct.parcelas.filter((p) => p.status === 'paga').length;
+      const pagas = ct.parcelas.filter((p) => p.status === 'pago').length;
       const total = ct.parcelas.length || ct.qtd_parcelas;
       const restantes = Math.max(0, total - pagas);
       const saldoCt = ct.parcelas
-        .filter((p) => p.status !== 'paga' && p.status !== 'cancelada')
-        .reduce((acc, p) => acc + Math.max(0, (Number(p.valor_parcela) || 0) - (Number(p.valor_pago) || 0)), 0);
+        .filter((p) => p.status !== 'pago' && p.status !== 'cancelada')
+        .reduce(
+          (acc, p) => acc + Math.max(0, (Number(p.valor_parcela) || 0) - (Number(p.valor_pago) || 0)),
+          0
+        );
       lines.push(
-        `• Contrato #${idx + 1}: ${pagas}/${total} pagas · ${restantes} restante(s) · Saldo: ${formatBRL(saldoCt)}`
+        `• Contrato #${idx + 1}${ct.descricao ? ` (${ct.descricao})` : ''}: ${pagas}/${total} pagas · ${restantes} restante(s) · Saldo: ${formatBRL(saldoCt)}`
       );
     });
     lines.push('');
@@ -698,7 +646,7 @@ export function buildCrediarioComprovanteMessage(params: {
     transferencia: 'Transferência',
   };
   const formaLabel = formaMap[formaPagamento] || formaPagamento;
-  const lines = [
+  return [
     `*${lojaNome} — Comprovante de Pagamento*`,
     `Cliente: *${clienteNome}*`,
     `Valor recebido: *${formatBRL(valorPago)}*`,
@@ -707,6 +655,5 @@ export function buildCrediarioComprovanteMessage(params: {
     `Saldo restante no crediário: *${formatBRL(Math.max(0, saldoRestante))}*`,
     '',
     'Obrigado pela preferência!',
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }

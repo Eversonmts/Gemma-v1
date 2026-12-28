@@ -101,6 +101,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [produtoRaizId, setProdutoRaizId] = useState('');
   const [quantidadePorKit, setQuantidadePorKit] = useState('1');
   const [nome, setNome] = useState('');
+  const [codigoCurto, setCodigoCurto] = useState('');
   const [variacao, setVariacao] = useState('');
   const [precoCusto, setPrecoCusto] = useState('');
   const [precoVenda, setPrecoVenda] = useState('');
@@ -126,11 +127,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     try {
       const selectCols = canSeeCost || canSeeProfit
         ? '*'
-        : 'id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url, usa_grade, empresa_id';
-      const res = await supabase
+        : 'id, created_at, nome, codigo_curto, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url, usa_grade, empresa_id';
+      let query = supabase
         .from('produtos')
         .select(selectCols)
         .order('nome', { ascending: true });
+      if (empresaId) {
+        query = query.eq('empresa_id', empresaId);
+      }
+      const res = await query;
       let data: unknown = res.data;
       let error: any = res.error;
 
@@ -197,6 +202,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setProdutoRaizId(rootProducts[0]?.id || '');
     setQuantidadePorKit('1');
     setNome('');
+    setCodigoCurto('');
     setVariacao('');
     setPrecoCusto('');
     setPrecoVenda('');
@@ -227,6 +233,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setProdutoRaizId(p.produto_raiz_id || rootProducts.find((r) => r.id !== p.id)?.id || '');
     setQuantidadePorKit(String(p.quantidade_por_kit ?? 1));
     setNome(p.nome);
+    setCodigoCurto(p.codigo_curto || '');
     setVariacao(p.variacao || '');
     setPrecoCusto(String(p.preco_custo ?? 0));
     setPrecoVenda(String(p.preco_venda ?? 0));
@@ -426,6 +433,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
       const payload: Record<string, any> = {
         nome: nome.trim(),
+        codigo_curto: codigoCurto.trim().toUpperCase() || null,
         variacao: variacao.trim() || null,
         preco_venda: sale,
         estoque_atual: tipoProduto === 'raiz' ? gradeTotalStock : 0,
@@ -458,6 +466,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           msg.includes('tipo_venda') ||
           msg.includes('imagem_url') ||
           msg.includes('usa_grade') ||
+          msg.includes('codigo_curto') ||
           msg.includes('empresa_id')
         );
       };
@@ -468,18 +477,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         if (msg.includes('exibir_loja_virtual')) delete payload.exibir_loja_virtual;
         if (msg.includes('tipo_venda')) delete payload.tipo_venda;
         if (msg.includes('usa_grade')) delete payload.usa_grade;
+        if (msg.includes('codigo_curto')) delete payload.codigo_curto;
         if (msg.includes('empresa_id')) delete payload.empresa_id;
         if (
           !msg.includes('imagem_url') &&
           !msg.includes('exibir_loja_virtual') &&
           !msg.includes('tipo_venda') &&
           !msg.includes('usa_grade') &&
+          !msg.includes('codigo_curto') &&
           !msg.includes('empresa_id')
         ) {
           delete payload.exibir_loja_virtual;
           delete payload.tipo_venda;
           delete payload.imagem_url;
           delete payload.usa_grade;
+          delete payload.codigo_curto;
           delete payload.empresa_id;
         }
       };
@@ -671,6 +683,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       );
       return (
         p.nome.toLowerCase().includes(q) ||
+        (p.codigo_curto || '').toLowerCase().includes(q) ||
         (p.variacao || '').toLowerCase().includes(q) ||
         matchesVar
       );
@@ -847,6 +860,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       />
                     )}
                     <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+                      {p.codigo_curto && (
+                        <span className="text-[10px] font-mono-num font-bold px-1.5 py-0 rounded bg-primary-soft text-primary shrink-0">
+                          {p.codigo_curto}
+                        </span>
+                      )}
                       <span className="text-sm font-semibold text-ink truncate leading-tight">
                         {p.nome}
                       </span>
@@ -1187,20 +1205,34 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </div>
           )}
 
-          <div className="space-y-1">
-            <label className="block text-[11px] font-semibold text-muted">Nome *</label>
-            <input
-              required
-              type="text"
-              placeholder={
-                tipoProduto === 'kit'
-                  ? 'Ex: Kit 4 Galinhas'
-                  : 'Ex: Galinha Caipira'
-              }
-              value={nome}
-              onChange={(e) => setNome(e.target.value)}
-              className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="sm:col-span-2 space-y-1">
+              <label className="block text-[11px] font-semibold text-muted">Nome *</label>
+              <input
+                required
+                type="text"
+                placeholder={
+                  tipoProduto === 'kit'
+                    ? 'Ex: Kit 4 Galinhas'
+                    : 'Ex: Galinha Caipira'
+                }
+                value={nome}
+                onChange={(e) => setNome(e.target.value)}
+                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-muted">
+                Código Curto
+              </label>
+              <input
+                type="text"
+                placeholder="Ex: V152"
+                value={codigoCurto}
+                onChange={(e) => setCodigoCurto(e.target.value.toUpperCase())}
+                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm font-mono-num font-bold text-ink outline-none focus:border-primary"
+              />
+            </div>
           </div>
 
           <div className="space-y-1">

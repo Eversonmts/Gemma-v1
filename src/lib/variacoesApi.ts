@@ -47,19 +47,12 @@ export async function gerarProximoCodigoSku(
 ): Promise<{ codigo: string; usedFallback: boolean }> {
   if (empresaId) {
     try {
-      // Tenta assinatura com parâmetros nomeados comuns ou posicionais
-      let res = await supabase.rpc('fn_proximo_codigo_sku', {
+      const { data, error } = await supabase.rpc('fn_proximo_codigo_sku', {
         p_empresa_id: empresaId,
         p_prefixo: prefixo,
       });
-      if (res.error && isSchemaMissingError(res.error)) {
-        res = await supabase.rpc('fn_proximo_codigo_sku', {
-          empresa_id: empresaId,
-          prefixo,
-        });
-      }
-      if (!res.error && res.data !== null && res.data !== undefined) {
-        const val = String(res.data).trim().toUpperCase();
+      if (!error && data !== null && data !== undefined) {
+        const val = String(data).trim().toUpperCase();
         if (val) return { codigo: val, usedFallback: false };
       }
     } catch {
@@ -248,6 +241,7 @@ export async function salvarVariacoesProduto(params: {
             ? Number(row.preco_override.toFixed(2))
             : null,
         foto_url: row.foto_url?.trim() || null,
+        ativo: true,
         ...(empresaId ? { empresa_id: empresaId } : {}),
       };
 

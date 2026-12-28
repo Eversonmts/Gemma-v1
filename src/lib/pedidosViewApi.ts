@@ -1,5 +1,6 @@
 import { Pedido, PedidoItem } from '../types/gema';
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 
 export interface FetchPedidosCompletosOptions {
   vendedorId?: string | null;
@@ -190,28 +191,30 @@ export async function fetchPedidosCompletos(
     return { data: normalized, error: null };
   }
 
-  // Fallback only if vw_pedidos_completos is unavailable in this environment
-  let fallbackRes = await applyFiltersAndOrder(
-    supabase
-      .from('pedidos')
-      .select(
-        '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
-      ),
-    'ordem_rota'
-  );
+  const activeEmpresaId = getActiveEmpresaId();
+  let fallbackBase = supabase
+    .from('pedidos')
+    .select(
+      '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
+    );
+  if (activeEmpresaId) {
+    fallbackBase = fallbackBase.eq('empresa_id', activeEmpresaId);
+  }
+  let fallbackRes = await applyFiltersAndOrder(fallbackBase, 'ordem_rota');
   if (
     fallbackRes.error &&
     orderBy === 'queue' &&
     String(fallbackRes.error.message || '').toLowerCase().includes('ordem_rota')
   ) {
-    fallbackRes = await applyFiltersAndOrder(
-      supabase
-        .from('pedidos')
-        .select(
-          '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
-        ),
-      'ordem_entrega'
-    );
+    let retryBase = supabase
+      .from('pedidos')
+      .select(
+        '*, pedido_itens(*), clientes(id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda)'
+      );
+    if (activeEmpresaId) {
+      retryBase = retryBase.eq('empresa_id', activeEmpresaId);
+    }
+    fallbackRes = await applyFiltersAndOrder(retryBase, 'ordem_entrega');
   }
 
   return {

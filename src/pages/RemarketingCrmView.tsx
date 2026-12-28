@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
+import { getActiveEmpresaId } from '../lib/empresaTenant';
 import {
   buildWhatsAppUrl,
   cleanPhoneDigits,
@@ -430,10 +431,12 @@ export const RemarketingCrmView: React.FC<RemarketingCrmViewProps> = ({
       }
 
       try {
+        const empId = getActiveEmpresaId();
         const { error: upsertErr } = await supabase
           .from('remarketing_crm')
           .upsert(
             {
+              ...(empId ? { empresa_id: empId } : {}),
               cliente_id: lead.clienteId,
               etapa: 'contatado',
               data_contato: nowISO,
@@ -458,6 +461,7 @@ export const RemarketingCrmView: React.FC<RemarketingCrmViewProps> = ({
             const { error: insErr } = await supabase
               .from('remarketing_crm')
               .insert({
+                ...(empId ? { empresa_id: empId } : {}),
                 cliente_id: lead.clienteId,
                 etapa: 'contatado',
                 data_contato: nowISO,

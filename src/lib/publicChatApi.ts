@@ -9,6 +9,7 @@ import {
 } from './format';
 import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 
 export type WhatsAppTemplateKey =
   | 'aprovado'
@@ -767,9 +768,12 @@ export async function fetchTaxasEntregaBairros(): Promise<
   PublicChatApiResult<TaxaEntregaBairro[]>
 > {
   try {
-    const { data, error } = await supabase
-      .from('taxas_entrega_bairros')
-      .select('*');
+    const empId = getActiveEmpresaId();
+    let q = supabase.from('taxas_entrega_bairros').select('*');
+    if (empId) {
+      q = q.eq('empresa_id', empId);
+    }
+    const { data, error } = await q;
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
@@ -827,7 +831,9 @@ export async function saveTaxaEntregaBairro(input: {
     };
   }
 
+  const empIdSave = getActiveEmpresaId();
   const modernRecord: Record<string, any> = {
+    ...(empIdSave ? { empresa_id: empIdSave } : {}),
     cidade: cleanCidade,
     bairro: cleanBairro,
     valor: cleanValor,
@@ -835,6 +841,7 @@ export async function saveTaxaEntregaBairro(input: {
   };
 
   const legacyRecord: Record<string, any> = {
+    ...(empIdSave ? { empresa_id: empIdSave } : {}),
     bairro_ou_regiao: cleanBairro || cleanCidade,
     valor_taxa: cleanValor,
   };

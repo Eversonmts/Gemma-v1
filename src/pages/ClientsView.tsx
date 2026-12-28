@@ -42,6 +42,7 @@ import { ModalShell } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 import { RemarketingCrmView } from './RemarketingCrmView';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 
 export type ClientFilterTab = 'todos' | 'final' | 'revenda' | 'remarketing';
 
@@ -68,6 +69,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   onStartOrderForClient,
   onClientsChanged,
 }) => {
+  const { empresaId } = useEmpresaAtiva();
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
   const restrictBySeller =
@@ -144,6 +146,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         .select('*')
         .order('nome', { ascending: true });
 
+      if (empresaId) {
+        query = query.eq('empresa_id', empresaId);
+      }
       if (restrictBySeller && currentUser?.id) {
         query = query.eq('vendedor_id', currentUser.id);
       }
@@ -202,7 +207,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [restrictBySeller, isSeller, currentUser?.id, currentUser?.nome]);
+  }, [restrictBySeller, isSeller, currentUser?.id, currentUser?.nome, empresaId]);
 
   useEffect(() => {
     loadClients();
@@ -220,11 +225,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const { data, error } = await supabase
+      let dupQuery = supabase
         .from('clientes')
         .select(
           'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
         );
+      if (empresaId) dupQuery = dupQuery.eq('empresa_id', empresaId);
+      const { data, error } = await dupQuery;
       if (cancelled || error || !data) return;
       const allGlobalClients = data as unknown as Cliente[];
       const found = allGlobalClients.find((c) => phonesMatch(telefone, c.telefone)) || null;
@@ -261,7 +268,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [telefone, isModalOpen, editing, isSeller]);
+  }, [telefone, isModalOpen, editing, isSeller, empresaId]);
 
   const openCreate = useCallback(() => {
     setEditing(null);
@@ -400,11 +407,13 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setModalError(null);
     try {
       if (!editing && cleanPhoneDigits(telefone).length >= 8) {
-        const { data: globalClients, error: globalErr } = await supabase
+        let gQuery = supabase
           .from('clientes')
           .select(
             'id, nome, telefone, endereco, numero, cidade, bairro, taxa_entrega_padrao, observacoes, tipo_cliente, preco_padrao_revenda, vendedor_id'
           );
+        if (empresaId) gQuery = gQuery.eq('empresa_id', empresaId);
+        const { data: globalClients, error: globalErr } = await gQuery;
 
         if (globalErr) {
           const parsed = extractSupabaseError(globalErr);
@@ -459,6 +468,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         cpf: cpf.trim() || null,
         limite_crediario: !Number.isNaN(parsedLimite) && parsedLimite > 0 ? Number(parsedLimite.toFixed(2)) : 0,
         dia_vencimento_crediario: clampedDiaVenc,
+        ...(empresaId ? { empresa_id: empresaId } : {}),
         ...(editing
           ? {}
           : {

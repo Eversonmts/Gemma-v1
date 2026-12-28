@@ -152,6 +152,7 @@ export interface Produto {
   tipo_venda?: ProductSaleAudience | null;
   imagem_url?: string | null;
   usa_grade?: boolean | null;
+  codigo_curto?: string | null;
   empresa_id?: string | null;
 }
 
@@ -517,6 +518,8 @@ export interface ModulosAtivos {
   [key: string]: boolean | undefined;
 }
 
+export type EmpresaStatusAssinatura = 'teste' | 'ativa' | 'atrasada' | 'bloqueada';
+
 export interface EmpresaAtiva {
   id: string;
   nome: string;
@@ -525,15 +528,34 @@ export interface EmpresaAtiva {
   favicon_url?: string | null;
   cor_primaria?: string | null;
   cor_secundaria?: string | null;
-  chave_pix?: string | null;
+  seo_titulo?: string | null;
+  seo_descricao?: string | null;
+  seo_imagem_url?: string | null;
   whatsapp_oficial?: string | null;
-  metodos_pagamento?: unknown;
+  chave_pix?: string | null;
+  metodos_pagamento?: Record<string, any> | null;
   modulos_ativos?: ModulosAtivos | null;
-  status_assinatura?: string | null;
+  status_assinatura?: EmpresaStatusAssinatura | string | null;
+  valor_mensalidade?: number | null;
+  proximo_vencimento?: string | null;
 }
 
-export type CrediarioContratoStatus = 'ativo' | 'quitado' | 'cancelado';
-export type CrediarioParcelaStatus = 'aberta' | 'parcial' | 'paga' | 'vencida' | 'cancelada';
+export type SaasFaturaStatus = 'pendente' | 'pago' | 'atrasado' | 'cancelado';
+
+export interface SaasFatura {
+  id: string;
+  empresa_id: string;
+  competencia: string;
+  valor: number;
+  data_vencimento: string;
+  data_pagamento?: string | null;
+  forma_pagamento?: string | null;
+  status: SaasFaturaStatus | string;
+  observacao?: string | null;
+}
+
+export type CrediarioContratoStatus = 'aberto' | 'quitado' | 'cancelado';
+export type CrediarioParcelaStatus = 'pendente' | 'parcial' | 'pago' | 'cancelada';
 
 export interface CrediarioContrato {
   id: string;
@@ -541,13 +563,11 @@ export interface CrediarioContrato {
   empresa_id?: string | null;
   cliente_id: string;
   pedido_id?: string | null;
+  descricao?: string | null;
   valor_total: number;
   qtd_parcelas: number;
   dia_vencimento: number;
   status: CrediarioContratoStatus | string;
-  observacoes?: string | null;
-  motivo_override_limite?: string | null;
-  aprovado_por?: string | null;
 }
 
 export interface CrediarioParcela {
@@ -558,10 +578,11 @@ export interface CrediarioParcela {
   cliente_id?: string | null;
   numero_parcela: number;
   total_parcelas?: number | null;
+  data_vencimento: string;
   valor_parcela: number;
   valor_pago: number;
-  data_vencimento: string;
   data_pagamento?: string | null;
+  forma_pagamento?: string | null;
   status: CrediarioParcelaStatus | string;
 }
 

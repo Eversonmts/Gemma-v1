@@ -15,6 +15,7 @@ import {
   Package,
   Plus,
   QrCode,
+  Search,
   ShoppingBag,
   Store,
   Trash2,
@@ -40,6 +41,20 @@ import {
   StorefrontSettings,
   submitPublicStorefrontOrder,
 } from '../lib/storefrontApi';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
+import {
+  BRAZIL_UFS,
+  buscarClienteBasicoLoja,
+  clearSavedStorefrontPhone,
+  formatBrazilianWhatsAppMask,
+  IdentifiedStorefrontClient,
+  inferUfFromCity,
+  loadSavedStorefrontPhone,
+  normalizeBrazilianWhatsApp,
+  rastrearPedidosPorTelefone,
+  saveStorefrontPhone,
+} from '../lib/storefrontTracking';
+import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
 import { Produto } from '../types/gema';
 
 interface PublicStorefrontViewProps {
@@ -55,6 +70,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   sellerSlug = null,
   isResellerMode = false,
 }) => {
+  const { empresaId, empresa } = useEmpresaAtiva();
+  const empresaSlug = empresa?.slug || 'sabor-caipira';
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [settings, setSettings] = useState<StorefrontSettings>(
@@ -68,6 +86,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [deliveryFees, setDeliveryFees] = useState<TaxaEntregaBairro[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
 
+  // Identificação & Rastreio
+  const [lookupPhoneInput, setLookupPhoneInput] = useState('');
+  const [identifying, setIdentifying] = useState(false);
+  const [identifyNotFound, setIdentifyNotFound] = useState(false);
+  const [identifyError, setIdentifyError] = useState<string | null>(null);
+  const [identifiedClient, setIdentifiedClient] =
+    useState<IdentifiedStorefrontClient | null>(null);
+  const [identifiedPhone, setIdentifiedPhone] = useState('');
+  const [isTrackerOpen, setIsTrackerOpen] = useState(false);
+
   // Navegação e modais
   const [activeFilter, setActiveFilter] = useState<CatalogFilter>('inicio');
   const [infoModal, setInfoModal] = useState<InfoModalKind>(null);
@@ -78,13 +106,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [logoError, setLogoError] = useState(false);
   const [productImgErrors, setProductImgErrors] = useState<Record<string, boolean>>({});
 
-  // Formulário da etapa 2
+  // Formulário simplificado de cadastro/checkout
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
   const [endereco, setEndereco] = useState('');
   const [numero, setNumero] = useState('');
-  const [cidade, setCidade] = useState('Pinhais');
   const [bairro, setBairro] = useState('');
+  const [cidade, setCidade] = useState('Pinhais');
+  const [estado, setEstado] = useState('PR');
+  const [pontoReferencia, setPontoReferencia] = useState('');
+  const [observacaoCliente, setObservacaoCliente] = useState('');
   const [formaPagamento, setFormaPagamento] = useState<InformativePayment>('pix');
 
   const [submitting, setSubmitting] = useState(false);
@@ -95,6 +126,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     taxaEntrega: number;
     total: number;
     itensCount: number;
+    telefone: string;
   } | null>(null);
 
   // Taxa de entrega dinâmica (começa sempre com taxa_entrega_padrao da loja)
@@ -113,6 +145,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     fetchPublicStorefrontContext({
       sellerSlug,
       isResellerMode,
+      empresaId,
     })
       .then((res) => {
         if (!active) return;
@@ -142,7 +175,144 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     return () => {
       active = false;
     };
-  }, [sellerSlug, isResellerMode]);
+  }, [sellerSlug, isResellerMode, empresaId]);
+
+  const applyIdentifiedData = (
+    client: IdentifiedStorefrontClient,
+    normalized: string
+  ) => {
+    setIdentifiedClient(client);
+    setIdentifiedPhone(normalized);
+    setIdentifyNotFound(false);
+    setLookupPhoneInput(formatBrazilianWhatsAppMask(normalized));
+    setNome(client.nome || '');
+    setTelefone(formatBrazilianWhatsAppMask(normalized));
+    if (client.endereco) setEndereco(client.endereco);
+    if (client.numero) setNumero(client.numero);
+    if (client.bairro) setBairro(client.bairro);
+    if (client.cidade) {
+      setCidade(client.cidade);
+      const inferred = inferUfFromCity(client.cidade);
+      if (inferred) setEstado(inferred);
+      else if (client.estado) setEstado(client.estado);
+    }
+    saveStorefrontPhone(empresaSlug, normalized);
+  };
+
+  const runPhoneIdentification = async (
+    rawPhone: string,
+    options?: { silent?: boolean }
+  ) => {
+    const normalized = normalizeBrazilianWhatsApp(rawPhone);
+    if (normalized.length < 10) {
+      if (!options?.silent) {
+        toast.error('Digite um WhatsApp válido com DDD.');
+      }
+      return;
+    }
+
+    setLookupPhoneInput(formatBrazilianWhatsAppMask(normalized));
+    setIdentifying(true);
+    setIdentifyNotFound(false);
+    setIdentifyError(null);
+    try {
+      const [trackRes, basicClient] = await Promise.all([
+        rastrearPedidosPorTelefone(empresaSlug, normalized),
+        buscarClienteBasicoLoja(empresaId, normalized),
+      ]);
+
+      if (trackRes.error) {
+        const rpcErr = trackRes.error;
+        const msg = [
+          rpcErr?.code ? `[${rpcErr.code}]` : null,
+          rpcErr?.message || 'Erro ao consultar pedidos pelo WhatsApp.',
+          rpcErr?.details ? `(${rpcErr.details})` : null,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        setIdentifyError(msg);
+        if (!basicClient) {
+          setIdentifiedClient(null);
+          setIdentifiedPhone('');
+          if (!options?.silent) {
+            toast.error(msg);
+          }
+          return;
+        }
+      }
+
+      const firstOrder = trackRes.orders[0] || null;
+      if (firstOrder) {
+        applyIdentifiedData(
+          {
+            id: basicClient?.id || null,
+            nome: firstOrder.cliente_nome || basicClient?.nome || 'Cliente',
+            telefone: normalized,
+            endereco: basicClient?.endereco || '',
+            numero: basicClient?.numero || '',
+            bairro: basicClient?.bairro || '',
+            cidade: basicClient?.cidade || cidade || 'Pinhais',
+            estado: basicClient?.estado || estado || 'PR',
+          },
+          normalized
+        );
+        if (!options?.silent) {
+          toast.success(`Olá, ${firstOrder.cliente_nome || basicClient?.nome || 'Cliente'}!`);
+        }
+        return;
+      }
+
+      if (basicClient) {
+        applyIdentifiedData(basicClient, normalized);
+        if (!options?.silent) {
+          toast.success(`Bem-vindo(a) de volta, ${basicClient.nome}!`);
+        }
+        return;
+      }
+
+      setIdentifiedClient(null);
+      setIdentifiedPhone('');
+      setTelefone(formatBrazilianWhatsAppMask(normalized));
+      if (!options?.silent) {
+        setIdentifyNotFound(true);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Não foi possível consultar seu WhatsApp agora.';
+      setIdentifyError(msg);
+      if (!options?.silent) {
+        toast.error(msg);
+      }
+    } finally {
+      setIdentifying(false);
+    }
+  };
+
+  // Auto-carrega telefone salvo no localStorage ao entrar na loja
+  useEffect(() => {
+    const saved = loadSavedStorefrontPhone(empresaSlug);
+    if (saved && saved.length >= 10) {
+      setLookupPhoneInput(formatBrazilianWhatsAppMask(saved));
+      void runPhoneIdentification(saved, { silent: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [empresaSlug, empresaId]);
+
+  const handleTrocarTelefone = () => {
+    clearSavedStorefrontPhone(empresaSlug);
+    setIdentifiedClient(null);
+    setIdentifiedPhone('');
+    setLookupPhoneInput('');
+    setIdentifyNotFound(false);
+    setIdentifyError(null);
+  };
+
+  const handleCidadeChange = (val: string) => {
+    setCidade(val);
+    const inferredUf = inferUfFromCity(val);
+    if (inferredUf) {
+      setEstado(inferredUf);
+    }
+  };
 
   // Busca dinâmica em cascata via RPC calcular_taxa_entrega (debounce ~400ms)
   useEffect(() => {
@@ -283,22 +453,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     e.preventDefault();
     setSubmitError(null);
 
+    const normalizedPhone = normalizeBrazilianWhatsApp(telefone);
+    setTelefone(formatBrazilianWhatsAppMask(normalizedPhone));
+
     if (selectedItems.length === 0) {
       setSubmitError('Escolha pelo menos 1 produto do catálogo.');
       return;
     }
+    if (normalizedPhone.length < 10) {
+      setSubmitError('Informe um WhatsApp válido com DDD.');
+      return;
+    }
     if (!nome.trim()) {
-      setSubmitError('Informe seu nome.');
+      setSubmitError('Informe seu nome completo.');
       return;
     }
-    if (!telefone.trim()) {
-      setSubmitError('Informe seu telefone / WhatsApp.');
+    if (!endereco.trim() || !bairro.trim() || !cidade.trim()) {
+      setSubmitError('Preencha Rua/Logradouro, Bairro e Cidade para entregarmos seu pedido.');
       return;
     }
-    if (!endereco.trim() || !cidade.trim() || !bairro.trim()) {
-      setSubmitError('Preencha Rua/Av., Cidade e Bairro para entregarmos seu pedido.');
-      return;
-    }
+
+    const finalUf = (estado || inferUfFromCity(cidade) || '').trim().toUpperCase().slice(0, 2);
 
     setSubmitting(true);
     try {
@@ -315,11 +490,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
       const res = await submitPublicStorefrontOrder({
         nome,
-        telefone,
+        telefone: normalizedPhone,
         endereco,
         numero,
-        cidade,
         bairro,
+        cidade,
+        estado: finalUf,
+        pontoReferencia,
+        observacaoCliente,
         formaPagamento,
         vendedorId: seller?.id || null,
         vendedorNome: seller?.nome || null,
@@ -327,6 +505,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         items: selectedItems,
         allProducts,
         taxaEntrega: finalTaxa,
+        empresaId,
       });
 
       if (!res.ok || !res.data) {
@@ -336,12 +515,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         return;
       }
 
+      const savedPhone = res.data.telefoneNormalizado || normalizedPhone;
+      saveStorefrontPhone(empresaSlug, savedPhone);
+      setIdentifiedPhone(savedPhone);
+      setLookupPhoneInput(formatBrazilianWhatsAppMask(savedPhone));
+      setIdentifiedClient({
+        nome: nome.trim(),
+        telefone: savedPhone,
+        endereco: endereco.trim(),
+        numero: numero.trim(),
+        bairro: bairro.trim(),
+        cidade: cidade.trim(),
+        estado: finalUf,
+      });
+
       setConfirmation({
         pedidoId: res.data.pedidoId,
         produtos: subtotal,
         taxaEntrega: finalTaxa,
         total: res.data.total,
         itensCount: totalItemsCount,
+        telefone: savedPhone,
       });
       setQuantities({});
       setIsCheckoutOpen(false);
@@ -440,7 +634,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 Lembrete: você não precisa pagar nada agora. O pagamento é feito somente na entrega ou após a confirmação.
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
+              <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsTrackerOpen(true)}
+                  className="h-11 px-5 rounded-xl bg-[#3B184B] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm hover:opacity-95 cursor-pointer"
+                >
+                  <Truck className="w-4 h-4" />
+                  <span>Acompanhar Pedido</span>
+                </button>
                 {whatsappHref && (
                   <a
                     href={whatsappHref}
@@ -533,6 +735,114 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   </span>
                 </div>
               )}
+
+              {/* Banner / Campo de identificação no topo da Loja Virtual */}
+              <div className="px-4 py-3 bg-[#FAF8F5] border-t border-[#EAE5DC]">
+                {identifiedClient && identifiedPhone ? (
+                  <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-[#065F46] truncate">
+                          Olá, {identifiedClient.nome}
+                        </p>
+                        {(identifiedClient.endereco || identifiedClient.bairro || identifiedClient.cidade) ? (
+                          <p className="text-[11px] text-[#047857] flex items-center gap-1 mt-0.5 truncate">
+                            <MapPin className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
+                              {[
+                                identifiedClient.endereco
+                                  ? `${identifiedClient.endereco}${identifiedClient.numero ? `, ${identifiedClient.numero}` : ''}`
+                                  : null,
+                                identifiedClient.bairro || null,
+                                identifiedClient.cidade
+                                  ? `${identifiedClient.cidade}${identifiedClient.estado ? `/${identifiedClient.estado}` : ''}`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-[#047857] mt-0.5 font-mono">
+                            {formatBrazilianWhatsAppMask(identifiedPhone)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsTrackerOpen(true)}
+                        className="h-9 px-3.5 rounded-xl bg-[#3B184B] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95 shadow-xs"
+                      >
+                        <Truck className="w-3.5 h-3.5" />
+                        <span>Acompanhar Pedido</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTrocarTelefone}
+                        className="h-9 px-3 rounded-xl bg-white border border-[#A7F3D0] text-[#065F46] text-xs font-bold cursor-pointer hover:bg-[#D1FAE5]/50"
+                      >
+                        Trocar Telefone
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void runPhoneIdentification(lookupPhoneInput);
+                    }}
+                    className="p-3 rounded-2xl bg-white border border-[#E3DDD2] space-y-2 shadow-[0_1px_6px_rgba(31,36,33,0.03)]"
+                  >
+                    <label
+                      htmlFor="storefront-lookup-phone"
+                      className="block text-xs font-extrabold text-[#1F2421]"
+                    >
+                      Já comprou aqui? Digite seu WhatsApp
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="storefront-lookup-phone"
+                        type="tel"
+                        inputMode="numeric"
+                        value={lookupPhoneInput}
+                        onChange={(e) => {
+                          setIdentifyNotFound(false);
+                          setIdentifyError(null);
+                          setLookupPhoneInput(formatBrazilianWhatsAppMask(e.target.value));
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeBrazilianWhatsApp(lookupPhoneInput);
+                          if (norm.length >= 10) {
+                            setLookupPhoneInput(formatBrazilianWhatsAppMask(norm));
+                          }
+                        }}
+                        placeholder="(41) 99999-9999"
+                        className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={identifying}
+                        className="h-10 px-4 rounded-xl bg-[#166534] hover:bg-[#15803D] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>{identifying ? 'Buscando...' : 'Buscar'}</span>
+                      </button>
+                    </div>
+                    {identifyError && (
+                      <div className="p-2.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-[11px] font-semibold">
+                        Erro ao consultar pedido: {identifyError}
+                      </div>
+                    )}
+                    {!identifyError && identifyNotFound && (
+                      <p className="text-[11px] text-[#5C645E]">
+                        Não encontramos pedidos anteriores para esse número. Pode continuar escolhendo normalmente e finalizar seu cadastro no carrinho!
+                      </p>
+                    )}
+                  </form>
+                )}
+              </div>
 
               {/* Pills de navegação horizontal */}
               <nav
@@ -1044,73 +1354,54 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </div>
                     </section>
 
-                    {/* 2. Seus Dados */}
-                    <section className="space-y-2.5">
-                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        2. Seus Dados
-                      </h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div className="space-y-1">
-                          <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Nome *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={nome}
-                            onChange={(e) => setNome(e.target.value)}
-                            placeholder="Seu nome completo"
-                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Telefone / WhatsApp *
-                          </label>
-                          <input
-                            type="tel"
-                            required
-                            value={telefone}
-                            onChange={(e) => setTelefone(e.target.value)}
-                            placeholder="(41) 99999-9999"
-                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                          />
-                        </div>
-                      </div>
-                    </section>
-
-                    {/* 3. Entrega (sem opção de retirada) */}
-                    <section className="space-y-2.5">
-                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E] inline-flex items-center gap-1.5">
-                        <Truck className="w-3.5 h-3.5 text-[#166534]" />
-                        <span>3. Entrega</span>
-                      </h3>
-                      <div className="p-3.5 rounded-2xl border border-[#BBF7D0] bg-[#DCFCE7]/50 space-y-1.5 text-xs text-[#166534]">
-                        <p className="leading-relaxed">
-                          <strong>Modalidade:</strong> Entrega via motoboy ou Uber Moto, conforme a localização.
-                        </p>
-                        <p className="leading-relaxed">
-                          <strong>Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
-                        </p>
-                        <p className="leading-relaxed">
-                          <strong>Taxa de entrega:</strong> Taxa padrão: <strong>{defaultFeeFormatted}</strong> (calculada automaticamente para sua cidade/bairro abaixo).
-                        </p>
-                        <p className="leading-relaxed font-semibold">
-                          <strong>Observação:</strong> Não trabalhamos com retirada no local.
-                        </p>
-                      </div>
-                    </section>
-
-                    {/* 4. Endereço de Entrega */}
+                    {/* 2. Seus Dados & Endereço (Cadastro Simplificado) */}
                     <section className="space-y-2.5">
                       <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E] inline-flex items-center gap-1.5">
                         <MapPin className="w-3.5 h-3.5 text-[#166534]" />
-                        <span>4. Endereço de Entrega</span>
+                        <span>2. Seus Dados para Entrega</span>
                       </h3>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#5C645E]">
+                          WhatsApp com DDD *
+                        </label>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          required
+                          value={telefone}
+                          onChange={(e) =>
+                            setTelefone(formatBrazilianWhatsAppMask(e.target.value))
+                          }
+                          onBlur={() => {
+                            const norm = normalizeBrazilianWhatsApp(telefone);
+                            if (norm.length >= 10) {
+                              setTelefone(formatBrazilianWhatsAppMask(norm));
+                            }
+                          }}
+                          placeholder="(41) 99999-9999"
+                          className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#5C645E]">
+                          Nome completo *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={nome}
+                          onChange={(e) => setNome(e.target.value)}
+                          placeholder="Seu nome completo"
+                          className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                        />
+                      </div>
+
                       <div className="grid grid-cols-10 gap-2">
                         <div className="col-span-7 space-y-1">
                           <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Rua / Av. *
+                            Rua / Logradouro *
                           </label>
                           <input
                             type="text"
@@ -1123,10 +1414,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </div>
                         <div className="col-span-3 space-y-1">
                           <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Número
+                            Número *
                           </label>
                           <input
                             type="text"
+                            required
                             value={numero}
                             onChange={(e) => setNumero(e.target.value)}
                             placeholder="120"
@@ -1134,8 +1426,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           />
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="space-y-1">
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#5C645E]">
+                          Bairro *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={bairro}
+                          onChange={(e) => setBairro(e.target.value)}
+                          placeholder="Centro"
+                          className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-10 gap-2">
+                        <div className="col-span-7 space-y-1">
                           <label className="block text-[11px] font-bold text-[#5C645E]">
                             Cidade *
                           </label>
@@ -1144,7 +1451,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             required
                             list="gema-store-cities"
                             value={cidade}
-                            onChange={(e) => setCidade(e.target.value)}
+                            onChange={(e) => handleCidadeChange(e.target.value)}
                             placeholder="Pinhais"
                             className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
                           />
@@ -1154,20 +1461,52 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             ))}
                           </datalist>
                         </div>
-                        <div className="space-y-1">
+                        <div className="col-span-3 space-y-1">
                           <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Bairro *
+                            Estado (UF) *
                           </label>
-                          <input
-                            type="text"
+                          <select
                             required
-                            value={bairro}
-                            onChange={(e) => setBairro(e.target.value)}
-                            placeholder="Centro"
-                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                          />
+                            value={estado}
+                            onChange={(e) => setEstado(e.target.value)}
+                            className="w-full h-10 px-2 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-bold text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                          >
+                            <option value="">UF</option>
+                            {BRAZIL_UFS.map((uf) => (
+                              <option key={uf} value={uf}>
+                                {uf}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#5C645E]">
+                          Ponto de referência <span className="font-normal opacity-75">(opcional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={pontoReferencia}
+                          onChange={(e) => setPontoReferencia(e.target.value)}
+                          placeholder="Ex.: Próximo ao mercado, portão azul"
+                          className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#5C645E]">
+                          Observação <span className="font-normal opacity-75">(opcional)</span>
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={observacaoCliente}
+                          onChange={(e) => setObservacaoCliente(e.target.value)}
+                          placeholder="Ex.: Melhor horário para entrega, troco..."
+                          className="w-full px-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white resize-none"
+                        />
+                      </div>
+
                       <p className="text-[11px] text-[#166534] font-semibold">
                         {calculatingFee
                           ? 'Calculando taxa de entrega para sua região...'
@@ -1177,10 +1516,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </p>
                     </section>
 
-                    {/* 5. Forma de Pagamento (informativa) */}
+                    {/* 3. Forma de Pagamento (informativa) */}
                     <section className="space-y-2">
                       <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        5. Forma de Pagamento (informativa)
+                        3. Forma de Pagamento (na entrega)
                       </h3>
                       <div className="grid grid-cols-3 gap-2">
                         {(
@@ -1311,6 +1650,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           </>
         )}
       </div>
+
+      {/* Painel em Tela Cheia: Acompanhar Pedido (com mapa ao vivo quando em_rota = true) */}
+      <StorefrontOrderTracker
+        open={isTrackerOpen}
+        onClose={() => setIsTrackerOpen(false)}
+        empresaSlug={empresaSlug}
+        empresaNome={settings.nome_loja}
+        telefone={confirmation?.telefone || identifiedPhone || lookupPhoneInput}
+        clienteNome={identifiedClient?.nome || nome || undefined}
+      />
     </div>
   );
 };

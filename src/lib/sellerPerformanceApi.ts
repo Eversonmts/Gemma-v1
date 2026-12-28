@@ -4,6 +4,7 @@ import {
 } from '../components/SupabaseErrorAlert';
 import { getHojeLocalISO } from './format';
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 
 export interface VendedorAporteAnuncio {
   id: string;
@@ -214,6 +215,10 @@ export async function fetchVendedorAportes(params: {
       .order('data_aporte', { ascending: false })
       .order('created_at', { ascending: false });
 
+    const empId = getActiveEmpresaId();
+    if (empId) {
+      query = query.eq('empresa_id', empId);
+    }
     if (params.vendedorId) {
       query = query.eq('vendedor_id', params.vendedorId);
     }
@@ -280,7 +285,9 @@ export async function createVendedorAporte(input: {
       };
     }
 
+    const empId = getActiveEmpresaId();
     const payload = {
+      ...(empId ? { empresa_id: empId } : {}),
       vendedor_id: input.vendedor_id,
       data_aporte: input.data_aporte,
       valor: Number(cleanValor.toFixed(2)),

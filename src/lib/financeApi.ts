@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 import { extractLocalISODate, getHojeLocalISO } from './format';
 import {
   Cliente,
@@ -1209,10 +1210,12 @@ export async function lancarMovimentacaoManual(
           ? 'taxa_entrega'
           : 'custo_entrega';
 
+    const empId = getActiveEmpresaId();
     const { data, error } = await supabase
       .from('movimentacoes_financeiras')
       .insert([
         {
+          ...(empId ? { empresa_id: empId } : {}),
           tipo: params.tipo,
           conta_financeira: params.conta,
           componente,
@@ -1757,10 +1760,12 @@ export async function estornarLancamentoFinanceiro(
 
     const valorEstornado = roundMoney(Math.max(0, Number(lancamento.valor) || 0));
 
+    const empIdEst = getActiveEmpresaId();
     const { data, error } = await supabase
       .from('movimentacoes_financeiras')
       .insert([
         {
+          ...(empIdEst ? { empresa_id: empIdEst } : {}),
           tipo: 'estorno',
           conta_financeira: lancamento.conta_financeira ?? null,
           componente:
@@ -2056,8 +2061,10 @@ export async function registrarPagamentoFiado(
         return { ok: false, error: extractSupabaseError(ledErr) };
       }
 
+      const empIdFiado = getActiveEmpresaId();
       const { error: extErr } = await supabase.from('movimentacoes_financeiras').insert([
         {
+          ...(empIdFiado ? { empresa_id: empIdFiado } : {}),
           tipo: 'entrada',
           conta_financeira: 'mercadorias',
           componente: 'mercadorias',
@@ -2245,8 +2252,10 @@ export async function syncDeliveredOrderDeliveryCost(params: {
     }
 
     if (nextCost > 0) {
+      const empIdCusto = getActiveEmpresaId();
       const { error: insErr } = await supabase.from('movimentacoes_financeiras').insert([
         {
+          ...(empIdCusto ? { empresa_id: empIdCusto } : {}),
           tipo: 'saida',
           conta_financeira: 'entregas',
           componente: 'custo_entrega',

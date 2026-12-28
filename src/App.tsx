@@ -7,6 +7,7 @@ import {
   BellOff,
   Bot,
   Boxes,
+  Building2,
   Calendar,
   ChevronDown,
   ChevronLeft,
@@ -95,6 +96,7 @@ import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { PublicStorefrontView } from './pages/PublicStorefrontView';
 import { StorefrontAdminView } from './pages/StorefrontAdminView';
+import { SaasAdminView } from './pages/SaasAdminView';
 import {
   AccordionMenuKey,
   AccordionNavEntry,
@@ -137,6 +139,7 @@ type AppTab =
   | 'equipe'
   | 'vendedores_dashboard'
   | 'configuracoes'
+  | 'saas'
   | 'historico'
   | 'ganhos';
 
@@ -274,7 +277,8 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
       'links_vendedores',
       'equipe',
       'vendedores_dashboard',
-      'configuracoes'
+      'configuracoes',
+      'saas'
     );
   }
   if (user.ver_historico_geral) tabs.push('historico');
@@ -1620,11 +1624,13 @@ export default function App() {
               ? 'Minha Loja Virtual'
               : activeTab === 'equipe'
                 ? 'Membros & Permissões'
-                : activeTab === 'vendedores_dashboard'
-                  ? 'Dashboard de Vendedores'
-                  : activeTab === 'historico'
-                    ? 'Histórico Geral'
-                    : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+                : activeTab === 'saas'
+                  ? 'Empresas / SaaS'
+                  : activeTab === 'vendedores_dashboard'
+                    ? 'Dashboard de Vendedores'
+                    : activeTab === 'historico'
+                      ? 'Histórico Geral'
+                      : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
 
   const openTeamClosingsShortcut = () => {
     setFinanceFocusTab({ tab: 'vendedores', key: Date.now() });
@@ -2043,6 +2049,13 @@ export default function App() {
               onClick: () => setActiveTab('agente_ia'),
             },
           ],
+        },
+        {
+          id: 'saas',
+          label: 'Empresas / SaaS',
+          icon: Building2,
+          active: activeTab === 'saas',
+          onClick: () => setActiveTab('saas'),
         },
       ],
     });
@@ -2729,6 +2742,13 @@ export default function App() {
               onOpenMembers={() => setActiveTab('equipe')}
               onOpenClosings={openTeamClosingsShortcut}
               onDataChanged={triggerRefresh}
+            />
+          )}
+
+          {isAdmin && activeTab === 'saas' && (
+            <SaasAdminView
+              refreshTrigger={refreshTrigger}
+              onTenantSwitched={triggerRefresh}
             />
           )}
 

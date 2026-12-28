@@ -3,6 +3,7 @@ import { ComissaoFaixa } from '../types/gema';
 import { extractLocalISODate } from './format';
 import { getHojeServidorISO, SERVER_TIME_TIMEZONE } from './serverTime';
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 
 export type SellerLedgerType = 'comissao' | 'adiantamento' | 'bonus' | 'estorno';
 
@@ -383,6 +384,10 @@ export async function fetchLancamentosFinanceirosVendedor(
       .order('created_at', { ascending: false })
       .limit(500);
 
+    const empId = getActiveEmpresaId();
+    if (empId) {
+      query = query.eq('empresa_id', empId);
+    }
     if (vendedorId) {
       query = query.eq('vendedor_id', vendedorId);
     }
@@ -472,7 +477,9 @@ export async function criarLancamentoFinanceiroVendedor(params: {
       return { ok: false, error: { message: 'Informe um valor maior que zero.' } };
     }
 
+    const empId = getActiveEmpresaId();
     const payload = {
+      ...(empId ? { empresa_id: empId } : {}),
       vendedor_id: params.vendedorId,
       tipo: params.tipo,
       descricao:

@@ -547,10 +547,10 @@ export const CrediarioTab: React.FC<CrediarioTabProps> = ({
             <div className="space-y-2.5">
               {selectedCliente.contratos.map((ct, idx) => {
                 const isExpanded = expandedContratos[ct.id] ?? true;
-                const pagas = ct.parcelas.filter((p) => p.status === 'paga').length;
+                const pagas = ct.parcelas.filter((p) => p.status === 'pago').length;
                 const totalP = ct.parcelas.length || ct.qtd_parcelas;
                 const saldoCt = ct.parcelas
-                  .filter((p) => p.status !== 'paga' && p.status !== 'cancelada')
+                  .filter((p) => p.status !== 'pago' && p.status !== 'cancelada')
                   .reduce(
                     (acc, p) =>
                       acc + Math.max(0, (Number(p.valor_parcela) || 0) - (Number(p.valor_pago) || 0)),
@@ -569,7 +569,8 @@ export const CrediarioTab: React.FC<CrediarioTabProps> = ({
                     >
                       <div>
                         <p className="text-xs font-bold text-ink">
-                          Contrato #{idx + 1} {ct.pedido_id ? `· Pedido #${ct.pedido_id.slice(0, 6)}` : ''}
+                          Contrato #{idx + 1}
+                          {ct.descricao ? ` · ${ct.descricao}` : ct.pedido_id ? ` · Pedido #${ct.pedido_id.slice(0, 6)}` : ''}
                         </p>
                         <p className="text-[11px] text-muted">
                           Total: {formatBRL(ct.valor_total)} · {pagas}/{totalP} paga(s) · Dia venc. {ct.dia_vencimento}
@@ -594,7 +595,7 @@ export const CrediarioTab: React.FC<CrediarioTabProps> = ({
                             0,
                             (Number(p.valor_parcela) || 0) - (Number(p.valor_pago) || 0)
                           );
-                          const isPaid = p.status === 'paga' || restante <= 0.009;
+                          const isPaid = p.status === 'pago' || restante <= 0.009;
                           const dv = String(p.data_vencimento || '').slice(0, 10);
                           const isLate = !isPaid && dv && dv < getHojeLocalISO();
                           return (

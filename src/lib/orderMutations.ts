@@ -10,6 +10,7 @@ import { recordAuditLog } from './auditLog';
 import { lancarMovimentacaoManual } from './financeApi';
 import { abaterEstoqueVariacao } from './variacoesApi';
 import { criarContratoCrediario } from './crediarioApi';
+import { getActiveEmpresaId } from './empresaTenant';
 import {
   Cliente,
   CreatedOrderSummary,
@@ -226,10 +227,12 @@ export async function createOrderWithInventoryAndFiado(
     const ledgerDate = scheduledDate || getHojeLocalISO();
 
     // 2. Insert pedido and get ID
+    const activeEmpresaId = input.crediario?.empresaId || getActiveEmpresaId();
     const { data: orderData, error: orderErr } = await supabase
       .from('pedidos')
       .insert([
         {
+          ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
           cliente_id: clienteId,
           cliente_nome: clienteNome,
           vendedor_id: currentUser?.id || null,

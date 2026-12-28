@@ -1,10 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import {
+  DEFAULT_EMPRESA_SLUG,
+  getActiveEmpresaSlug,
+  setActiveEmpresaTenant,
+} from '../lib/empresaTenant';
 import type { EmpresaAtiva, ModulosAtivos } from '../types/gema';
 
 export type { EmpresaAtiva, ModulosAtivos };
 
-const DEFAULT_EMPRESA_SLUG = 'sabor-caipira';
 const DEFAULT_PRIMARY = '#4B0BDB';
 const DEFAULT_SECONDARY = '#24105F';
 
@@ -71,20 +75,43 @@ function normalizeModulosAtivos(raw: unknown, slug: string): ModulosAtivos {
   return result;
 }
 
-function applyEmpresaCssVariables(corPrimaria?: string | null, corSecundaria?: string | null) {
+function applyEmpresaBranding(emp: EmpresaAtiva) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   const primary =
-    corPrimaria && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(corPrimaria.trim())
-      ? corPrimaria.trim()
+    emp.cor_primaria && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(emp.cor_primaria.trim())
+      ? emp.cor_primaria.trim()
       : DEFAULT_PRIMARY;
   const secondary =
-    corSecundaria && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(corSecundaria.trim())
-      ? corSecundaria.trim()
+    emp.cor_secundaria && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(emp.cor_secundaria.trim())
+      ? emp.cor_secundaria.trim()
       : DEFAULT_SECONDARY;
 
   root.style.setProperty('--empresa-primary', primary);
   root.style.setProperty('--empresa-secondary', secondary);
+
+  if (emp.seo_titulo) {
+    document.title = emp.seo_titulo;
+  } else if (emp.nome) {
+    document.title = emp.nome;
+  }
+
+  if (emp.seo_descricao) {
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) {
+      metaDesc.setAttribute('content', emp.seo_descricao);
+    }
+  }
+
+  if (emp.favicon_url) {
+    let link = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    link.href = emp.favicon_url;
+  }
 }
 
 interface EmpresaContextValue {
@@ -94,6 +121,7 @@ interface EmpresaContextValue {
   loading: boolean;
   error: string | null;
   refreshEmpresa: () => Promise<void>;
+  switchEmpresa: (slug: string) => Promise<void>;
 }
 
 const EmpresaContext = createContext<EmpresaContextValue>({
@@ -103,6 +131,7 @@ const EmpresaContext = createContext<EmpresaContextValue>({
   loading: true,
   error: null,
   refreshEmpresa: async () => {},
+  switchEmpresa: async () => {},
 });
 
 const FALLBACK_EMPRESA: EmpresaAtiva = {
@@ -113,12 +142,20 @@ const FALLBACK_EMPRESA: EmpresaAtiva = {
   favicon_url: null,
   cor_primaria: DEFAULT_PRIMARY,
   cor_secundaria: DEFAULT_SECONDARY,
-  chave_pix: null,
+  seo_titulo: null,
+  seo_descricao: null,
+  seo_imagem_url: null,
   whatsapp_oficial: null,
+  chave_pix: null,
   metodos_pagamento: null,
   modulos_ativos: { ...ALL_MODULES_TRUE },
-  status_assinatura: 'ativo',
+  status_assinatura: 'ativa',
+  valor_mensalidade: null,
+  proximo_vencimento: null,
 };
+
+const EMPRESA_SELECT_COLS =
+  'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento';
 
 export function EmpresaProvider({ children }: { children: React.ReactNode }) {
   const [empresa, setEmpresa] = useState<EmpresaAtiva | null>(null);
@@ -126,58 +163,73 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadEmpresa = useCallback(async () => {
+  const loadEmpresaBySlug = useCallback(async (targetSlug?: string) => {
+    const slugToLoad = (targetSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG).trim();
     setLoading(true);
     setError(null);
     try {
-      const { data, error: fetchErr } = await supabase
+      let { data, error: fetchErr } = await supabase
         .from('empresas')
-        .select(
-          'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, chave_pix, whatsapp_oficial, metodos_pagamento, modulos_ativos, status_assinatura'
-        )
-        .eq('slug', DEFAULT_EMPRESA_SLUG)
+        .select(EMPRESA_SELECT_COLS)
+        .eq('slug', slugToLoad)
         .limit(1)
         .maybeSingle();
 
-      if (fetchErr) {
-        // Fallback seguro para não travar o app caso a tabela ainda não esteja acessível
+      // Se o slug salvo não existir mais, cai para a matriz 'sabor-caipira'
+      if (!fetchErr && !data && slugToLoad !== DEFAULT_EMPRESA_SLUG) {
+        const retry = await supabase
+          .from('empresas')
+          .select(EMPRESA_SELECT_COLS)
+          .eq('slug', DEFAULT_EMPRESA_SLUG)
+          .limit(1)
+          .maybeSingle();
+        data = retry.data;
+        fetchErr = retry.error;
+      }
+
+      if (fetchErr || !data) {
+        setActiveEmpresaTenant(null, DEFAULT_EMPRESA_SLUG);
         setEmpresa(FALLBACK_EMPRESA);
         setModulosAtivos({ ...ALL_MODULES_TRUE });
-        applyEmpresaCssVariables(DEFAULT_PRIMARY, DEFAULT_SECONDARY);
-        setError(fetchErr.message || null);
+        applyEmpresaBranding(FALLBACK_EMPRESA);
+        setError(fetchErr?.message || null);
         return;
       }
 
-      if (!data) {
-        setEmpresa(FALLBACK_EMPRESA);
-        setModulosAtivos({ ...ALL_MODULES_TRUE });
-        applyEmpresaCssVariables(DEFAULT_PRIMARY, DEFAULT_SECONDARY);
-        return;
-      }
-
-      const normalizedModulos = normalizeModulosAtivos(data.modulos_ativos, data.slug || DEFAULT_EMPRESA_SLUG);
+      const resolvedSlug = data.slug || DEFAULT_EMPRESA_SLUG;
+      const normalizedModulos = normalizeModulosAtivos(data.modulos_ativos, resolvedSlug);
       const nextEmpresa: EmpresaAtiva = {
         id: data.id,
         nome: data.nome || 'Sabor Caipira',
-        slug: data.slug || DEFAULT_EMPRESA_SLUG,
+        slug: resolvedSlug,
         logo_url: data.logo_url ?? null,
         favicon_url: data.favicon_url ?? null,
         cor_primaria: data.cor_primaria ?? DEFAULT_PRIMARY,
         cor_secundaria: data.cor_secundaria ?? DEFAULT_SECONDARY,
-        chave_pix: data.chave_pix ?? null,
+        seo_titulo: data.seo_titulo ?? null,
+        seo_descricao: data.seo_descricao ?? null,
+        seo_imagem_url: data.seo_imagem_url ?? null,
         whatsapp_oficial: data.whatsapp_oficial ?? null,
-        metodos_pagamento: data.metodos_pagamento ?? null,
+        chave_pix: data.chave_pix ?? null,
+        metodos_pagamento: (data.metodos_pagamento as Record<string, any> | null) ?? null,
         modulos_ativos: normalizedModulos,
-        status_assinatura: data.status_assinatura ?? 'ativo',
+        status_assinatura: data.status_assinatura ?? 'ativa',
+        valor_mensalidade:
+          data.valor_mensalidade !== null && data.valor_mensalidade !== undefined
+            ? Number(data.valor_mensalidade)
+            : null,
+        proximo_vencimento: data.proximo_vencimento ?? null,
       };
 
+      setActiveEmpresaTenant(nextEmpresa.id, nextEmpresa.slug);
       setEmpresa(nextEmpresa);
       setModulosAtivos(normalizedModulos);
-      applyEmpresaCssVariables(nextEmpresa.cor_primaria, nextEmpresa.cor_secundaria);
+      applyEmpresaBranding(nextEmpresa);
     } catch (err: any) {
+      setActiveEmpresaTenant(null, DEFAULT_EMPRESA_SLUG);
       setEmpresa(FALLBACK_EMPRESA);
       setModulosAtivos({ ...ALL_MODULES_TRUE });
-      applyEmpresaCssVariables(DEFAULT_PRIMARY, DEFAULT_SECONDARY);
+      applyEmpresaBranding(FALLBACK_EMPRESA);
       setError(err?.message || 'Erro ao carregar empresa ativa');
     } finally {
       setLoading(false);
@@ -185,9 +237,19 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    applyEmpresaCssVariables(DEFAULT_PRIMARY, DEFAULT_SECONDARY);
-    void loadEmpresa();
-  }, [loadEmpresa]);
+    void loadEmpresaBySlug();
+  }, [loadEmpresaBySlug]);
+
+  const refreshEmpresa = useCallback(async () => {
+    await loadEmpresaBySlug(empresa?.slug || getActiveEmpresaSlug());
+  }, [loadEmpresaBySlug, empresa?.slug]);
+
+  const switchEmpresa = useCallback(
+    async (slug: string) => {
+      await loadEmpresaBySlug(slug);
+    },
+    [loadEmpresaBySlug]
+  );
 
   const empresaId = empresa?.id ? empresa.id : null;
 
@@ -199,7 +261,8 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
         modulosAtivos,
         loading,
         error,
-        refreshEmpresa: loadEmpresa,
+        refreshEmpresa,
+        switchEmpresa,
       }}
     >
       {children}
