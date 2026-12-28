@@ -70,8 +70,8 @@ import {
 import {
   buscarClientesRpc,
   formatClientPhoneShort,
+  formatFullAddressLine,
   isClientSearchTermValid,
-  matchesClientSearchTerm,
 } from '../lib/clientSearchApi';
 import {
   Cliente,
@@ -137,6 +137,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [selectedClientId, setSelectedClientId] = useState('');
   const [clientSearch, setClientSearch] = useState('');
   const [rpcClientResults, setRpcClientResults] = useState<Cliente[] | null>(null);
+  const [rpcClientSearchError, setRpcClientSearchError] = useState<string | null>(null);
   const [rpcSearchingClients, setRpcSearchingClients] = useState(false);
   const [clientDropdownOpen, setClientDropdownOpen] = useState(false);
   const clientAutocompleteRef = useRef<HTMLDivElement | null>(null);
@@ -568,10 +569,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [clientDropdownOpen]);
 
-  // Busca inteligente de clientes via RPC rpc_buscar_clientes (debounce 250ms, >= 2 chars/dígitos)
+  // Busca inteligente de clientes diretamente via RPC rpc_buscar_clientes (debounce 250ms, >= 2 chars/dígitos)
   useEffect(() => {
     if (!isOpen || clientMode !== 'cliente') {
       setRpcClientResults(null);
+      setRpcClientSearchError(null);
       setRpcSearchingClients(false);
       return;
     }
@@ -579,26 +581,25 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     const trimmed = clientSearch.trim();
     if (!isClientSearchTermValid(trimmed)) {
       setRpcClientResults(null);
+      setRpcClientSearchError(null);
       setRpcSearchingClients(false);
       return;
     }
 
     let cancelled = false;
     setRpcSearchingClients(true);
+    setRpcClientSearchError(null);
     const timer = window.setTimeout(async () => {
       const res = await buscarClientesRpc({ empresaId, termo: trimmed });
       if (cancelled) return;
-      if (res.ok) {
-        const scoped = res.clients.filter((c) => {
-          if (isSeller && c.tipo_cliente === 'revenda') return false;
-          if (restrictBySeller && currentUser?.id && c.vendedor_id && c.vendedor_id !== currentUser.id) {
-            return false;
-          }
-          return true;
-        });
-        setRpcClientResults(scoped);
+      if (!res.ok) {
+        setRpcClientResults([]);
+        setRpcClientSearchError(res.errorMessage || 'Erro ao buscar clientes.');
       } else {
-        setRpcClientResults(null);
+        setRpcClientSearchError(null);
+        setRpcClientResults(
+          res.clients.filter((c) => !(isSeller && c.tipo_cliente === 'revenda'))
+        );
       }
       setRpcSearchingClients(false);
     }, 250);
@@ -607,15 +608,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isOpen, clientMode, clientSearch, empresaId, isSeller, restrictBySeller, currentUser?.id]);
+  }, [isOpen, clientMode, clientSearch, empresaId, isSeller]);
 
   const filteredClients = useMemo(() => {
     const trimmed = clientSearch.trim();
-    if (!trimmed) return clients;
-    if (isClientSearchTermValid(trimmed) && rpcClientResults !== null) {
-      return rpcClientResults;
-    }
-    return clients.filter((c) => matchesClientSearchTerm(c, trimmed));
+    if (!trimmed || !isClientSearchTermValid(trimmed)) return clients;
+    return rpcClientResults ?? [];
   }, [clients, clientSearch, rpcClientResults]);
 
   const isReseller =
@@ -654,12 +652,37 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       toast.error('Clientes de revenda são exclusivos do Administrador.');
       return;
     }
-    setClients((prev) => (prev.some((c) => c.id === found.id) ? prev : [found, ...prev]));
+    const rawFound = found as Record<string, any>;
+    const normalizedFound: Cliente = {
+      ...found,
+      id: String(found.id),
+      nome: String(found.nome || rawFound.cliente_nome || '').trim(),
+      telefone: String(found.telefone || '').trim(),
+      endereco: found.endereco ?? rawFound.logradouro ?? null,
+      numero: found.numero ?? null,
+      bairro: found.bairro ?? null,
+      cidade: found.cidade ?? null,
+      observacoes: found.observacoes ?? rawFound.observacao_cliente ?? null,
+    };
+    setClients((prev) =>
+      prev.some((c) => c.id === normalizedFound.id)
+        ? prev.map((c) => (c.id === normalizedFound.id ? { ...c, ...normalizedFound } : c))
+        : [normalizedFound, ...prev]
+    );
     setClientMode('cliente');
-    setSelectedClientId(found.id);
+    setSelectedClientId(normalizedFound.id);
     setLegacyClientName('');
-    const isRev = !isSeller && found.tipo_cliente === 'revenda';
-    void autoCalculateFeeForRegion(found.cidade || '', found.bairro || '');
+    setNewCliNome(normalizedFound.nome);
+    setNewCliTelefone(cleanPhoneDigits(normalizedFound.telefone));
+    setNewCliEndereco(normalizedFound.endereco || '');
+    setNewCliNumero(normalizedFound.numero || '');
+    setNewCliBairro(normalizedFound.bairro || '');
+    setNewCliCidade(normalizedFound.cidade || '');
+    const isRev = !isSeller && normalizedFound.tipo_cliente === 'revenda';
+    void autoCalculateFeeForRegion(
+      normalizedFound.cidade || '',
+      normalizedFound.bairro || ''
+    );
     if (!isRev && formaPagamento === 'fiado') {
       setFormaPagamento('nao_informado');
       setStatusPagamento('pago');
@@ -669,7 +692,9 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         line.produto
           ? {
               ...line,
-              precoUnitario: String(getDefaultSalePriceForClient(line.produto, found)),
+              precoUnitario: String(
+                getDefaultSalePriceForClient(line.produto, normalizedFound)
+              ),
             }
           : line
       )
@@ -2326,18 +2351,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                         {formatClientPhoneShort(selectedClient.telefone)}
                       </p>
                     )}
-                    {(selectedClient.endereco || selectedClient.bairro || selectedClient.cidade) && (
-                      <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80 truncate">
-                        {[
-                          [selectedClient.endereco, selectedClient.numero]
-                            .filter(Boolean)
-                            .join(', '),
-                          [selectedClient.bairro, selectedClient.cidade]
-                            .filter(Boolean)
-                            .join(' / '),
-                        ]
-                          .filter(Boolean)
-                          .join(' — ')}
+                    {(selectedClient.endereco ||
+                      (selectedClient as any).logradouro ||
+                      selectedClient.bairro ||
+                      selectedClient.cidade) && (
+                      <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80">
+                        {formatFullAddressLine(selectedClient as any)}
                       </p>
                     )}
                   </div>
@@ -2347,6 +2366,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       handleSelectClient('');
                       setClientSearch('');
                       setRpcClientResults(null);
+                      setRpcClientSearchError(null);
                       setClientDropdownOpen(true);
                     }}
                     className="h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-surface text-[11px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/60 cursor-pointer shrink-0"
@@ -2365,6 +2385,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                     onFocus={() => setClientDropdownOpen(true)}
                     onChange={(e) => {
                       setClientSearch(e.target.value);
+                      setRpcClientSearchError(null);
                       setClientDropdownOpen(true);
                     }}
                     className="w-full min-h-[44px] pl-10 pr-20 py-2.5 bg-surface-2 border border-border rounded-xl text-sm text-ink placeholder:text-muted/75 outline-none focus:border-primary"
@@ -2381,19 +2402,18 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                         <div className="px-3.5 py-3 text-xs text-muted">
                           Digite pelo menos 2 letras ou 2 dígitos do WhatsApp para buscar.
                         </div>
-                      ) : rpcSearchingClients && filteredClients.length === 0 ? (
+                      ) : rpcClientSearchError ? (
+                        <div className="p-3.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40">
+                          Erro ao buscar clientes: {rpcClientSearchError}
+                        </div>
+                      ) : rpcSearchingClients ? (
                         <div className="px-3.5 py-3 text-xs text-muted">
                           Buscando clientes...
                         </div>
                       ) : filteredClients.length > 0 ? (
                         <ul className="divide-y divide-border/60">
                           {filteredClients.slice(0, 20).map((c) => {
-                            const streetSummary = [c.endereco, c.numero]
-                              .filter(Boolean)
-                              .join(', ');
-                            const regionSummary = [c.bairro, c.cidade]
-                              .filter(Boolean)
-                              .join(' / ');
+                            const fullAddr = formatFullAddressLine(c as any);
                             return (
                               <li key={c.id}>
                                 <button
@@ -2402,6 +2422,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                                     applySelectedClientToOrder(c);
                                     setJustSavedClientName(null);
                                     setClientSearch('');
+                                    setRpcClientSearchError(null);
                                     setClientDropdownOpen(false);
                                   }}
                                   className="w-full text-left px-3.5 py-2.5 hover:bg-surface-2 transition-colors cursor-pointer space-y-0.5"
@@ -2422,13 +2443,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                                         {formatClientPhoneShort(c.telefone)}
                                       </span>
                                     )}
-                                    {(regionSummary || streetSummary) && (
-                                      <span className="truncate">
-                                        {regionSummary}
-                                        {streetSummary
-                                          ? `${regionSummary ? ' · ' : ''}${streetSummary}`
-                                          : ''}
-                                      </span>
+                                    {fullAddr && (
+                                      <span className="truncate">{fullAddr}</span>
                                     )}
                                   </div>
                                 </button>

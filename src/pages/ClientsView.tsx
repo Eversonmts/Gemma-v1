@@ -46,7 +46,6 @@ import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   buscarClientesRpc,
   isClientSearchTermValid,
-  matchesClientSearchTerm,
 } from '../lib/clientSearchApi';
 
 export type ClientFilterTab = 'todos' | 'final' | 'revenda' | 'remarketing';
@@ -88,7 +87,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [clients, setClients] = useState<Cliente[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [rpcMatchIds, setRpcMatchIds] = useState<Set<string> | null>(null);
+  const [rpcSearchResults, setRpcSearchResults] = useState<Cliente[] | null>(null);
+  const [rpcSearchError, setRpcSearchError] = useState<string | null>(null);
   const [rpcSearching, setRpcSearching] = useState(false);
   const [typeFilter, setTypeFilter] = useState<ClientFilterTab>(() =>
     !isSeller && subTab === 'revenda' ? 'revenda' : 'todos'
@@ -698,23 +698,27 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     return { total: final + revenda, final, revenda };
   }, [roleScopedClients]);
 
-  // Busca inteligente via RPC rpc_buscar_clientes (debounce 250ms, >= 2 chars/dígitos)
+  // Busca inteligente diretamente via RPC rpc_buscar_clientes (debounce 250ms, >= 2 chars/dígitos)
   useEffect(() => {
     if (typeFilter === 'remarketing' || !isClientSearchTermValid(search)) {
-      setRpcMatchIds(null);
+      setRpcSearchResults(null);
+      setRpcSearchError(null);
       setRpcSearching(false);
       return;
     }
 
     let cancelled = false;
     setRpcSearching(true);
+    setRpcSearchError(null);
     const timer = window.setTimeout(async () => {
       const res = await buscarClientesRpc({ empresaId, termo: search.trim() });
       if (cancelled) return;
-      if (res.ok) {
-        setRpcMatchIds(new Set(res.clients.map((c) => c.id)));
+      if (!res.ok) {
+        setRpcSearchResults([]);
+        setRpcSearchError(res.errorMessage || 'Erro ao buscar clientes.');
       } else {
-        setRpcMatchIds(null);
+        setRpcSearchError(null);
+        setRpcSearchResults(res.clients);
       }
       setRpcSearching(false);
     }, 250);
@@ -726,17 +730,17 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   }, [search, empresaId, typeFilter]);
 
   const filtered = useMemo(() => {
-    const trimmed = search.trim();
-    return roleScopedClients.filter((c) => {
+    const useRpc = isClientSearchTermValid(search) && rpcSearchResults !== null;
+    const baseList = useRpc ? rpcSearchResults : roleScopedClients;
+    return baseList.filter((c) => {
+      if (isSeller && c.tipo_cliente === 'revenda') return false;
       const isRevenda = c.tipo_cliente === 'revenda';
       if (typeFilter === 'revenda' && !isRevenda) return false;
       if (typeFilter === 'final' && isRevenda) return false;
       if (isAdmin && sellerFilter && c.vendedor_id !== sellerFilter) return false;
-      if (!trimmed) return true;
-      if (rpcMatchIds !== null && rpcMatchIds.has(c.id)) return true;
-      return matchesClientSearchTerm(c, trimmed);
+      return true;
     });
-  }, [roleScopedClients, typeFilter, isAdmin, sellerFilter, search, rpcMatchIds]);
+  }, [roleScopedClients, rpcSearchResults, typeFilter, isAdmin, isSeller, sellerFilter, search]);
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-2.5">
@@ -806,6 +810,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 ))}
               </select>
             )}
+          </div>
+        )}
+
+        {typeFilter !== 'remarketing' && rpcSearchError && (
+          <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold text-rose-700 dark:text-rose-300">
+            Erro ao buscar clientes: {rpcSearchError}
           </div>
         )}
 

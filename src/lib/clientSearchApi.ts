@@ -1,53 +1,17 @@
 import { supabase } from './supabase';
 import { cleanPhoneDigits } from './format';
+import { getActiveEmpresaId, getActiveEmpresaSlug, setActiveEmpresaTenant } from './empresaTenant';
 import { formatBrazilianWhatsAppMask } from './storefrontTracking';
 import { Cliente } from '../types/gema';
 
-function normalizeText(value: string | null | undefined): string {
-  return String(value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
-
 /**
  * Verifica se um termo tem pelo menos 2 caracteres (ou 2 dígitos numéricos)
- * para disparar busca inteligente de clientes.
+ * para disparar busca via RPC `rpc_buscar_clientes`.
  */
 export function isClientSearchTermValid(rawTerm: string): boolean {
   const trimmed = String(rawTerm || '').trim();
   if (trimmed.length >= 2) return true;
   return cleanPhoneDigits(trimmed).length >= 2;
-}
-
-/**
- * Filtro local equivalente à busca inteligente:
- * - início/parte do nome (ignorando maiúsculas/minúsculas e acentos)
- * - qualquer trecho dos dígitos do telefone (limpando parênteses, espaços e traços)
- * - cidade, bairro, endereço e número
- */
-export function matchesClientSearchTerm(
-  client: Pick<Cliente, 'nome' | 'telefone' | 'cidade' | 'bairro' | 'endereco' | 'numero'>,
-  rawTerm: string
-): boolean {
-  const q = normalizeText(rawTerm);
-  if (!q) return true;
-
-  const qDigits = cleanPhoneDigits(rawTerm);
-  const phoneDigits = cleanPhoneDigits(client.telefone);
-
-  if (normalizeText(client.nome).includes(q)) return true;
-  if (qDigits.length >= 2 && phoneDigits.includes(qDigits)) return true;
-  if (normalizeText(client.cidade).includes(q)) return true;
-  if (normalizeText(client.bairro).includes(q)) return true;
-  if (normalizeText(client.endereco).includes(q)) return true;
-  if (normalizeText(client.numero).includes(q)) return true;
-
-  // Também aceita busca textual simples no telefone caso o usuário digite 1 dígito ou formato parcial
-  if (qDigits.length === 1 && phoneDigits.includes(qDigits)) return true;
-
-  return false;
 }
 
 export function formatClientPhoneShort(phone: string | null | undefined): string {
@@ -56,9 +20,69 @@ export function formatClientPhoneShort(phone: string | null | undefined): string
   return formatBrazilianWhatsAppMask(digits);
 }
 
+export function formatFullAddressLine(client: {
+  endereco?: string | null;
+  logradouro?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cidade?: string | null;
+  uf?: string | null;
+  estado?: string | null;
+}): string {
+  const rua = String(client.logradouro || client.endereco || '').trim();
+  const numero = String(client.numero || '').trim();
+  const bairro = String(client.bairro || '').trim();
+  const cidade = String(client.cidade || '').trim();
+  const uf = String(client.uf || client.estado || '').trim().toUpperCase();
+
+  const streetPart = [rua, numero].filter(Boolean).join(', ');
+  const cityPart = [cidade, uf].filter(Boolean).join('/');
+  const localityPart = [bairro, cityPart].filter(Boolean).join(', ');
+
+  if (streetPart && localityPart) return `${streetPart} — ${localityPart}`;
+  return streetPart || localityPart || '';
+}
+
 /**
- * Chama a RPC `rpc_buscar_clientes(p_empresa_id, p_termo)` no Supabase.
- * Retorna lista tipada de `Cliente` (com flag `ok` / `error` para fallback seguro).
+ * Garante sempre o UUID válido da empresa ativa (`empresas.id`) antes de chamar RPCs.
+ */
+export async function resolveActiveEmpresaUuid(
+  empresaId?: string | null
+): Promise<{ id: string | null; errorMessage?: string }> {
+  const candidate = String(empresaId || getActiveEmpresaId() || '').trim();
+  if (candidate) {
+    return { id: candidate };
+  }
+
+  const slug = getActiveEmpresaSlug();
+  const { data, error } = await supabase
+    .from('empresas')
+    .select('id, slug')
+    .eq('slug', slug)
+    .maybeSingle();
+
+  if (error) {
+    return {
+      id: null,
+      errorMessage: error.message || 'Erro ao identificar a empresa ativa.',
+    };
+  }
+
+  if (data?.id) {
+    const resolvedId = String(data.id);
+    setActiveEmpresaTenant(resolvedId, String(data.slug || slug));
+    return { id: resolvedId };
+  }
+
+  return {
+    id: null,
+    errorMessage: `Empresa ativa (${slug}) não encontrada.`,
+  };
+}
+
+/**
+ * Chama diretamente a RPC `rpc_buscar_clientes(p_empresa_id, p_termo)` no Supabase.
+ * Nunca mascara erros nem aplica filtro local por telefone.
  */
 export async function buscarClientesRpc(params: {
   empresaId: string | null | undefined;
@@ -66,6 +90,7 @@ export async function buscarClientesRpc(params: {
 }): Promise<{
   ok: boolean;
   clients: Cliente[];
+  errorMessage?: string;
   error?: any;
 }> {
   const termo = String(params.termo || '').trim();
@@ -73,14 +98,28 @@ export async function buscarClientesRpc(params: {
     return { ok: true, clients: [] };
   }
 
+  const tenant = await resolveActiveEmpresaUuid(params.empresaId);
+  if (!tenant.id) {
+    return {
+      ok: false,
+      clients: [],
+      errorMessage: tenant.errorMessage || 'UUID da empresa ativa não encontrado.',
+    };
+  }
+
   try {
     const { data, error } = await supabase.rpc('rpc_buscar_clientes', {
-      p_empresa_id: params.empresaId || null,
+      p_empresa_id: tenant.id,
       p_termo: termo,
     });
 
     if (error) {
-      return { ok: false, clients: [], error };
+      return {
+        ok: false,
+        clients: [],
+        error,
+        errorMessage: error.message || 'Erro ao buscar clientes via RPC.',
+      };
     }
 
     const rows = Array.isArray(data) ? data : [];
@@ -95,6 +134,7 @@ export async function buscarClientesRpc(params: {
         numero: r.numero ?? null,
         bairro: r.bairro ?? null,
         cidade: r.cidade ?? null,
+        observacoes: r.observacoes ?? r.observacao_cliente ?? null,
         tipo_cliente: r.tipo_cliente ?? (r.eh_revenda ? 'revenda' : 'final'),
         eh_revenda: Boolean(r.eh_revenda || r.tipo_cliente === 'revenda'),
         taxa_entrega_padrao: Number(r.taxa_entrega_padrao ?? 0) || 0,
@@ -102,7 +142,12 @@ export async function buscarClientesRpc(params: {
       })) as Cliente[];
 
     return { ok: true, clients: normalized };
-  } catch (err) {
-    return { ok: false, clients: [], error: err };
+  } catch (err: any) {
+    return {
+      ok: false,
+      clients: [],
+      error: err,
+      errorMessage: err?.message || 'Erro inesperado ao buscar clientes.',
+    };
   }
 }
