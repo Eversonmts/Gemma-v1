@@ -14,6 +14,7 @@ import { useBodyScrollLock } from '../lib/scrollLock';
 import {
   formatBrazilianWhatsAppMask,
   getTrackedOrderStatusMeta,
+  isPositionRecent,
   normalizeBrazilianWhatsApp,
   rastrearPedidosPorTelefone,
   TrackedOrder,
@@ -211,12 +212,13 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               const statusMeta = getTrackedOrderStatusMeta(order.status);
               const isCancelled = order.status === 'cancelado';
               const isDelivered = order.status === 'entregue';
-              const hasLiveCoords =
+              const hasRecentCoords =
                 order.em_rota === true &&
                 order.lat != null &&
                 order.lng != null &&
                 Number.isFinite(order.lat) &&
-                Number.isFinite(order.lng);
+                Number.isFinite(order.lng) &&
+                isPositionRecent(order.posicao_atualizada_em, 30);
               const displayCode = order.codigo_curto
                 ? order.codigo_curto.startsWith('#')
                   ? order.codigo_curto
@@ -286,17 +288,21 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         <span>Seu pedido está a caminho!</span>
                       </div>
 
-                      {hasLiveCoords ? (
+                      {hasRecentCoords ? (
                         <LiveDeliveryMap
                           lat={order.lat!}
                           lng={order.lng!}
+                          accuracyMeters={order.precisao_m}
                           updatedAt={order.posicao_atualizada_em}
                         />
                       ) : (
                         <div className="p-3 rounded-2xl bg-[#F4EEF8] border border-[#DFD2EA] text-xs text-[#3B184B] flex items-center gap-2">
                           <Clock className="w-4 h-4 shrink-0 text-[#6D28D9]" />
                           <span>
-                            Aguardando o sinal de GPS do entregador. Esta tela atualiza automaticamente a cada 15 segundos.
+                            {order.lat != null && order.lng != null
+                              ? 'Aguardando uma localização mais recente do entregador em tempo real.'
+                              : 'Aguardando o sinal de GPS do entregador.'}{' '}
+                            Esta tela atualiza automaticamente a cada 15 segundos.
                           </span>
                         </div>
                       )}

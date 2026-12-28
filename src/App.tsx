@@ -25,6 +25,7 @@ import {
   Menu,
   MessageCircle,
   MessageSquare,
+  Navigation,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -44,6 +45,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
+import { ROUTE_ORDER_STARTED_EVENT, useRouteGps } from './hooks/useRouteGps';
 import { GemaLogo } from './components/ui/GemaLogo';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
@@ -380,6 +382,17 @@ export default function App() {
   const handleProductCreateHandled = useCallback(() => setProductCreateRequest(0), []);
   const [performanceFocusSellerId, setPerformanceFocusSellerId] = useState<string | null>(null);
   const [serverTimeTick, setServerTimeTick] = useState(0);
+  const [inRouteOrdersCount, setInRouteOrdersCount] = useState(0);
+  const [showGpsPromptBanner, setShowGpsPromptBanner] = useState(false);
+  const [gpsPromptOrderName, setGpsPromptOrderName] = useState<string | null>(null);
+  const hadInRouteOrdersRef = useRef(false);
+
+  const canOperateGps =
+    currentUser?.perfil === 'admin' || currentUser?.perfil === 'entregador';
+  const routeGps = useRouteGps({
+    enabled: canOperateGps,
+    userId: currentUser?.id || null,
+  });
 
   useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen || isMobileDrawerOpen);
 
@@ -705,6 +718,9 @@ export default function App() {
   ]);
 
   const handleLogout = async () => {
+    routeGps.stop({ silent: true });
+    setShowGpsPromptBanner(false);
+    hadInRouteOrdersRef.current = false;
     setAuthErrorMsg(null);
     setAuthSupabaseError(null);
     try {
@@ -1313,6 +1329,72 @@ export default function App() {
     currentUser?.ver_todos_clientes,
     refreshTrigger,
   ]);
+
+  // Live count of orders in route ('em_rota' | 'proxima') for GPS auto-stop & prompt
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentUser?.id || !canOperateGps) {
+      setInRouteOrdersCount(0);
+      return;
+    }
+    let active = true;
+    const fetchInRouteCount = async () => {
+      try {
+        let query = supabase
+          .from('pedidos')
+          .select('id', { count: 'exact', head: true })
+          .in('status', ['em_rota', 'proxima']);
+        if (currentUser.perfil === 'entregador') {
+          query = query.eq('entregador_id', currentUser.id);
+        }
+        const { count, error } = await query;
+        if (!active || error) return;
+        const nextCount = count ?? 0;
+        setInRouteOrdersCount(nextCount);
+        if (nextCount > 0) {
+          hadInRouteOrdersRef.current = true;
+        }
+      } catch {
+        // ignore transient count error
+      }
+    };
+    void fetchInRouteCount();
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger, currentUser?.id, currentUser?.perfil, canOperateGps]);
+
+  // Auto-stop GPS when no orders remain em_rota (privacy protection)
+  useEffect(() => {
+    if (
+      canOperateGps &&
+      routeGps.status === 'on' &&
+      hadInRouteOrdersRef.current &&
+      inRouteOrdersCount === 0
+    ) {
+      hadInRouteOrdersRef.current = false;
+      setShowGpsPromptBanner(false);
+      routeGps.stop({
+        reason:
+          'Nenhum pedido em rota — transmissão de GPS encerrada automaticamente para preservar sua privacidade.',
+      });
+    }
+  }, [canOperateGps, inRouteOrdersCount, routeGps]);
+
+  // Prompt admin/driver to enable GPS when an order enters em_rota
+  useEffect(() => {
+    if (!canOperateGps) return;
+    const onOrderEnteredRoute = (ev: Event) => {
+      if (routeGps.status === 'off') {
+        const detail = (ev as CustomEvent<{ clienteNome?: string }>).detail;
+        setGpsPromptOrderName(detail?.clienteNome || null);
+        setShowGpsPromptBanner(true);
+      }
+    };
+    window.addEventListener(ROUTE_ORDER_STARTED_EVENT, onOrderEnteredRoute);
+    return () => {
+      window.removeEventListener(ROUTE_ORDER_STARTED_EVENT, onOrderEnteredRoute);
+    };
+  }, [canOperateGps, routeGps.status]);
 
   useEffect(() => {
     if (!isClosingAlertsOpen && !isHeaderDatePopoverOpen) return;
@@ -2402,6 +2484,61 @@ export default function App() {
                 </button>
               )}
 
+              {/* GPS Em Operação (OFF cinza | ON verde pulsante | ERRO âmbar) */}
+              {canOperateGps && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    routeGps.toggle();
+                    setShowGpsPromptBanner(false);
+                  }}
+                  title={
+                    routeGps.status === 'on'
+                      ? `GPS Em Operação: ON${
+                          routeGps.accuracyMeters !== null
+                            ? ` (±${routeGps.accuracyMeters}m${
+                                routeGps.waitingPrecision ? ' — aguardando ≤100m' : ''
+                              })`
+                            : ' (obtendo sinal...)'
+                        } — toque para desligar`
+                      : routeGps.status === 'error'
+                        ? `GPS Em Operação: ERRO — ${routeGps.errorMsg || 'toque para tentar novamente'}`
+                        : 'GPS Em Operação: OFF — toque para ativar'
+                  }
+                  aria-label={
+                    routeGps.status === 'on'
+                      ? 'GPS em operação ativo'
+                      : routeGps.status === 'error'
+                        ? 'GPS em operação com erro'
+                        : 'GPS em operação desligado'
+                  }
+                  className={`relative h-9 md:h-[38px] ${
+                    routeGps.status === 'on' && routeGps.accuracyMeters !== null
+                      ? 'px-2.5 gap-1.5'
+                      : 'w-9 md:w-[38px]'
+                  } rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                    routeGps.status === 'on'
+                      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
+                      : routeGps.status === 'error'
+                        ? 'bg-amber-500/15 border-amber-500/45 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                        : 'bg-surface-2 border-border text-muted hover:text-ink'
+                  }`}
+                >
+                  {routeGps.status === 'on' && (
+                    <span className="relative flex h-2 w-2 shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                    </span>
+                  )}
+                  <Navigation className="w-4 h-4 shrink-0" />
+                  {routeGps.status === 'on' && routeGps.accuracyMeters !== null && (
+                    <span className="hidden sm:inline text-[10px] font-mono-num font-bold leading-none">
+                      ±{routeGps.accuracyMeters}m
+                    </span>
+                  )}
+                </button>
+              )}
+
               {isAdmin && (
                 <div className="relative hidden md:block" ref={closingAlertsMenuRef}>
                   <button
@@ -2582,6 +2719,45 @@ export default function App() {
             mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
           }`}
         >
+          {/* Banner rápido: Ativar GPS Agora quando um pedido entra em_rota */}
+          {canOperateGps && showGpsPromptBanner && routeGps.status === 'off' && (
+            <div className="mb-3 p-3 rounded-2xl bg-emerald-500/12 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Navigation className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200 truncate">
+                    {gpsPromptOrderName
+                      ? `Pedido de ${gpsPromptOrderName} está em rota!`
+                      : 'Pedido entrou em rota!'}
+                  </p>
+                  <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+                    Ative o GPS para que o cliente acompanhe a entrega em tempo real na Loja Virtual.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    routeGps.start();
+                    setShowGpsPromptBanner(false);
+                  }}
+                  className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                >
+                  Ativar GPS Agora
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGpsPromptBanner(false)}
+                  className="h-8 px-2.5 rounded-lg border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-500/10 cursor-pointer"
+                >
+                  Agora não
+                </button>
+              </div>
+            </div>
+          )}
 
           {canSeeDashboard && (
             <div className={activeTab === 'painel' ? 'block' : 'hidden'}>

@@ -7,18 +7,25 @@ import { formatPosicaoAtualizada } from '../lib/storefrontTracking';
 interface LiveDeliveryMapProps {
   lat: number;
   lng: number;
+  accuracyMeters?: number | null;
   updatedAt?: string | null;
 }
 
 export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
   lat,
   lng,
+  accuracyMeters = null,
   updatedAt = null,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
+
+  const circleRadius =
+    accuracyMeters !== null && Number.isFinite(accuracyMeters) && accuracyMeters > 0
+      ? Math.max(40, Math.min(300, Math.round(accuracyMeters)))
+      : 120;
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -49,7 +56,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
     });
 
     const circle = L.circle([lat, lng], {
-      radius: 180,
+      radius: circleRadius,
       color: '#7C3AED',
       fillColor: '#7C3AED',
       fillOpacity: 0.12,
@@ -84,15 +91,21 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
     const nextLatLng: L.LatLngExpression = [lat, lng];
     markerRef.current?.setLatLng(nextLatLng);
     circleRef.current?.setLatLng(nextLatLng);
+    circleRef.current?.setRadius(circleRadius);
     map.panTo(nextLatLng, { animate: true, duration: 0.6 });
-  }, [lat, lng]);
+  }, [lat, lng, circleRadius]);
 
   return (
     <div className="rounded-2xl overflow-hidden border border-[#DDD6C9] bg-white shadow-xs">
       <div className="px-3.5 py-2 bg-[#F4EEF8] border-b border-[#DFD2EA] flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#3B184B]">
-        <span className="inline-flex items-center gap-1.5">
-          <Navigation className="w-3.5 h-3.5 text-[#6D28D9]" />
-          Localização aproximada em tempo real
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <Navigation className="w-3.5 h-3.5 text-[#6D28D9] shrink-0" />
+          <span>Localização aproximada em tempo real</span>
+          {accuracyMeters !== null && Number.isFinite(accuracyMeters) && (
+            <span className="px-1.5 py-0.5 rounded bg-white/80 border border-[#DFD2EA] font-mono text-[10px] font-bold text-[#5B21B6]">
+              ±{Math.round(accuracyMeters)}m
+            </span>
+          )}
         </span>
         <span className="inline-flex items-center gap-1 text-[#5B4570]">
           <Clock className="w-3 h-3" />

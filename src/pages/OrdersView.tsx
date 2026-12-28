@@ -45,6 +45,7 @@ import {
   transitionOrderStatus,
   updateOrderDeliveryDate,
 } from '../lib/orderTransitions';
+import { notifyOrderEnteredRoute } from '../hooks/useRouteGps';
 import {
   fetchFinanceiroResultadoEntregas,
   syncDeliveredOrderDeliveryCost,
@@ -1155,6 +1156,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     } else if (nextStatus === 'proxima') {
       openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');
     } else if (nextStatus === 'em_rota' && prevStatus !== 'proxima') {
+      notifyOrderEnteredRoute({ orderId: order.id, clienteNome: order.cliente_nome });
       openWhatsAppPreview({ ...order, status: 'em_rota' }, 'em_rota');
     } else if (
       nextStatus === 'pendente' &&

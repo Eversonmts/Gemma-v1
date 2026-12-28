@@ -221,6 +221,7 @@ export interface TrackedOrder {
   em_rota: boolean;
   lat: number | null;
   lng: number | null;
+  precisao_m: number | null;
   posicao_atualizada_em: string | null;
   endereco_resumo?: string | null;
   entregador_id?: string | null;
@@ -297,6 +298,9 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
     em_rota: explicitEmRota,
     lat,
     lng,
+    precisao_m: toFiniteNumber(
+      row?.precisao_m ?? row?.precisao ?? row?.accuracy ?? row?.accuracy_m
+    ),
     posicao_atualizada_em:
       row?.posicao_atualizada_em ?? row?.localizacao_atualizada_em ?? row?.updated_at_gps ?? null,
     endereco_resumo: row?.endereco_resumo ?? row?.endereco ?? null,
@@ -456,6 +460,17 @@ export function getTrackedOrderStatusMeta(status: string): {
         stepIndex: 0,
       };
   }
+}
+
+export function isPositionRecent(
+  raw: string | null | undefined,
+  maxAgeMinutes = 30
+): boolean {
+  if (!raw) return false;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return false;
+  const ageMs = Date.now() - d.getTime();
+  return ageMs <= maxAgeMinutes * 60 * 1000 && ageMs >= -5 * 60 * 1000;
 }
 
 export function formatPosicaoAtualizada(raw: string | null | undefined): string {
