@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Gema — Vendas, Entregas e Financeiro",
-  "short_name": "Gema",
-  "description": "Gestão diária de vendas, entregas, estoque e controle financeiro real.",
+  "name": "LojaKi — Gestão Comercial",
+  "short_name": "LojaKi",
+  "description": "Gestão comercial multiempresa: vendas, entregas, clientes, estoque e controle financeiro.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

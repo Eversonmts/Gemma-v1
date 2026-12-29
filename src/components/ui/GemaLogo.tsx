@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { useSystemBranding } from '../../lib/systemBranding';
 
 interface GemaLogoProps {
   variant?: 'on-dark' | 'on-light' | 'auto';
@@ -13,14 +14,17 @@ export const GemaLogo: React.FC<GemaLogoProps> = ({
   size = 'md',
   subtitle,
 }) => {
-  const iconSize = size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-12 h-12' : 'w-10 h-10';
+  const branding = useSystemBranding();
+  const [logoError, setLogoError] = useState(false);
+
+  const iconSize = size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-11 h-11' : 'w-9 h-9';
   const titleClass =
-    size === 'sm' ? 'text-base' : size === 'lg' ? 'text-2xl' : 'text-lg';
+    size === 'sm' ? 'text-sm' : size === 'lg' ? 'text-xl' : 'text-[17px]';
 
   const markBoxClass =
     variant === 'on-dark'
       ? 'bg-white/15 border border-white/25 text-white backdrop-blur-sm'
-      : 'gema-gradient text-white shadow-md shadow-[#4B0BDB]/25';
+      : 'gema-gradient text-white shadow-sm';
 
   const wordmarkClass =
     variant === 'on-dark'
@@ -30,50 +34,52 @@ export const GemaLogo: React.FC<GemaLogoProps> = ({
         : 'text-ink';
 
   const subClass =
-    variant === 'on-dark'
-      ? 'text-white/70'
-      : 'text-muted';
+    variant === 'on-dark' ? 'text-white/75' : 'text-muted';
+
+  const showCustomLogo = Boolean(branding.logoUrl && !logoError);
+  const resolvedSubtitle = subtitle ?? (collapsed ? undefined : branding.subtitle);
+  const initials = (branding.name || 'LK')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('') || 'LK';
 
   return (
-    <div className="inline-flex items-center gap-3 min-w-0 select-none">
+    <div className="inline-flex items-center gap-2.5 min-w-0 select-none">
       <div
-        className={`${iconSize} rounded-2xl flex items-center justify-center shrink-0 ${markBoxClass}`}
+        className={`${iconSize} rounded-xl flex items-center justify-center shrink-0 overflow-hidden ${
+          showCustomLogo
+            ? variant === 'on-dark'
+              ? 'bg-white border border-white/25'
+              : 'bg-surface border border-border'
+            : markBoxClass
+        }`}
       >
-        <svg
-          viewBox="0 0 32 32"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className="w-[58%] h-[58%]"
-          aria-hidden="true"
-        >
-          <path
-            d="M9.5 5.5H22.5L28 12.5L16 27L4 12.5L9.5 5.5Z"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinejoin="round"
-            fill="currentColor"
-            fillOpacity="0.14"
+        {showCustomLogo ? (
+          <img
+            src={branding.logoUrl!}
+            alt={branding.name}
+            onError={() => setLogoError(true)}
+            className="w-full h-full object-contain p-0.5"
           />
-          <path
-            d="M4.5 12.5H27.5M10 5.8L12.5 12.5L16 26.5L19.5 12.5L22 5.8"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        ) : (
+          <span className="font-display font-extrabold tracking-tight text-xs leading-none">
+            {initials.slice(0, 2)}
+          </span>
+        )}
       </div>
 
       {!collapsed && (
         <div className="flex flex-col min-w-0">
           <span
-            className={`font-display font-extrabold tracking-tight leading-none ${titleClass} ${wordmarkClass}`}
+            className={`font-display font-extrabold tracking-tight leading-none truncate ${titleClass} ${wordmarkClass}`}
           >
-            GEMA
+            {branding.name}
           </span>
-          {subtitle && (
-            <span className={`text-[11px] font-medium truncate mt-1 ${subClass}`}>
-              {subtitle}
+          {resolvedSubtitle && (
+            <span className={`text-[10.5px] font-medium truncate mt-0.5 ${subClass}`}>
+              {resolvedSubtitle}
             </span>
           )}
         </div>

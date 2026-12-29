@@ -398,55 +398,60 @@ export async function fetchResumoSaasEmpresas(): Promise<{
   };
 }
 
+const CORE_LIFECYCLE_COLUMNS = new Set(['status_operacional', 'excluida_em']);
+
+function extractMissingColumnFromError(err: any): string | null {
+  const msg = String(err?.message || '');
+  const pgMatch = /column\s+(?:[a-z0-9_]+\.)?"?([a-z0-9_]+)"?\s+does not exist/i.exec(msg);
+  if (pgMatch?.[1]) return pgMatch[1].toLowerCase();
+  const cacheMatch = /could not find the '([a-z0-9_]+)' column/i.exec(msg);
+  if (cacheMatch?.[1]) return cacheMatch[1].toLowerCase();
+  return null;
+}
+
 export async function fetchTodasEmpresas(): Promise<{
   data: EmpresaAtiva[];
   error: any | null;
   lifecyclePending: boolean;
+  missingColumns?: string[];
 }> {
-  let lifecyclePending = false;
-  let { data, error } = await supabase
-    .from('empresas')
-    .select(EMPRESAS_SELECT_SAAS_FULL)
-    .order('nome', { ascending: true });
+  const columns = EMPRESAS_SELECT_SAAS_FULL.split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const missingColumns: string[] = [];
 
-  if (error && SAAS_SCHEMA_COLUMN_RE.test(String(error.message || ''))) {
-    const withLifecycle = await supabase
+  let data: any = null;
+  let error: any = null;
+
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const res = await supabase
       .from('empresas')
-      .select(EMPRESAS_SELECT_WITH_LIFECYCLE)
+      .select(columns.join(', '))
       .order('nome', { ascending: true });
-    data = withLifecycle.data as any;
-    error = withLifecycle.error;
+
+    data = res.data;
+    error = res.error;
+    if (!error) break;
+
+    const missingCol = extractMissingColumnFromError(error);
+    if (!missingCol) break;
+
+    const idx = columns.findIndex((c) => c.toLowerCase() === missingCol);
+    if (idx === -1) break;
+
+    missingColumns.push(missingCol);
+    columns.splice(idx, 1);
   }
 
-  if (error && SAAS_SCHEMA_COLUMN_RE.test(String(error.message || ''))) {
-    lifecyclePending = true;
-    const withDomain = await supabase
-      .from('empresas')
-      .select(EMPRESAS_SELECT_WITH_DOMAIN)
-      .order('nome', { ascending: true });
-    data = withDomain.data as any;
-    error = withDomain.error;
-  }
+  // Somente sinaliza pendência de ciclo de vida se as colunas essenciais da Fase 1 realmente faltarem
+  const lifecyclePending = missingColumns.some((col) => CORE_LIFECYCLE_COLUMNS.has(col));
 
-  if (
-    error &&
-    /dominio_customizado|loja_descricao|loja_modalidade|loja_checkout_config|loja_frete_config|loja_aparencia_config|loja_personalizacao_ativa/i.test(
-      String(error.message || '')
-    )
-  ) {
-    const legacy = await supabase
-      .from('empresas')
-      .select(EMPRESAS_SELECT_LEGACY)
-      .order('nome', { ascending: true });
-    data = (legacy.data || []).map((r: any) => ({ ...r, dominio_customizado: null })) as any;
-    error = legacy.error;
-  }
-
-  if (error) return { data: [], error, lifecyclePending };
+  if (error) return { data: [], error, lifecyclePending, missingColumns };
   return {
     data: ((data || []) as any[]).map(normalizeEmpresaRow),
     error: null,
     lifecyclePending,
+    missingColumns,
   };
 }
 

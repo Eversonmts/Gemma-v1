@@ -776,62 +776,92 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-2.5">
-      {/* Compact Header */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <h1 className="font-display text-sm sm:text-base font-bold text-ink truncate">
-            {isAdmin ? 'Produtos & Estoque' : 'Catálogo'}
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-ink truncate">
+            {isAdmin ? 'Produtos' : 'Catálogo'}
           </h1>
-          <span className="text-[11px] font-mono-num font-semibold text-muted shrink-0">
-            ({filtered.length})
+          <span className="text-xs font-mono-num font-semibold text-muted shrink-0">
+            {filtered.length}
           </span>
         </div>
+      </div>
+
+      {/* Submenus superiores diretos de Produtos */}
+      <nav
+        aria-label="Submenus de Produtos"
+        className="flex items-center gap-1 border-b border-border overflow-x-auto no-scrollbar"
+      >
+        <button
+          type="button"
+          onClick={() => setFilterMode('todos')}
+          className={`px-3 py-2 border-b-2 -mb-px text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+            filterMode !== 'estoque'
+              ? 'border-primary text-primary'
+              : 'border-transparent text-muted hover:text-ink'
+          }`}
+        >
+          Lista de produtos ({counts.todos})
+        </button>
 
         {canEditProducts && (
-          <Button
-            variant="gradient"
-            size="sm"
-            onClick={openCreate}
-            leftIcon={<Plus className="w-3.5 h-3.5" />}
-            className="h-8 px-2.5 text-xs rounded-lg shrink-0"
+          <button
+            type="button"
+            onClick={() => setFilterMode('estoque')}
+            className={`px-3 py-2 border-b-2 -mb-px text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+              filterMode === 'estoque'
+                ? 'border-primary text-primary'
+                : 'border-transparent text-muted hover:text-ink'
+            }`}
           >
-            Novo Produto
-          </Button>
+            Controle de estoque
+          </button>
         )}
-      </div>
+
+        {canEditProducts && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="ml-auto my-1 h-7 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Criar produto</span>
+          </button>
+        )}
+      </nav>
 
       <SupabaseErrorAlert
         error={supabaseError}
         onDismiss={() => setSupabaseError(null)}
       />
 
-      {/* Compact Tabs + Search */}
+      {/* Busca + Filtros de tipo */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0">
-        <div className="flex items-center gap-1 overflow-x-auto shrink-0">
-          {(
-            [
-              { id: 'todos', label: `Todos (${counts.todos})` },
-              { id: 'unitarios', label: `Unitários (${counts.unitarios})` },
-              { id: 'kits', label: `Kits (${counts.kits})` },
-              ...(canEditProducts
-                ? [{ id: 'estoque' as const, label: 'Estoque' }]
-                : []),
-            ] as ReadonlyArray<{ id: ProductTabFilter; label: string }>
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilterMode(tab.id)}
-              className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                filterMode === tab.id
-                  ? 'gema-gradient text-white border-transparent'
-                  : 'bg-surface text-muted border-border hover:text-ink'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {filterMode !== 'estoque' && (
+          <div className="flex items-center gap-1 overflow-x-auto shrink-0">
+            {(
+              [
+                { id: 'todos', label: `Todos (${counts.todos})` },
+                { id: 'unitarios', label: `Unitários (${counts.unitarios})` },
+                { id: 'kits', label: `Kits (${counts.kits})` },
+              ] as ReadonlyArray<{ id: ProductTabFilter; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterMode(tab.id)}
+                className={`h-8 px-2.5 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                  filterMode === tab.id
+                    ? 'bg-primary-soft text-primary border-primary/40'
+                    : 'bg-surface text-muted border-border hover:text-ink'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="relative flex-1 min-w-0">
           <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -839,7 +869,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar produto, kit ou variação..."
+            placeholder="Buscar produto, kit, SKU ou variação..."
             className="w-full min-w-0 h-9 pl-8 pr-3 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
           />
         </div>

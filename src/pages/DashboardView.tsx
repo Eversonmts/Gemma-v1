@@ -684,379 +684,170 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <DashboardSkeleton />
       ) : isAdmin ? (
         <div className="space-y-3">
-          {/* Ações Rápidas (+ Novo Pedido, Ordem de Saída) */}
-          {dashboardPrefs.acoes_rapidas && (
-            <div className="grid grid-cols-2 gap-2">
+          {/* Atalho discreto informando que a gestão de encomendas agora fica em Pedidos */}
+          <div className="px-3.5 py-2.5 rounded-xl bg-surface border border-border flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-ink">
+                Indicadores comerciais do período ({PERIOD_LABELS[period]})
+              </p>
+              <p className="text-[11px] text-muted">
+                Gestão de encomendas, rotas, ordem de saída e novo pedido ficam centralizados em Pedidos.
+              </p>
+            </div>
+            {onOpenOrders && (
               <button
                 type="button"
-                onClick={onOpenNewOrder}
-                disabled={!canCreateOrder}
-                className="min-h-[46px] px-3 py-2 rounded-xl gema-gradient text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => onOpenOrders('pendente')}
+                className="h-8 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1 hover:opacity-90 cursor-pointer shrink-0"
               >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span className="truncate">Novo Pedido</span>
+                <span>Abrir Pedidos</span>
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
+            )}
+          </div>
 
-              <button
-                type="button"
-                onClick={() => setDispatchModalOpen(true)}
-                className="min-h-[46px] px-3 py-2 rounded-xl bg-surface border border-border hover:border-primary/40 text-ink font-bold text-xs flex items-center justify-center gap-1.5 gema-card-shadow active:scale-[0.99] transition-all cursor-pointer"
-              >
-                <Package className="w-4 h-4 text-primary shrink-0" />
-                <span className="truncate">Ordem de Saída</span>
-                {adminSummary.todayActiveDispatchCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-primary-soft text-primary font-mono-num text-[10px] font-extrabold shrink-0">
-                    {adminSummary.todayActiveDispatchCount}
-                  </span>
-                )}
-              </button>
+          {/* Pending Classification Slim Alert */}
+          {canSeeFinance && saldos.qtd_pendente_classificacao > 0 && (
+            <div className="py-2 px-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <p className="text-xs font-semibold text-amber-950 dark:text-amber-200 truncate">
+                  {saldos.qtd_pendente_classificacao} lançamento(s) aguardam classificação
+                </p>
+              </div>
+              {onOpenFinance && (
+                <button
+                  type="button"
+                  onClick={onOpenFinance}
+                  className="h-7 px-2.5 rounded-md bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Classificar
+                </button>
+              )}
             </div>
           )}
 
-          {/* Volumes e Unidades a Entregar Hoje */}
-          {dashboardPrefs.volumes_entregar && (
+          {/* Resumo Comercial e Financeiro */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             <button
               type="button"
-              onClick={() => setDispatchModalOpen(true)}
-              className="w-full px-3 py-2.5 rounded-xl bg-surface border border-border hover:border-primary/40 flex items-center justify-between gap-2 gema-card-shadow cursor-pointer transition-colors"
+              onClick={() => onOpenOrders?.('entregue')}
+              className="p-4 rounded-xl gema-gradient text-white text-left space-y-1 cursor-pointer transition-opacity hover:opacity-95 min-w-0"
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-primary-soft text-primary flex items-center justify-center shrink-0">
-                  <Package className="w-4 h-4" />
-                </div>
-                <div className="text-left min-w-0">
-                  <p className="text-xs font-bold text-ink truncate">
-                    Volumes para Entregar Hoje
-                  </p>
-                  <p className="text-[10px] text-muted truncate">
-                    Toque para abrir a Ordem de Saída
-                  </p>
-                </div>
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-white/85 truncate">
+                  Faturamento ({PERIOD_LABELS[period]})
+                </span>
+                <DollarSign className="w-4 h-4 text-white/80 shrink-0" />
               </div>
-              <div className="text-right shrink-0 font-mono-num">
-                <p className="text-sm font-extrabold text-primary leading-tight">
-                  {adminSummary.todayActiveDispatchCount} ped.
-                </p>
-                <p className="text-[10px] font-semibold text-muted leading-tight">
-                  {adminSummary.todayUnitsCount} unid.
-                </p>
-              </div>
+              <p className="font-mono-num text-2xl font-extrabold tracking-tight text-white truncate">
+                {formatBRL(adminSummary.faturamentoPeriodo)}
+              </p>
+              <p className="text-[11px] text-white/85 leading-snug font-mono-num">
+                {formatBRL(adminSummary.faturamentoRecebidoPeriodo)} recebido ·{' '}
+                {formatBRL(adminSummary.faturamentoFiadoPeriodo)} em fiado
+              </p>
             </button>
-          )}
 
-          {/* Pending Classification Slim Alert (only if financial summary is enabled) */}
-          {dashboardPrefs.resumo_financeiro &&
-            canSeeFinance &&
-            saldos.qtd_pendente_classificacao > 0 && (
-              <div className="py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <p className="text-xs font-semibold text-amber-950 dark:text-amber-200 truncate">
-                    {saldos.qtd_pendente_classificacao} lançamento(s) aguardam classificação
-                  </p>
-                </div>
-                {onOpenFinance && (
-                  <button
-                    type="button"
-                    onClick={onOpenFinance}
-                    className="h-7 px-2.5 rounded-md bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:text-slate-950 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    Classificar
-                  </button>
-                )}
-              </div>
-            )}
-
-          {/* Contadores rápidos do dia */}
-          {dashboardPrefs.contadores_hoje && (
-            <div className="grid grid-cols-4 gap-1.5">
-              <button
-                type="button"
-                onClick={() => onOpenOrders?.('pendente')}
-                className="p-2.5 rounded-xl bg-surface border border-border hover:border-amber-400/60 text-center gema-card-shadow cursor-pointer transition-colors min-w-0"
-              >
-                <span className="block font-mono-num text-base font-extrabold text-amber-600 dark:text-amber-400 leading-tight">
-                  {adminSummary.pendentesCount}
+            <button
+              type="button"
+              onClick={() => canSeeFinance && onOpenFinance?.()}
+              className="p-4 rounded-xl bg-surface border border-border hover:border-primary/40 text-left space-y-1 cursor-pointer transition-colors min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted truncate">
+                  Saldo de Caixa ({PERIOD_LABELS[period]})
                 </span>
-                <span className="block text-[10px] font-semibold text-muted truncate mt-0.5">
-                  Pendentes
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenOrders?.('em_rota')}
-                className="p-2.5 rounded-xl bg-surface border border-border hover:border-primary/50 text-center gema-card-shadow cursor-pointer transition-colors min-w-0"
-              >
-                <span className="block font-mono-num text-base font-extrabold text-primary leading-tight">
-                  {adminSummary.emRotaCount}
-                </span>
-                <span className="block text-[10px] font-semibold text-muted truncate mt-0.5">
-                  Em Rota
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenOrders?.('proxima')}
-                className="p-2.5 rounded-xl bg-surface border border-border hover:border-fuchsia-500/60 text-center gema-card-shadow cursor-pointer transition-colors min-w-0"
-              >
-                <span className="block font-mono-num text-base font-extrabold text-fuchsia-600 dark:text-fuchsia-400 leading-tight">
-                  {adminSummary.proximaCount}
-                </span>
-                <span className="block text-[10px] font-semibold text-muted truncate mt-0.5">
-                  Próxima
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenOrders?.('entregue')}
-                className="p-2.5 rounded-xl bg-surface border border-border hover:border-emerald-500/60 text-center gema-card-shadow cursor-pointer transition-colors min-w-0"
-              >
-                <span className="block font-mono-num text-base font-extrabold text-emerald-600 dark:text-emerald-400 leading-tight">
-                  {adminSummary.entreguesHoje}
-                </span>
-                <span className="block text-[10px] font-semibold text-muted truncate mt-0.5">
-                  Entregues
-                </span>
-              </button>
-            </div>
-          )}
-
-          {/* Resumo Financeiro (desligado por padrão) */}
-          {dashboardPrefs.resumo_financeiro && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onOpenOrders?.('entregue')}
-                className="p-3 rounded-xl gema-gradient text-white text-left space-y-1 gema-card-shadow cursor-pointer transition-transform active:scale-[0.99] min-w-0"
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-semibold text-white/90 truncate">
-                    Faturamento (Entregues · {PERIOD_LABELS[period]})
-                  </span>
-                  <DollarSign className="w-4 h-4 text-white/80 shrink-0" />
-                </div>
-                <p className="font-mono-num text-base font-bold text-white truncate">
-                  {formatBRL(adminSummary.faturamentoPeriodo)}
-                </p>
-                <p className="text-[10px] text-white/85 leading-snug">
-                  {formatBRL(adminSummary.faturamentoRecebidoPeriodo)} recebido •{' '}
-                  {formatBRL(adminSummary.faturamentoFiadoPeriodo)} em fiado
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => canSeeFinance && onOpenFinance?.()}
-                className="p-3 rounded-xl bg-surface border border-border hover:border-primary/40 text-left space-y-1 gema-card-shadow cursor-pointer transition-colors min-w-0"
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-semibold text-muted truncate">
-                    Saldo de Caixa ({PERIOD_LABELS[period]})
-                  </span>
-                  <TrendingUp
-                    className={`w-4 h-4 shrink-0 ${
-                      adminSummary.saldoCaixaPeriodo >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  />
-                </div>
-                <p
-                  className={`font-mono-num text-base font-bold truncate ${
+                <TrendingUp
+                  className={`w-4 h-4 shrink-0 ${
                     adminSummary.saldoCaixaPeriodo >= 0
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-rose-600 dark:text-rose-400'
                   }`}
-                >
-                  {formatBRL(adminSummary.saldoCaixaPeriodo)}
-                </p>
-                <p className="text-[10px] text-muted leading-snug font-mono-num">
-                  {adminSummary.hasCashEntries
-                    ? `+${formatBRL(adminSummary.entradasPeriodo)} recebidas − ${formatBRL(
-                        adminSummary.saidasPeriodo
-                      )} pagas`
-                    : 'Sem entradas/saídas no caixa neste período'}
-                </p>
-              </button>
-            </div>
-          )}
+                />
+              </div>
+              <p
+                className={`font-mono-num text-2xl font-extrabold tracking-tight truncate ${
+                  adminSummary.saldoCaixaPeriodo >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {formatBRL(adminSummary.saldoCaixaPeriodo)}
+              </p>
+              <p className="text-[11px] text-muted leading-snug font-mono-num">
+                {adminSummary.hasCashEntries
+                  ? `+${formatBRL(adminSummary.entradasPeriodo)} − ${formatBRL(
+                      adminSummary.saidasPeriodo
+                    )}`
+                  : 'Sem movimentações de caixa no período'}
+              </p>
+            </button>
 
-          {/* Fiado em Aberto (desligado por padrão) */}
-          {dashboardPrefs.fiado_aberto && (
             <button
               type="button"
               onClick={() => {
                 if (canOpenClientsOrFiado) onOpenResellers();
                 else if (canSeeFinance) onOpenFinance?.();
               }}
-              className="w-full p-3 rounded-xl bg-surface border border-amber-500/40 hover:border-amber-400 flex items-center justify-between gap-2 gema-card-shadow cursor-pointer transition-colors min-w-0"
+              className="p-4 rounded-xl bg-surface border border-border hover:border-amber-400/70 text-left space-y-1 cursor-pointer transition-colors min-w-0 sm:col-span-2 lg:col-span-1"
             >
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 truncate">
+                  Revenda &amp; Saldo Pendente
+                </span>
                 <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <div className="text-left min-w-0">
-                  <p className="text-xs font-bold text-ink truncate">
-                    Revenda &amp; Saldo Pendente
-                  </p>
-                  <p className="text-[10px] text-muted leading-snug">
-                    {adminSummary.resellersWithDebt} cliente(s)/cobrança(s) em aberto • Incluído no faturamento entregue, mas ainda fora do caixa
-                  </p>
-                </div>
               </div>
-              <span className="font-mono-num text-base font-bold text-amber-600 dark:text-amber-400 shrink-0">
+              <p className="font-mono-num text-2xl font-extrabold tracking-tight text-amber-600 dark:text-amber-400 truncate">
                 {formatBRL(adminSummary.totalFiadoAReceber)}
-              </span>
+              </p>
+              <p className="text-[11px] text-muted leading-snug">
+                {adminSummary.resellersWithDebt} cobrança(s) em aberto fora do caixa
+              </p>
             </button>
-          )}
+          </div>
 
-          {/* Ranking Rápido de Vendedores (desligado por padrão) */}
-          {dashboardPrefs.ranking_vendedores && (
-            <GemaCard padding="sm" className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-bold uppercase tracking-wide text-muted inline-flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-primary" />
-                  <span>Ranking de Vendedores ({PERIOD_LABELS[period]})</span>
-                </h2>
-              </div>
-              {adminSummary.sellerRanking.length === 0 ? (
-                <p className="text-xs text-muted py-2 text-center">
-                  Sem entregas registradas neste período.
-                </p>
-              ) : (
-                <ul className="divide-y divide-border/70">
-                  {adminSummary.sellerRanking.map((s, idx) => (
-                    <li
-                      key={s.id}
-                      className="py-1.5 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-5 h-5 rounded-md bg-primary-soft text-primary font-mono-num text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
-                          {idx + 1}
-                        </span>
-                        <span className="font-semibold text-ink truncate">
-                          {s.nome}
-                        </span>
-                        <span className="text-[10px] text-muted shrink-0">
-                          {s.entregues} entr.
-                        </span>
-                      </div>
-                      <span className="font-mono-num font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-                        {formatBRL(s.total)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </GemaCard>
-          )}
-
-          {/* Lista Compacta de Pedidos Ativos */}
-          {dashboardPrefs.lista_pedidos_ativos && (
-            <GemaCard padding="none" className="overflow-hidden">
-              <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-ink truncate">
-                    Pedidos Ativos ({adminSummary.pedidosAtivosTotal})
-                  </h2>
-                  <p className="text-[10px] text-muted truncate">
-                    Vendedor, cliente, bairro, quantidade e status
-                  </p>
-                </div>
-                {onOpenOrders && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenOrders('pendente')}
-                    className="text-[11px] font-bold text-primary hover:underline shrink-0 cursor-pointer"
+          {/* Ranking de Vendedores */}
+          <GemaCard padding="sm" className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wide text-muted inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-primary" />
+                <span>Ranking de Vendedores ({PERIOD_LABELS[period]})</span>
+              </h2>
+              <span className="text-[11px] font-mono-num text-muted">
+                {adminSummary.periodOrdersCount} entregues
+              </span>
+            </div>
+            {adminSummary.sellerRanking.length === 0 ? (
+              <p className="text-xs text-muted py-3 text-center">
+                Sem entregas registradas neste período.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border/70">
+                {adminSummary.sellerRanking.map((s, idx) => (
+                  <li
+                    key={s.id}
+                    className="py-2 flex items-center justify-between gap-2 text-xs"
                   >
-                    Ver todos →
-                  </button>
-                )}
-              </div>
-
-              {adminSummary.upcomingQueue.length === 0 ? (
-                <div className="py-3 px-3 text-xs text-muted text-center">
-                  Nenhum pedido pendente, em rota ou na próxima entrega no momento.
-                </div>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {adminSummary.upcomingQueue.map((o) => {
-                    const statusDot =
-                      o.status === 'proxima'
-                        ? 'bg-fuchsia-500'
-                        : o.status === 'em_rota'
-                          ? 'bg-primary'
-                          : 'bg-amber-500';
-                    const statusLabel =
-                      o.status === 'proxima'
-                        ? 'Próxima'
-                        : o.status === 'em_rota'
-                          ? 'Em Rota'
-                          : 'Pendente';
-                    const qtySummary = getOrderQuantitySummary(
-                      o,
-                      adminSummary.productUnitsById
-                    );
-                    const bairroLabel = o.cliente_bairro || o.clientes?.bairro || 'Sem bairro';
-
-                    return (
-                      <li
-                        key={o.id}
-                        onClick={() => onOpenOrders?.(o.status)}
-                        className="py-2 px-3 flex items-center justify-between gap-2 text-xs hover:bg-surface-2/60 transition-colors cursor-pointer"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
-                            <span className="font-semibold text-ink truncate">
-                              {o.cliente_nome}
-                            </span>
-                            {o.vendedor_nome && (
-                              <span className="text-[10px] text-muted truncate">
-                                • {o.vendedor_nome}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[10px] text-muted truncate pl-3.5">
-                            {bairroLabel}
-                            {qtySummary.label ? ` · ${qtySummary.label}` : ''} ·{' '}
-                            {formatActiveScheduleLabel(o.data_entrega)}
-                          </p>
-                        </div>
-                        <div className="flex flex-col items-end gap-0.5 shrink-0">
-                          <span className="px-1.5 py-0 rounded bg-surface-2 border border-border text-[10px] font-semibold text-muted">
-                            {statusLabel}
-                          </span>
-                          <span className="font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
-                            {formatBRL(o.valor_total)}
-                          </span>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </GemaCard>
-          )}
-
-          {/* Fallback se todos os blocos forem desligados */}
-          {!dashboardPrefs.acoes_rapidas &&
-            !dashboardPrefs.volumes_entregar &&
-            !dashboardPrefs.contadores_hoje &&
-            !dashboardPrefs.lista_pedidos_ativos &&
-            !dashboardPrefs.resumo_financeiro &&
-            !dashboardPrefs.ranking_vendedores &&
-            !dashboardPrefs.fiado_aberto && (
-              <GemaCard padding="md" className="text-center space-y-2 py-6">
-                <p className="text-sm font-bold text-ink">
-                  Todos os blocos do Painel estão ocultos
-                </p>
-                <p className="text-xs text-muted">
-                  Ative os módulos desejados em Configurações → Aparência &amp; Painel.
-                </p>
-              </GemaCard>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-5 h-5 rounded-md bg-primary-soft text-primary font-mono-num text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <span className="font-semibold text-ink truncate">
+                        {s.nome}
+                      </span>
+                      <span className="text-[11px] text-muted shrink-0">
+                        {s.entregues} entr.
+                      </span>
+                    </div>
+                    <span className="font-mono-num font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+                      {formatBRL(s.total)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             )}
+          </GemaCard>
 
           <OrderDispatchModal
             open={dispatchModalOpen}

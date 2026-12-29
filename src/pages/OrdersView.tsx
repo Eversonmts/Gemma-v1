@@ -1532,11 +1532,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   return (
     <div className="w-full max-w-full space-y-2.5 overflow-x-clip">
       {/* Compact Header */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
         <div className="min-w-0">
           <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-ink truncate">
-            {driverMode ? '🚗 Modo Entrega' : isDriver ? 'Minhas Entregas' : 'Pedidos'}
+            {driverMode ? 'Modo Entrega' : isDriver ? 'Minhas Entregas' : 'Pedidos'}
           </h1>
+          {!driverMode && (
+            <p className="text-[11px] text-muted truncate">
+              Encomendas, rotas de entrega, ordem de saída e aprovação
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -1545,13 +1550,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             aria-pressed={driverMode}
             onClick={() => setDriverMode((prev) => !prev)}
             title="Alternar Modo Entrega"
-            className={`min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+            className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
               driverMode
                 ? 'gema-gradient text-white border-transparent shadow-sm'
                 : 'bg-surface text-ink border-border hover:border-primary/40'
             }`}
           >
-            <Car className="w-4 h-4 shrink-0" />
+            <Car className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden xs:inline sm:inline">Modo Entrega</span>
           </button>
 
@@ -1561,26 +1566,89 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               onClick={onOpenHistory}
               title="Histórico Geral"
               aria-label="Histórico Geral"
-              className="min-h-[38px] px-2.5 rounded-xl bg-surface text-ink border border-border hover:border-primary/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-8 px-2.5 rounded-lg bg-surface text-ink border border-border hover:border-primary/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <History className="w-4 h-4 text-primary shrink-0" />
+              <History className="w-3.5 h-3.5 text-primary shrink-0" />
               <span className="hidden sm:inline">Histórico</span>
             </button>
           )}
-
-          {!driverMode && canCreateOrder && (
-            <Button
-              variant="gradient"
-              size="sm"
-              onClick={onOpenNewOrder}
-              leftIcon={<Plus className="w-4 h-4" />}
-              className="min-h-[38px] px-3 rounded-xl"
-            >
-              <span>Novo</span>
-            </Button>
-          )}
         </div>
       </div>
+
+      {/* Menus superiores diretos do módulo Pedidos */}
+      {!driverMode && (
+        <nav
+          aria-label="Atalhos de Pedidos"
+          className="flex items-center gap-1 border-b border-border overflow-x-auto no-scrollbar"
+        >
+          {(
+            [
+              {
+                id: 'analise',
+                label: 'Análise',
+                count: counts.analise,
+                active: queueFilter === 'analise',
+                onClick: () => {
+                  setCalendarDateFilter(null);
+                  setShowAllClosedDates(true);
+                  setQueueFilter('analise');
+                },
+              },
+              {
+                id: 'hoje',
+                label: 'Hoje',
+                count: undefined as number | undefined,
+                active: calendarDateFilter === today && queueFilter !== 'analise',
+                onClick: () => {
+                  setCalendarDateFilter(today);
+                  setShowAllClosedDates(false);
+                  if (queueFilter === 'analise') setQueueFilter('pendente');
+                },
+              },
+              {
+                id: 'todos',
+                label: 'Todos os pedidos',
+                count: undefined as number | undefined,
+                active: !calendarDateFilter && queueFilter !== 'analise',
+                onClick: () => {
+                  setCalendarDateFilter(null);
+                  setShowAllClosedDates(true);
+                  if (queueFilter === 'analise') setQueueFilter('pendente');
+                },
+              },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={item.onClick}
+              className={`relative px-3 py-2 text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 border-b-2 -mb-px ${
+                item.active
+                  ? 'border-primary text-primary'
+                  : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              <span>{item.label}</span>
+              {item.count !== undefined && item.count > 0 && (
+                <span className="px-1.5 py-0 rounded bg-rose-600 text-white text-[10px] font-mono-num font-bold">
+                  {item.count}
+                </span>
+              )}
+            </button>
+          ))}
+
+          {canCreateOrder && (
+            <button
+              type="button"
+              onClick={onOpenNewOrder}
+              className="ml-auto my-1 h-7 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Novo pedido</span>
+            </button>
+          )}
+        </nav>
+      )}
 
       {/* Sticky 1-Line Status Tabs + Compact Search & Advanced Filter Button */}
       <div

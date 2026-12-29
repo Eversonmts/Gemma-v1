@@ -71,16 +71,19 @@ import { Badge } from '../components/ui/Badge';
 import { ModalShell } from '../components/ui/Modal';
 import { PublicChatOrderView } from './PublicChatOrderView';
 import { StorefrontConfigPanel } from '../components/storefront/StorefrontConfigPanel';
+import { SystemBrandingCard } from '../components/SystemBrandingCard';
+import { StartupPrefsCard } from '../components/StartupPrefsCard';
 
 export type SettingsTab = 'loja_virtual' | 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'aparencia';
 
 interface SettingsViewProps {
   currentUser?: UsuarioEquipe | null;
   requestedTab?: { tab: SettingsTab; key: number } | null;
+  embeddedTab?: SettingsTab;
   refreshTrigger?: number;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
-  onConfigChanged: () => void;
+  onConfigChanged?: () => void;
   notifPermission?: 'default' | 'granted' | 'denied' | 'unsupported';
   requestingNotif?: boolean;
   pushConfigured?: boolean;
@@ -151,10 +154,11 @@ const WA_VARIABLES = [
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser = null,
   requestedTab = null,
+  embeddedTab,
   refreshTrigger = 0,
   theme = 'dark',
   onToggleTheme,
-  onConfigChanged,
+  onConfigChanged = () => {},
   notifPermission = 'default',
   requestingNotif = false,
   pushConfigured = true,
@@ -163,8 +167,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const { empresa: activeEmpresa, refreshEmpresa } = useEmpresaAtiva();
   const [activeTab, setActiveTab] = useState<SettingsTab>(
-    requestedTab?.tab || 'loja_virtual'
+    embeddedTab || requestedTab?.tab || 'aparencia'
   );
+  const currentTab = embeddedTab || activeTab;
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [errorState, setErrorState] = useState<SupabaseErrorState | null>(null);
@@ -852,62 +857,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="w-full max-w-full space-y-3 overflow-x-clip">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Settings className="w-4 h-4 text-primary shrink-0" />
-            <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-ink truncate">
-              Configurações do Sistema
-            </h1>
-          </div>
-          <p className="text-[11px] text-muted truncate">
-            Loja virtual, IA, WhatsApp, taxas por bairro e aparência do painel
-          </p>
-        </div>
+      {/* Header & Tabs (ocultos quando embutido na barra lateral da Loja Virtual) */}
+      {!embeddedTab && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-primary shrink-0" />
+                <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-ink truncate">
+                  Configurações do Sistema
+                </h1>
+              </div>
+              <p className="text-[11px] text-muted truncate">
+                Identidade do sistema, comportamento ao iniciar, WhatsApp, IA e aparência
+              </p>
+            </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setPreviewSlug('loja');
-            setPreviewOpen(true);
-          }}
-          leftIcon={<FlaskConical className="w-3.5 h-3.5 text-primary" />}
-        >
-          Simular Chat
-        </Button>
-      </div>
-
-      {/* 5 Compact Horizontal Tabs */}
-      <div
-        role="tablist"
-        aria-label="Central de Configurações"
-        className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar"
-      >
-        {SETTINGS_TABS.map((tab) => {
-          const active = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
+            <Button
               type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setActiveTab(tab.key)}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 sm:flex-1 ${
-                active
-                  ? 'gema-gradient text-white shadow-xs'
-                  : 'text-muted hover:text-ink hover:bg-surface-2'
-              }`}
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setPreviewSlug('loja');
+                setPreviewOpen(true);
+              }}
+              leftIcon={<FlaskConical className="w-3.5 h-3.5 text-primary" />}
             >
-              {tab.icon}
-              <span className="sm:hidden">{tab.shortLabel}</span>
-              <span className="hidden sm:inline">{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+              Simular Chat
+            </Button>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Central de Configurações"
+            className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border overflow-x-auto whitespace-nowrap no-scrollbar"
+          >
+            {SETTINGS_TABS.map((tab) => {
+              const active = currentTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 sm:flex-1 ${
+                    active
+                      ? 'gema-gradient text-white shadow-xs'
+                      : 'text-muted hover:text-ink hover:bg-surface-2'
+                  }`}
+                >
+                  {tab.icon}
+                  <span className="sm:hidden">{tab.shortLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       <SupabaseErrorAlert
         error={errorState}
@@ -924,7 +932,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ) : null}
 
       {/* TAB 0: LOJA VIRTUAL MULTIEMPRESA (5 SUB-ABAS A–E) */}
-      {!loading && activeTab === 'loja_virtual' && (
+      {!loading && currentTab === 'loja_virtual' && (
         <StorefrontConfigPanel
           onOpenRegionalFees={() => setActiveTab('taxas')}
           onConfigSaved={onConfigChanged}
@@ -932,7 +940,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* TAB 1: LOJA & LINKS */}
-      {!loading && activeTab === 'loja' && (
+      {!loading && currentTab === 'loja' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-start">
           <form
             onSubmit={(e) => {
@@ -1639,7 +1647,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* TAB 2: ATENDIMENTO IA */}
-      {!loading && activeTab === 'ia' && (
+      {!loading && currentTab === 'ia' && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1812,7 +1820,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* TAB 3: MENSAGENS WHATSAPP (5 MODELOS) */}
-      {!loading && activeTab === 'whatsapp' && (
+      {!loading && currentTab === 'whatsapp' && (
         <form onSubmit={handleSaveWhatsappTemplates}>
           <GemaCard padding="sm" className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
@@ -1987,7 +1995,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* TAB 4: TAXAS DE ENTREGA (CIDADE / BAIRRO) */}
-      {!loading && activeTab === 'taxas' && (
+      {!loading && currentTab === 'taxas' && (
         <div className="space-y-3">
           {/* Default Store Delivery Fee */}
           <GemaCard padding="sm" className="space-y-2.5">
@@ -2271,9 +2279,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* TAB: Aparência & Painel */}
-      {activeTab === 'aparencia' && (
+      {/* TAB: Aparência, Identidade LojaKi & Abertura Inicial */}
+      {currentTab === 'aparencia' && (
         <div className="space-y-3">
+          {/* Preferência de abertura inicial por usuário */}
+          <StartupPrefsCard currentUser={currentUser} />
+
+          {/* Identidade visual do sistema (isolada das empresas clientes) */}
+          <SystemBrandingCard />
+
           {/* Tema Claro / Escuro */}
           <GemaCard padding="sm" className="space-y-3">
             <div className="flex items-center justify-between gap-3">

@@ -111,7 +111,12 @@ import { SettingsTab, SettingsView } from './pages/SettingsView';
 import { PublicChatOrderView } from './pages/PublicChatOrderView';
 import { PublicStorefrontView } from './pages/PublicStorefrontView';
 import { StorefrontAdminView } from './pages/StorefrontAdminView';
+import { StorefrontHubView } from './pages/StorefrontHubView';
+import { RemarketingCrmView } from './pages/RemarketingCrmView';
+import { NeutralHomeView } from './components/NeutralHomeView';
 import { SaasAdminView } from './pages/SaasAdminView';
+import { useSystemBranding } from './lib/systemBranding';
+import { getUserStartupPrefs, recordUserLastTab } from './lib/userStartupPrefs';
 import {
   AccordionMenuKey,
   AccordionNavEntry,
@@ -143,12 +148,15 @@ import {
 } from './types/gema';
 
 type AppTab =
+  | 'inicio'
   | 'pdv'
   | 'painel'
   | 'pedidos'
   | 'clientes'
+  | 'remarketing'
   | 'produtos'
   | 'financeiro'
+  | 'loja_virtual'
   | 'loja_online'
   | 'agente_ia'
   | 'links_vendedores'
@@ -259,14 +267,25 @@ function clearAuthParamsFromAddressBar() {
 
 function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   if (user.perfil === 'entregador') {
-    return ['pedidos'];
+    return ['inicio', 'pedidos'];
   }
 
   if (user.perfil === 'vendedor') {
-    return ['pdv', 'painel', 'pedidos', 'clientes', 'produtos', 'minha_loja', 'historico', 'ganhos'];
+    return [
+      'inicio',
+      'pdv',
+      'painel',
+      'pedidos',
+      'clientes',
+      'remarketing',
+      'produtos',
+      'minha_loja',
+      'historico',
+      'ganhos',
+    ];
   }
 
-  const tabs: AppTab[] = [];
+  const tabs: AppTab[] = ['inicio'];
   if (user.perfil === 'admin' || user.criar_pedidos) tabs.push('pdv');
   if (user.ver_dashboard) tabs.push('painel');
   if (
@@ -284,12 +303,13 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
     user.excluir_clientes ||
     user.gerenciar_fiado_revenda
   ) {
-    tabs.push('clientes');
+    tabs.push('clientes', 'remarketing');
   }
   if (user.ver_produtos) tabs.push('produtos');
   if (user.ver_financeiro) tabs.push('financeiro');
   if (user.perfil === 'admin') {
     tabs.push(
+      'loja_virtual',
       'loja_online',
       'agente_ia',
       'links_vendedores',
@@ -302,12 +322,13 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
     }
   }
   if (user.ver_historico_geral) tabs.push('historico');
-  if (tabs.length === 0) tabs.push('pedidos');
+  if (tabs.length <= 1) tabs.push('pedidos');
   return tabs;
 }
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
+  const systemBranding = useSystemBranding();
   const {
     empresaId: activeEmpresaId,
     empresa: activeEmpresa,
@@ -360,7 +381,8 @@ export default function App() {
     () => INITIAL_RECOVERY_URL_INFO.urlErrorMessage
   );
 
-  const [activeTab, setActiveTab] = useState<AppTab>('painel');
+  const [activeTab, setActiveTab] = useState<AppTab>('inicio');
+  const startupAppliedForUserRef = useRef<string | null>(null);
   const [clientsSubTab, setClientsSubTab] = useState<ClientType>('final');
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
@@ -1549,19 +1571,49 @@ export default function App() {
     [currentUser]
   );
 
-  // Keep activeTab strictly within the authenticated user's permitted tabs
-  // (pousa em Painel/Pedidos ao entrar, deixando PDV como primeiro item clicável do menu)
+  // Aplica a preferência de tela inicial por usuário (e mantém activeTab dentro das permissões)
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      startupAppliedForUserRef.current = null;
+      return;
+    }
+    const userScopeKey = `${activeEmpresaId || 'global'}:${currentUser.id}`;
+    if (startupAppliedForUserRef.current !== userScopeKey) {
+      startupAppliedForUserRef.current = userScopeKey;
+      const prefs = getUserStartupPrefs(currentUser.id, activeEmpresaId);
+      if (prefs.autoOpenDashboard && allowedTabs.includes('painel')) {
+        setActiveTab('painel');
+        return;
+      }
+      if (
+        prefs.fallbackLanding === 'last_area' &&
+        prefs.lastActiveTab &&
+        allowedTabs.includes(prefs.lastActiveTab as AppTab)
+      ) {
+        setActiveTab(prefs.lastActiveTab as AppTab);
+        return;
+      }
+      const neutralTarget = allowedTabs.includes('inicio')
+        ? 'inicio'
+        : allowedTabs.find((t) => t === 'pedidos') || allowedTabs[0] || 'pedidos';
+      setActiveTab(neutralTarget);
+      return;
+    }
     if (!allowedTabs.includes(activeTab)) {
-      const landingTab =
-        allowedTabs.find((t) => t === 'painel') ||
-        allowedTabs.find((t) => t === 'pedidos') ||
-        allowedTabs[0] ||
-        'pedidos';
+      const landingTab = allowedTabs.includes('inicio')
+        ? 'inicio'
+        : allowedTabs.find((t) => t === 'pedidos') || allowedTabs[0] || 'pedidos';
       setActiveTab(landingTab);
     }
-  }, [currentUser, allowedTabs, activeTab]);
+  }, [currentUser, activeEmpresaId, allowedTabs, activeTab]);
+
+  // Salva a última área visitada por usuário (para opção "Última área utilizada")
+  useEffect(() => {
+    if (!currentUser || !startupAppliedForUserRef.current) return;
+    if (allowedTabs.includes(activeTab)) {
+      recordUserLastTab(currentUser.id, activeEmpresaId, activeTab);
+    }
+  }, [currentUser, activeEmpresaId, activeTab, allowedTabs]);
 
   // Garante isolamento por empresa_id se a sessão restaurada terminar antes do subdomínio resolver
   useEffect(() => {
@@ -1857,6 +1909,8 @@ export default function App() {
     }
   };
 
+  const canSeeRemarketing = allowedTabs.includes('remarketing');
+  const canSeeStorefrontHub = isAdmin && allowedTabs.includes('loja_virtual');
   const allNavDefs: Array<{
     id: AppTab;
     label: string;
@@ -1864,10 +1918,12 @@ export default function App() {
     group: 'Principal' | 'Gestão';
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'pdv', label: 'Painel de Vendas', mobileLabel: 'PDV', group: 'Principal', icon: ShoppingCart },
-    { id: 'painel', label: 'Painel', group: 'Principal', icon: BarChart3 },
+    { id: 'inicio', label: 'Início', group: 'Principal', icon: Home },
+    { id: 'pdv', label: 'PDV', mobileLabel: 'PDV', group: 'Principal', icon: ShoppingCart },
+    { id: 'painel', label: 'Painel de Vendas', group: 'Principal', icon: BarChart3 },
     { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: Truck },
     { id: 'clientes', label: 'Clientes', group: 'Principal', icon: Users },
+    { id: 'remarketing', label: 'Remarketing CRM', mobileLabel: 'CRM', group: 'Principal', icon: Sparkles },
     { id: 'produtos', label: 'Produtos', group: 'Principal', icon: Package },
     { id: 'financeiro', label: 'Financeiro', group: 'Gestão', icon: DollarSign },
     ...(isSeller
@@ -1921,25 +1977,32 @@ export default function App() {
         : 'Entregador';
 
   const currentTabMeta =
-    activeTab === 'configuracoes'
-      ? 'Configurações'
-      : activeTab === 'loja_online'
-        ? 'Loja Online'
-        : activeTab === 'agente_ia'
-          ? 'Agente de IA'
-          : activeTab === 'links_vendedores'
-            ? 'Links dos Vendedores'
-            : activeTab === 'minha_loja'
-              ? 'Minha Loja Virtual'
-              : activeTab === 'equipe'
-                ? 'Membros & Permissões'
-                : activeTab === 'saas'
-                  ? 'Empresas / SaaS'
-                  : activeTab === 'vendedores_dashboard'
-                    ? 'Dashboard de Vendedores'
-                    : activeTab === 'historico'
-                      ? 'Histórico Geral'
-                      : desktopNavItems.find((item) => item.id === activeTab)?.label || 'GEMA';
+    activeTab === 'inicio'
+      ? 'Início'
+      : activeTab === 'remarketing'
+        ? 'Remarketing CRM'
+        : activeTab === 'loja_virtual'
+          ? 'Loja Virtual'
+          : activeTab === 'configuracoes'
+            ? 'Configurações'
+            : activeTab === 'loja_online'
+              ? 'Loja Online'
+              : activeTab === 'agente_ia'
+                ? 'Agente de IA'
+                : activeTab === 'links_vendedores'
+                  ? 'Links dos Vendedores'
+                  : activeTab === 'minha_loja'
+                    ? 'Minha Loja Virtual'
+                    : activeTab === 'equipe'
+                      ? 'Membros & Permissões'
+                      : activeTab === 'saas'
+                        ? 'Empresas / SaaS'
+                        : activeTab === 'vendedores_dashboard'
+                          ? 'Dashboard de Vendedores'
+                          : activeTab === 'historico'
+                            ? 'Histórico Geral'
+                            : desktopNavItems.find((item) => item.id === activeTab)?.label ||
+                              systemBranding.name;
 
   const openTeamClosingsShortcut = () => {
     setFinanceFocusTab({ tab: 'vendedores', key: Date.now() });
@@ -2022,10 +2085,19 @@ export default function App() {
   const sidebarSections: AccordionNavSection[] = [];
 
   const principalEntries: AccordionNavEntry[] = [];
+  if (allowedTabs.includes('inicio')) {
+    principalEntries.push({
+      id: 'inicio',
+      label: 'Início',
+      icon: Home,
+      active: activeTab === 'inicio',
+      onClick: () => setActiveTab('inicio'),
+    });
+  }
   if (canSeePdv) {
     principalEntries.push({
       id: 'pdv',
-      label: 'Painel de Vendas',
+      label: 'PDV',
       icon: ShoppingCart,
       active: activeTab === 'pdv',
       onClick: () => setActiveTab('pdv'),
@@ -2034,8 +2106,8 @@ export default function App() {
   if (canSeeDashboard) {
     principalEntries.push({
       id: 'painel',
-      label: 'Painel',
-      icon: Home,
+      label: 'Painel de Vendas',
+      icon: BarChart3,
       active: activeTab === 'painel',
       onClick: () => setActiveTab('painel'),
     });
@@ -2043,186 +2115,50 @@ export default function App() {
   if (canSeeOrders) {
     principalEntries.push({
       id: 'pedidos',
-      accordionKey: 'pedidos',
       label: 'Pedidos',
       icon: Package,
       active: activeTab === 'pedidos' || activeTab === 'historico',
-      badge: analysisOrdersCount,
+      badge: analysisOrdersCount > 0 ? analysisOrdersCount : undefined,
       badgeTone: 'rose',
-      subItems: [
-        {
-          id: 'pedidos-analise',
-          label: 'Em Análise',
-          icon: Clock,
-          badge: analysisOrdersCount,
-          badgeTone: 'rose',
-          active: activeTab === 'pedidos' && activeOrderSubHint === 'analise',
-          onClick: () => navigateOrdersSub('analise'),
-        },
-        {
-          id: 'pedidos-hoje',
-          label: 'Hoje (Rota do Dia)',
-          icon: Calendar,
-          active: activeTab === 'pedidos' && activeOrderSubHint === 'hoje',
-          onClick: () => navigateOrdersSub('hoje'),
-        },
-        {
-          id: 'pedidos-todos',
-          label: 'Todos os Pedidos',
-          icon: List,
-          active: activeTab === 'pedidos' && activeOrderSubHint === 'todos',
-          onClick: () => navigateOrdersSub('todos'),
-        },
-        ...(canCreateOrders
-          ? [
-              {
-                id: 'pedidos-novo',
-                label: 'Novo Pedido',
-                icon: Plus,
-                dividerBefore: true,
-                onClick: () => openNewOrder(null),
-              },
-            ]
-          : []),
-      ],
+      onClick: () => setActiveTab('pedidos'),
     });
   }
   if (canSeeFinance) {
     principalEntries.push({
       id: 'financeiro',
-      accordionKey: 'financeiro',
       label: 'Financeiro',
       icon: DollarSign,
       active: activeTab === 'financeiro',
       badge: isAdmin && adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
       badgeTone: 'amber',
-      subItems: [
-        {
-          id: 'fin-extrato',
-          label: 'Caixa & Extrato',
-          icon: Receipt,
-          active: activeTab === 'financeiro' && activeFinanceSubHint === 'extrato',
-          onClick: () => navigateFinanceSub('extrato'),
-        },
-        {
-          id: 'fin-fiado',
-          label: 'Revenda & Saldo Pendente',
-          icon: Wallet,
-          active: activeTab === 'financeiro' && activeFinanceSubHint === 'fiado',
-          onClick: () => navigateFinanceSub('fiado'),
-        },
-        {
-          id: 'fin-crediario',
-          label: 'Crediário',
-          icon: CreditCard,
-          active: activeTab === 'financeiro' && activeFinanceSubHint === 'crediario',
-          onClick: () => navigateFinanceSub('crediario'),
-        },
-        ...(isAdmin
-          ? [
-              {
-                id: 'fin-vendedores',
-                label: 'Vendedores & Comissões',
-                icon: ClipboardCheck,
-                badge: adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
-                badgeTone: 'rose' as const,
-                active:
-                  activeTab === 'financeiro' && activeFinanceSubHint === 'vendedores',
-                onClick: () => navigateFinanceSub('vendedores'),
-              },
-            ]
-          : []),
-      ],
+      onClick: () => setActiveTab('financeiro'),
     });
   }
   if (canSeeClients) {
     principalEntries.push({
       id: 'clientes',
-      accordionKey: 'clientes',
       label: 'Clientes',
       icon: Users,
       active: activeTab === 'clientes',
-      subItems: [
-        {
-          id: 'cli-ativos',
-          label: 'Clientes Ativos',
-          icon: UserCheck,
-          active:
-            activeTab === 'clientes' &&
-            (clientsFilterRequest?.tab || clientsSubTab) !== 'revenda' &&
-            clientsFilterRequest?.tab !== 'remarketing',
-          onClick: () => navigateClientsSub('todos'),
-        },
-        ...(!isSeller
-          ? [
-              {
-                id: 'cli-revenda',
-                label: 'Clientes Revenda',
-                icon: Users,
-                active:
-                  activeTab === 'clientes' &&
-                  (clientsFilterRequest?.tab || clientsSubTab) === 'revenda',
-                onClick: () => navigateClientsSub('revenda'),
-              },
-            ]
-          : []),
-        {
-          id: 'cli-remarketing',
-          label: 'Remarketing (CRM)',
-          icon: Sparkles,
-          active:
-            activeTab === 'clientes' &&
-            clientsFilterRequest?.tab === 'remarketing',
-          onClick: () => navigateClientsSub('remarketing'),
-        },
-        ...(canCreateClientsNav
-          ? [
-              {
-                id: 'cli-novo',
-                label: 'Novo Cliente',
-                icon: UserPlus,
-                dividerBefore: true,
-                onClick: openNewClientFromNav,
-              },
-            ]
-          : []),
-      ],
+      onClick: () => setActiveTab('clientes'),
+    });
+  }
+  if (canSeeRemarketing) {
+    principalEntries.push({
+      id: 'remarketing',
+      label: 'Remarketing CRM',
+      icon: Sparkles,
+      active: activeTab === 'remarketing',
+      onClick: () => setActiveTab('remarketing'),
     });
   }
   if (canSeeProducts) {
     principalEntries.push({
       id: 'produtos',
-      accordionKey: 'produtos',
       label: 'Produtos',
       icon: Boxes,
       active: activeTab === 'produtos',
-      subItems: [
-        {
-          id: 'prod-lista',
-          label: 'Lista de Produtos',
-          icon: List,
-          active: activeTab === 'produtos' && activeProductSubHint !== 'estoque',
-          onClick: () => navigateProductsSub('todos'),
-        },
-        ...(canEditProductsNav
-          ? [
-              {
-                id: 'prod-estoque',
-                label: 'Controle de Estoque',
-                icon: Package,
-                active: activeTab === 'produtos' && activeProductSubHint === 'estoque',
-                onClick: () => navigateProductsSub('estoque'),
-              },
-              {
-                id: 'prod-novo',
-                label: 'Criar Produto',
-                icon: Plus,
-                dividerBefore: true,
-                onClick: openNewProductFromNav,
-              },
-            ]
-          : []),
-      ],
+      onClick: () => setActiveTab('produtos'),
     });
   }
 
@@ -2265,124 +2201,75 @@ export default function App() {
   }
 
   if (isAdmin) {
-    sidebarSections.push({
-      title: 'Canais & Sistema',
-      items: [
+    const systemEntries: AccordionNavEntry[] = [];
+    if (canSeeStorefrontHub) {
+      systemEntries.push({
+        id: 'loja_virtual',
+        label: 'Loja Virtual',
+        icon: Store,
+        active:
+          activeTab === 'loja_virtual' ||
+          activeTab === 'loja_online' ||
+          activeTab === 'links_vendedores',
+        onClick: () => setActiveTab('loja_virtual'),
+      });
+    }
+    systemEntries.push({
+      id: 'configuracoes',
+      accordionKey: 'configuracoes',
+      label: 'Configurações',
+      icon: Settings,
+      active:
+        activeTab === 'equipe' ||
+        activeTab === 'vendedores_dashboard' ||
+        activeTab === 'agente_ia' ||
+        activeTab === 'configuracoes',
+      subItems: [
         {
-          id: 'loja_virtual',
-          accordionKey: 'loja_virtual',
-          label: 'Loja Virtual',
-          icon: Store,
+          id: 'cfg-geral',
+          label: 'Geral, Marca & Início',
+          icon: SlidersHorizontal,
           active:
-            activeTab === 'loja_online' ||
-            activeTab === 'agente_ia' ||
-            activeTab === 'links_vendedores' ||
-            (activeTab === 'configuracoes' &&
-              (settingsTabState.tab === 'loja' || settingsTabState.tab === 'taxas')),
-          subItems: [
-            {
-              id: 'loja-config',
-              label: 'Configurações da Loja',
-              icon: Store,
-              active:
-                activeTab === 'configuracoes' && settingsTabState.tab === 'loja',
-              onClick: () => navigateSettingsSub('loja'),
-            },
-            {
-              id: 'loja-taxas',
-              label: 'Taxas de Entrega',
-              icon: MapPin,
-              active:
-                activeTab === 'configuracoes' && settingsTabState.tab === 'taxas',
-              onClick: () => navigateSettingsSub('taxas'),
-            },
-            {
-              id: 'loja-publica',
-              label: 'Ver Loja Pública',
-              icon: Store,
-              href: activeEmpresa?.slug
-                ? `/lojavirtual/${activeEmpresa.slug}`
-                : '/lojavirtual',
-              external: true,
-            },
-            {
-              id: 'loja-catalogo',
-              label: 'Loja Online & Status',
-              icon: Boxes,
-              dividerBefore: true,
-              active: activeTab === 'loja_online',
-              onClick: () => setActiveTab('loja_online'),
-            },
-            {
-              id: 'loja-links',
-              label: 'Links dos Vendedores',
-              icon: Link2,
-              active: activeTab === 'links_vendedores',
-              onClick: () => setActiveTab('links_vendedores'),
-            },
-          ],
+            activeTab === 'configuracoes' &&
+            settingsTabState.tab === 'aparencia',
+          onClick: () => navigateSettingsSub('aparencia'),
         },
         {
-          id: 'configuracoes',
-          accordionKey: 'configuracoes',
-          label: 'Configurações',
-          icon: Settings,
-          active:
-            activeTab === 'equipe' ||
-            activeTab === 'vendedores_dashboard' ||
-            (activeTab === 'configuracoes' &&
-              (settingsTabState.tab === 'aparencia' ||
-                settingsTabState.tab === 'whatsapp' ||
-                settingsTabState.tab === 'ia')),
-          subItems: [
-            {
-              id: 'cfg-geral',
-              label: 'Geral & Aparência',
-              icon: SlidersHorizontal,
-              active:
-                activeTab === 'configuracoes' &&
-                settingsTabState.tab === 'aparencia',
-              onClick: () => navigateSettingsSub('aparencia'),
-            },
-            {
-              id: 'cfg-equipe',
-              label: 'Equipe & Vendedores',
-              icon: ShieldCheck,
-              active: activeTab === 'equipe',
-              onClick: () => setActiveTab('equipe'),
-            },
-            {
-              id: 'cfg-whatsapp',
-              label: 'WhatsApp & Mensagens',
-              icon: MessageCircle,
-              active:
-                activeTab === 'configuracoes' &&
-                settingsTabState.tab === 'whatsapp',
-              onClick: () => navigateSettingsSub('whatsapp'),
-            },
-            {
-              id: 'cfg-ia',
-              label: 'Agente de IA',
-              icon: Bot,
-              dividerBefore: true,
-              active: activeTab === 'agente_ia',
-              onClick: () => setActiveTab('agente_ia'),
-            },
-          ],
+          id: 'cfg-equipe',
+          label: 'Equipe & Vendedores',
+          icon: ShieldCheck,
+          active: activeTab === 'equipe',
+          onClick: () => setActiveTab('equipe'),
         },
-        ...(isSuperAdmin
-          ? [
-              {
-                id: 'saas',
-                label: 'Empresas / SaaS',
-                icon: Building2,
-                active: activeTab === 'saas',
-                onClick: () => setActiveTab('saas'),
-              },
-            ]
-          : []),
+        {
+          id: 'cfg-whatsapp',
+          label: 'WhatsApp & Mensagens',
+          icon: MessageCircle,
+          active:
+            activeTab === 'configuracoes' &&
+            settingsTabState.tab === 'whatsapp',
+          onClick: () => navigateSettingsSub('whatsapp'),
+        },
+        {
+          id: 'cfg-ia',
+          label: 'Agente de IA',
+          icon: Bot,
+          dividerBefore: true,
+          active: activeTab === 'agente_ia',
+          onClick: () => setActiveTab('agente_ia'),
+        },
       ],
     });
+    if (isSuperAdmin) {
+      systemEntries.push({
+        id: 'saas',
+        label: 'Empresas / SaaS',
+        icon: Building2,
+        active: activeTab === 'saas',
+        onClick: () => setActiveTab('saas'),
+      });
+    }
+    sidebarSections.push({ title: 'Canais & Sistema', items: systemEntries });
   }
 
   const userInitials = (currentUser.nome || 'G')
@@ -2440,14 +2327,14 @@ export default function App() {
         >
           <button
             type="button"
-            onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
+            onClick={() => setActiveTab('inicio')}
             className="text-left cursor-pointer focus:outline-none min-w-0"
-            title="GEMA"
+            title={systemBranding.name}
           >
             <GemaLogo
               variant="on-dark"
               collapsed={sidebarCollapsed}
-              subtitle="Gestão Comercial"
+              subtitle={systemBranding.subtitle || 'Gestão Comercial'}
             />
           </button>
 
@@ -2565,8 +2452,8 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab(allowedTabs[0] || 'pedidos')}
-                aria-label="Início GEMA"
+                onClick={() => setActiveTab('inicio')}
+                aria-label={`Início ${systemBranding.name}`}
                 className="cursor-pointer shrink-0 flex items-center"
               >
                 <GemaLogo size="sm" />
@@ -3036,6 +2923,98 @@ export default function App() {
             </div>
           )}
 
+          {activeTab === 'inicio' && (
+            <NeutralHomeView
+              currentUser={currentUser}
+              empresaNome={activeEmpresa?.nome || null}
+              shortcuts={[
+                ...(canSeeOrders
+                  ? [
+                      {
+                        id: 'pedidos',
+                        label: 'Pedidos',
+                        description: 'Análise, entregas de hoje, lista completa e novo pedido',
+                        onClick: () => setActiveTab('pedidos'),
+                      },
+                    ]
+                  : []),
+                ...(canSeeFinance
+                  ? [
+                      {
+                        id: 'financeiro',
+                        label: 'Financeiro',
+                        description: 'Caixa compacto, extrato, revenda, crediário e comissões',
+                        onClick: () => setActiveTab('financeiro'),
+                      },
+                    ]
+                  : []),
+                ...(canSeeClients
+                  ? [
+                      {
+                        id: 'clientes',
+                        label: 'Clientes',
+                        description: 'Clientes ativos, revendedores e novos cadastros',
+                        onClick: () => setActiveTab('clientes'),
+                      },
+                    ]
+                  : []),
+                ...(canSeeRemarketing
+                  ? [
+                      {
+                        id: 'remarketing',
+                        label: 'Remarketing CRM',
+                        description: 'Acompanhamento de recompra e contato com clientes',
+                        onClick: () => setActiveTab('remarketing'),
+                      },
+                    ]
+                  : []),
+                ...(canSeeProducts
+                  ? [
+                      {
+                        id: 'produtos',
+                        label: 'Produtos',
+                        description: 'Lista de produtos, controle de estoque e cadastro',
+                        onClick: () => setActiveTab('produtos'),
+                      },
+                    ]
+                  : []),
+                ...(canSeeStorefrontHub
+                  ? [
+                      {
+                        id: 'loja_virtual',
+                        label: 'Loja Virtual',
+                        description: 'Configuração da loja, taxas de entrega e links de vendedores',
+                        onClick: () => setActiveTab('loja_virtual'),
+                      },
+                    ]
+                  : []),
+                ...(canSeeDashboard
+                  ? [
+                      {
+                        id: 'painel',
+                        label: 'Painel de Vendas',
+                        description: 'Indicadores comerciais, faturamento e ranking de vendas',
+                        onClick: () => setActiveTab('painel'),
+                      },
+                    ]
+                  : []),
+                ...(canSeePdv
+                  ? [
+                      {
+                        id: 'pdv',
+                        label: 'PDV',
+                        description: 'Frente de caixa rápida em tela cheia',
+                        onClick: () => setActiveTab('pdv'),
+                      },
+                    ]
+                  : []),
+              ]}
+              onOpenStartupSettings={
+                canSeeSettings ? () => navigateSettingsSub('aparencia') : undefined
+              }
+            />
+          )}
+
           {canSeeDashboard && (
             <div className={activeTab === 'painel' ? 'block' : 'hidden'}>
               <DashboardView
@@ -3138,6 +3117,23 @@ export default function App() {
               }}
               onStartOrderForClient={(client) => openNewOrder(client)}
               onClientsChanged={triggerRefresh}
+            />
+          )}
+
+          {canSeeRemarketing && activeTab === 'remarketing' && (
+            <RemarketingCrmView
+              refreshTrigger={refreshTrigger}
+              currentUser={currentUser}
+              onOrderCreated={triggerRefresh}
+            />
+          )}
+
+          {canSeeStorefrontHub && activeTab === 'loja_virtual' && (
+            <StorefrontHubView
+              currentUser={currentUser}
+              refreshTrigger={refreshTrigger}
+              onConfigChanged={triggerRefresh}
+              onOpenProducts={() => setActiveTab('produtos')}
             />
           )}
 

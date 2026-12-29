@@ -427,12 +427,12 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
       </div>
 
       {schemaPending && (
-        <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+        <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <p>
-            Algumas colunas de controle de ciclo de vida ainda não foram retornadas por{' '}
-            <code className="font-mono font-semibold">public.empresas</code>. Confira as colunas
-            adicionadas e permissões de leitura do Superadministrador no Supabase.
+            As colunas essenciais <code className="font-mono font-semibold">status_operacional</code> ou{' '}
+            <code className="font-mono font-semibold">excluida_em</code> não foram retornadas por{' '}
+            <code className="font-mono font-semibold">public.empresas</code>. Confira as permissões de leitura do Superadministrador.
           </p>
         </div>
       )}
