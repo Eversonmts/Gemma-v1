@@ -15,7 +15,7 @@ import {
   supabase,
   supabaseConfigError,
 } from '../lib/supabase';
-import { UsuarioEquipe } from '../types/gema';
+import { EmpresaAtiva, UsuarioEquipe } from '../types/gema';
 import { useTheme } from '../hooks/useTheme';
 import { GemaLogo } from './ui/GemaLogo';
 import { ThemeToggle } from './ui/ThemeToggle';
@@ -26,7 +26,20 @@ import {
   SupabaseErrorState,
 } from './SupabaseErrorAlert';
 
+function isSafeLogoUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('/') ||
+    /^https?:\/\//i.test(trimmed) ||
+    /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(trimmed)
+  );
+}
+
 interface TeamLoginGateProps {
+  tenantEmpresa?: EmpresaAtiva | null;
+  isTenantSubdomain?: boolean;
   externalError?: string | null;
   externalSuccess?: string | null;
   externalSupabaseError?: SupabaseErrorState | null;
@@ -36,6 +49,8 @@ interface TeamLoginGateProps {
 }
 
 export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
+  tenantEmpresa = null,
+  isTenantSubdomain = false,
   externalError = null,
   externalSuccess = null,
   externalSupabaseError = null,
@@ -53,8 +68,20 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
   const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
   const [resetErrorMsg, setResetErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [logoError, setLogoError] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
+
+  const tenantLogoUrl =
+    isTenantSubdomain && isSafeLogoUrl(tenantEmpresa?.logo_url)
+      ? tenantEmpresa!.logo_url!.trim()
+      : '';
+  const tenantMonogram = (tenantEmpresa?.nome || 'LJ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('') || 'LJ';
 
   const displayedError = errorMsg || externalError;
   const displayedSupabaseError =
@@ -163,7 +190,9 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
     setSupabaseError(null);
 
     try {
-      const redirectTo = `${window.location.origin}/`;
+      const redirectTo = isTenantSubdomain
+        ? `${window.location.origin}/painel`
+        : `${window.location.origin}/`;
       const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
         redirectTo,
       });
@@ -212,13 +241,34 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
 
       <div className="relative z-10 w-full max-w-md bg-surface rounded-3xl border border-border gema-elevated-shadow p-6 sm:p-8 space-y-6">
         <div className="flex flex-col items-center text-center space-y-3">
-          <GemaLogo variant="auto" size="lg" />
+          {isTenantSubdomain && tenantEmpresa ? (
+            tenantLogoUrl && !logoError ? (
+              <div className="w-16 h-16 rounded-2xl border border-border bg-surface-2 overflow-hidden shadow-sm">
+                <img
+                  src={tenantLogoUrl}
+                  alt={tenantEmpresa.nome}
+                  onError={() => setLogoError(true)}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="w-16 h-16 rounded-2xl border border-border bg-primary-soft text-primary flex items-center justify-center font-display text-xl font-extrabold shadow-sm">
+                {tenantMonogram}
+              </div>
+            )
+          ) : (
+            <GemaLogo variant="auto" size="lg" />
+          )}
           <div className="space-y-1">
             <h1 className="font-display text-xl sm:text-2xl font-extrabold text-ink tracking-tight">
-              Entrar no Sistema
+              {isTenantSubdomain && tenantEmpresa
+                ? `Painel · ${tenantEmpresa.nome}`
+                : 'Entrar no Sistema'}
             </h1>
             <p className="text-xs text-muted leading-relaxed">
-              Gestão comercial e financeira segura para sua equipe.
+              {isTenantSubdomain && tenantEmpresa
+                ? 'Acesso exclusivo da equipe desta loja.'
+                : 'Gestão comercial e financeira segura para sua equipe.'}
             </p>
           </div>
         </div>
@@ -376,9 +426,19 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
           )}
         </div>
 
-        <div className="pt-2 border-t border-border/70 flex items-center justify-center gap-1.5 text-[11px] text-muted">
-          <ShieldCheck className="w-3.5 h-3.5 text-primary" />
-          <span>Autenticação protegida via Supabase Auth</span>
+        <div className="pt-2 border-t border-border/70 flex flex-col items-center gap-2 text-[11px] text-muted">
+          {isTenantSubdomain && (
+            <a
+              href="/"
+              className="text-xs font-semibold text-primary hover:underline"
+            >
+              Voltar para a loja pública
+            </a>
+          )}
+          <div className="flex items-center justify-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-primary" />
+            <span>Autenticação protegida via Supabase Auth</span>
+          </div>
         </div>
       </div>
     </div>

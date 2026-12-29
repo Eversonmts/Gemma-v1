@@ -626,6 +626,9 @@ REGRAS OBRIGATÓRIAS:
   } else {
     const distDir = path.join(__dirname, 'dist');
     app.use(express.static(distDir));
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'Rota de API não encontrada.' });
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

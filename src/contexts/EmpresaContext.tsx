@@ -475,7 +475,10 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
     setEmpresa(null);
     setModulosAtivos({ ...EMPTY_MODULES_FALSE });
     setError(null);
-  }, []);
+    if (resolveUrlEmpresaHostname() || resolveUrlEmpresaSlug()) {
+      void loadEmpresaBySlug(undefined, { allowDefaultFallback: false });
+    }
+  }, [loadEmpresaBySlug]);
 
   const empresaId = empresa?.id ? empresa.id : null;
 

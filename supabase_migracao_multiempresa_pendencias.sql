@@ -112,9 +112,27 @@ BEGIN
   )
   INTO v_row
   FROM public.empresas AS e
-  WHERE pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug
+  WHERE pg_catalog.regexp_replace(
+          pg_catalog.regexp_replace(
+            pg_catalog.lower(pg_catalog.btrim(COALESCE(e.dominio_customizado, ''))),
+            '^https?://',
+            ''
+          ),
+          '/.*$',
+          ''
+        ) = v_slug
      OR pg_catalog.lower(e.slug) = v_slug
-  ORDER BY CASE WHEN pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug THEN 0 ELSE 1 END
+  ORDER BY CASE
+    WHEN pg_catalog.regexp_replace(
+           pg_catalog.regexp_replace(
+             pg_catalog.lower(pg_catalog.btrim(COALESCE(e.dominio_customizado, ''))),
+             '^https?://',
+             ''
+           ),
+           '/.*$',
+           ''
+         ) = v_slug
+    THEN 0 ELSE 1 END
   LIMIT 1;
 
   RETURN v_row;
@@ -172,9 +190,27 @@ BEGIN
     )
   INTO v_empresa_id, v_empresa
   FROM public.empresas AS e
-  WHERE pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug
+  WHERE pg_catalog.regexp_replace(
+          pg_catalog.regexp_replace(
+            pg_catalog.lower(pg_catalog.btrim(COALESCE(e.dominio_customizado, ''))),
+            '^https?://',
+            ''
+          ),
+          '/.*$',
+          ''
+        ) = v_slug
      OR pg_catalog.lower(e.slug) = v_slug
-  ORDER BY CASE WHEN pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug THEN 0 ELSE 1 END
+  ORDER BY CASE
+    WHEN pg_catalog.regexp_replace(
+           pg_catalog.regexp_replace(
+             pg_catalog.lower(pg_catalog.btrim(COALESCE(e.dominio_customizado, ''))),
+             '^https?://',
+             ''
+           ),
+           '/.*$',
+           ''
+         ) = v_slug
+    THEN 0 ELSE 1 END
   LIMIT 1;
 
   IF v_empresa_id IS NULL THEN
@@ -359,9 +395,27 @@ BEGIN
   SELECT e.id, e.status_assinatura
   INTO v_empresa_id, v_status_assinatura
   FROM public.empresas AS e
-  WHERE pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug
+  WHERE pg_catalog.regexp_replace(
+          pg_catalog.regexp_replace(
+            pg_catalog.lower(pg_catalog.btrim(COALESCE(e.dominio_customizado, ''))),
+            '^https?://',
+            ''
+          ),
+          '/.*$',
+          ''
+        ) = v_slug
      OR pg_catalog.lower(e.slug) = v_slug
-  ORDER BY CASE WHEN pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug THEN 0 ELSE 1 END
+  ORDER BY CASE
+    WHEN pg_catalog.regexp_replace(
+           pg_catalog.regexp_replace(
+             pg_catalog.lower(pg_catalog.btrim(COALESCE(e.dominio_customizado, ''))),
+             '^https?://',
+             ''
+           ),
+           '/.*$',
+           ''
+         ) = v_slug
+    THEN 0 ELSE 1 END
   LIMIT 1;
 
   IF v_empresa_id IS NULL THEN

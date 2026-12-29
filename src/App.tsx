@@ -305,9 +305,23 @@ export default function App() {
   const { theme, toggleTheme } = useTheme();
   const {
     empresaId: activeEmpresaId,
+    empresa: activeEmpresa,
+    loading: empresaLoading,
+    error: empresaError,
+    refreshEmpresa,
     switchEmpresaById,
     resetEmpresa,
   } = useEmpresaAtiva();
+  const tenantHostname = useMemo(() => resolveUrlEmpresaHostname(), []);
+  const isTenantSubdomain = Boolean(tenantHostname);
+  const resolvedSubdomainEmpresaRef = useRef<{
+    id: string | null;
+    nome: string | null;
+  }>({ id: null, nome: null });
+  resolvedSubdomainEmpresaRef.current = {
+    id: isTenantSubdomain ? activeEmpresa?.id || null : null,
+    nome: isTenantSubdomain ? activeEmpresa?.nome || null : null,
+  };
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('gema_sidebar_collapsed') === '1';
@@ -514,10 +528,30 @@ export default function App() {
           return null;
         }
 
+        const subdomainEmpresa = resolvedSubdomainEmpresaRef.current;
+        if (
+          isTenantSubdomain &&
+          subdomainEmpresa.id &&
+          !isSuperAdminUser(result.profile) &&
+          result.profile.empresa_id !== subdomainEmpresa.id
+        ) {
+          await supabase.auth.signOut().catch(() => {});
+          if (!mountedRef.current) return null;
+          clearModalsAndSessionUser();
+          setAuthErrorMsg(
+            `Esta conta não pertence à empresa "${subdomainEmpresa.nome || 'selecionada'}". Acesse pelo endereço da sua própria loja.`
+          );
+          return null;
+        }
+
         setAuthErrorMsg(null);
         setAuthSupabaseError(null);
         setCurrentUser(result.profile);
-        if (result.profile.empresa_id && !isSuperAdminUser(result.profile)) {
+        if (
+          !isTenantSubdomain &&
+          result.profile.empresa_id &&
+          !isSuperAdminUser(result.profile)
+        ) {
           void switchEmpresaById(result.profile.empresa_id);
         }
         return result.profile;
@@ -532,7 +566,7 @@ export default function App() {
         return null;
       }
     },
-    [clearModalsAndSessionUser, switchEmpresaById]
+    [clearModalsAndSessionUser, switchEmpresaById, isTenantSubdomain]
   );
 
   const syncSessionProfile = useCallback(
@@ -1481,6 +1515,27 @@ export default function App() {
     }
   }, [currentUser, allowedTabs, activeTab]);
 
+  // Garante isolamento por empresa_id se a sessão restaurada terminar antes do subdomínio resolver
+  useEffect(() => {
+    if (!isTenantSubdomain || empresaLoading || !activeEmpresa?.id || !currentUser) return;
+    if (isSuperAdminUser(currentUser)) return;
+    if (currentUser.empresa_id !== activeEmpresa.id) {
+      const empresaNome = activeEmpresa.nome || 'selecionada';
+      void supabase.auth.signOut().catch(() => {});
+      clearModalsAndSessionUser();
+      setAuthErrorMsg(
+        `Esta conta não pertence à empresa "${empresaNome}". Acesse pelo endereço da sua própria loja.`
+      );
+    }
+  }, [
+    isTenantSubdomain,
+    empresaLoading,
+    activeEmpresa?.id,
+    activeEmpresa?.nome,
+    currentUser,
+    clearModalsAndSessionUser,
+  ]);
+
   const toasterOptions = {
     style: {
       background: 'var(--gema-surface)',
@@ -1568,7 +1623,7 @@ export default function App() {
     );
   }
 
-  if (authLoading) {
+  if (authLoading || (isTenantSubdomain && empresaLoading)) {
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center p-4">
         <Toaster position="top-center" toastOptions={toasterOptions} />
@@ -1577,7 +1632,47 @@ export default function App() {
           <GemaLogo size="md" subtitle="Carregando ambiente" />
           <div className="flex items-center gap-2.5 text-sm font-semibold text-muted">
             <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin shrink-0" />
-            <span>Verificando sessão...</span>
+            <span>
+              {isTenantSubdomain && empresaLoading
+                ? 'Localizando loja...'
+                : 'Verificando sessão...'}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isTenantSubdomain && !empresaLoading && !activeEmpresa && !currentUser) {
+    return (
+      <div className="min-h-screen bg-canvas text-ink flex items-center justify-center p-4">
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <div className="w-full max-w-md bg-surface border border-border rounded-3xl p-6 sm:p-8 gema-elevated-shadow text-center space-y-4">
+          <GemaLogo variant="auto" size="md" />
+          <div className="space-y-1.5">
+            <h1 className="font-display text-lg font-extrabold text-ink">
+              Loja não encontrada
+            </h1>
+            <p className="text-xs text-muted leading-relaxed">
+              {empresaError ||
+                `Não foi possível localizar uma empresa vinculada ao endereço ${tenantHostname}.`}
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void refreshEmpresa()}
+              className="w-full sm:w-auto h-10 px-4 rounded-xl bg-primary text-white text-xs font-bold inline-flex items-center justify-center hover:opacity-90 cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+            <a
+              href="https://www.lojaky.com.br"
+              className="w-full sm:w-auto h-10 px-4 rounded-xl border border-border bg-surface-2 text-xs font-bold text-ink inline-flex items-center justify-center hover:bg-surface"
+            >
+              Ir para www.lojaky.com.br
+            </a>
           </div>
         </div>
       </div>
@@ -1612,6 +1707,8 @@ export default function App() {
         <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
         <TeamLoginGate
+          tenantEmpresa={activeEmpresa}
+          isTenantSubdomain={isTenantSubdomain}
           externalError={authErrorMsg}
           externalSuccess={authSuccessMsg}
           externalSupabaseError={authSupabaseError}
