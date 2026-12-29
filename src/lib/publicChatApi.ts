@@ -9,7 +9,12 @@ import {
 } from './format';
 import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
-import { getActiveEmpresaId } from './empresaTenant';
+import {
+  DEFAULT_EMPRESA_SLUG,
+  getActiveEmpresaId,
+  getActiveEmpresaSlug,
+  getEmpresaCacheScope,
+} from './empresaTenant';
 
 export type WhatsAppTemplateKey =
   | 'aprovado'
@@ -82,6 +87,7 @@ export interface SellerChatLinkItem {
 }
 
 export interface PublicChatOrderPayload {
+  empresa_slug?: string | null;
   atendimento_slug: string;
   cliente_nome: string;
   cliente_telefone: string;
@@ -119,7 +125,7 @@ Nunca invente produtos, preços ou taxas fora dos dados informados.`;
 
 export const DEFAULT_WA_TEMPLATES: WhatsAppTemplatesConfig = {
   msg_whatsapp_aprovado:
-    'Olá {nome}! Seu pedido na Sabor Caipira foi aprovado ✅ e já foi inserido na nossa próxima rota de entrega (prazo de até 2 dias via motoboy/Uber Moto).\n*Itens:* {itens}',
+    'Olá {nome}! Seu pedido foi aprovado ✅ e já foi inserido na nossa próxima rota de entrega (prazo de até 2 dias via motoboy/Uber Moto).\n*Itens:* {itens}',
   msg_whatsapp_confirmacao: `Olá {nome}! Seu pedido foi confirmado ✅
 *Itens:* {itens}
 *Endereço:* {endereco}
@@ -158,7 +164,7 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   msg_whatsapp_entregue: DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
 };
 
-const EXT_CHAT_CONFIG_STORAGE_KEY = 'gema_chat_config_ext_v1';
+const EXT_CHAT_CONFIG_STORAGE_KEY = 'gema_chat_config_ext_v2';
 
 interface ExtendedChatConfigCache {
   slogan?: string | null;
@@ -167,10 +173,14 @@ interface ExtendedChatConfigCache {
   msg_whatsapp_aprovado?: string;
 }
 
-function readExtendedConfigCache(): ExtendedChatConfigCache {
+function getScopedChatConfigKey(empresaScope?: string | null): string {
+  return `${EXT_CHAT_CONFIG_STORAGE_KEY}:${getEmpresaCacheScope(empresaScope)}`;
+}
+
+function readExtendedConfigCache(empresaScope?: string | null): ExtendedChatConfigCache {
   try {
     if (typeof window === 'undefined') return {};
-    const raw = window.localStorage.getItem(EXT_CHAT_CONFIG_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedChatConfigKey(empresaScope));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -179,12 +189,15 @@ function readExtendedConfigCache(): ExtendedChatConfigCache {
   }
 }
 
-function writeExtendedConfigCache(patch: ExtendedChatConfigCache): void {
+function writeExtendedConfigCache(
+  patch: ExtendedChatConfigCache,
+  empresaScope?: string | null
+): void {
   try {
     if (typeof window === 'undefined') return;
-    const current = readExtendedConfigCache();
+    const current = readExtendedConfigCache(empresaScope);
     window.localStorage.setItem(
-      EXT_CHAT_CONFIG_STORAGE_KEY,
+      getScopedChatConfigKey(empresaScope),
       JSON.stringify({ ...current, ...patch })
     );
   } catch {
@@ -972,14 +985,70 @@ export async function fetchSellersForChatLinks(): Promise<
   }
 }
 
-export async function fetchPublicChatContext(): Promise<
+export async function fetchPublicChatContext(
+  empresaSlug?: string | null
+): Promise<
   PublicChatApiResult<{
     config: ConfiguracaoAtendimentoIA;
     catalogo: CatalogoPublicoChatItem[];
     taxas: TaxaEntregaBairro[];
   }>
 > {
+  const activeSlug = String(
+    empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
+  )
+    .trim()
+    .toLowerCase();
+
   try {
+    // 1. Caminho preferencial e isolado por tenant: RPC `loja_catalogo(p_slug)`
+    const rpcCat = await supabase.rpc('loja_catalogo', { p_slug: activeSlug });
+    if (!rpcCat.error && rpcCat.data && typeof rpcCat.data === 'object') {
+      const payload = rpcCat.data as Record<string, any>;
+      const empRow = (payload.empresa || {}) as Record<string, any>;
+      const cfgRow = (payload.configuracao || {}) as Record<string, any>;
+      const rawProdutos = Array.isArray(payload.produtos) ? payload.produtos : [];
+      const rawTaxas = Array.isArray(payload.taxas) ? payload.taxas : [];
+
+      const catalogo: CatalogoPublicoChatItem[] = rawProdutos
+        .filter((item: any) => item?.ativo !== false)
+        .map((item: any) => ({
+          id: String(item.id),
+          nome: String(item.nome || 'Produto'),
+          variacao: item.variacao ? String(item.variacao) : null,
+          preco_venda: Math.max(0, Number(item.preco_venda ?? 0) || 0),
+          estoque_disponivel: Math.max(
+            0,
+            Number(item.estoque_disponivel ?? item.estoque_atual ?? 0) || 0
+          ),
+          tipo_produto: item.tipo_produto ? String(item.tipo_produto) : null,
+        }))
+        .filter((item) => item.estoque_disponivel > 0);
+
+      const taxas: TaxaEntregaBairro[] = sortTaxasEntrega(
+        rawTaxas.map((t: any) => normalizeTaxaRow(t)).filter((t) => t.ativo !== false)
+      );
+
+      const mergedConfig = normalizeConfigRow({
+        ...cfgRow,
+        nome_atendente:
+          cfgRow.nome_atendente || cfgRow.nome_loja || empRow.nome || DEFAULT_CHAT_CONFIG.nome_atendente,
+        foto_perfil_url: cfgRow.foto_perfil_url || cfgRow.logo_url || empRow.logo_url || null,
+        telefone_contato:
+          cfgRow.telefone_contato || cfgRow.whatsapp_contato || empRow.whatsapp_oficial || null,
+      });
+
+      return {
+        ok: true,
+        data: {
+          config: mergedConfig,
+          catalogo,
+          taxas,
+        },
+      };
+    }
+
+    // 2. Fallback de compatibilidade enquanto a RPC loja_catalogo não estiver publicada
     const [configRes, catalogRes, taxasRes] = await Promise.all([
       supabase.from('configuracao_chat_publico').select('*').limit(1).maybeSingle(),
       supabase.from('catalogo_publico_chat').select('*'),
@@ -1080,6 +1149,12 @@ export async function callCriarPedidoChatPublico(
   input: PublicChatOrderPayload
 ): Promise<PublicChatApiResult<PublicChatCreatedOrderResult>> {
   const cleanSlug = String(input.atendimento_slug || 'loja').trim() || 'loja';
+  const cleanEmpresaSlug = String(
+    input.empresa_slug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
+  )
+    .trim()
+    .toLowerCase();
+
   const baseFields = {
     p_cliente_nome: input.cliente_nome.trim(),
     p_cliente_telefone: input.cliente_telefone.trim(),
@@ -1091,7 +1166,13 @@ export async function callCriarPedidoChatPublico(
     p_forma_pagamento: input.forma_pagamento || 'nao_informado',
   };
 
+  // Sempre tenta primeiro as assinaturas multiempresa com p_empresa_slug
   const candidates: Array<Record<string, unknown>> = [
+    { p_empresa_slug: cleanEmpresaSlug, p_vendedor_slug: cleanSlug, ...baseFields },
+    { p_empresa_slug: cleanEmpresaSlug, p_slug: cleanSlug, ...baseFields },
+    { p_empresa_slug: cleanEmpresaSlug, p_atendimento_slug: cleanSlug, ...baseFields },
+    { p_empresa_slug: cleanEmpresaSlug, p_slug_atendimento: cleanSlug, ...baseFields },
+    // Fallback de assinatura legada enquanto o SQL não é atualizado
     { p_vendedor_slug: cleanSlug, ...baseFields },
     { p_slug: cleanSlug, ...baseFields },
     { p_atendimento_slug: cleanSlug, ...baseFields },

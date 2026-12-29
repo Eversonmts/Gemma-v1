@@ -396,14 +396,25 @@ REGRAS OBRIGATÓRIAS:
         return;
       }
 
-      // 2. Confirmar que o chamador é admin ativo em usuarios_equipe
+      // 2. Confirmar que o chamador é super admin ativo em usuarios_equipe
       const callerRowUrl = new URL(`${supabaseUrlEnv}/rest/v1/usuarios_equipe`);
-      callerRowUrl.searchParams.set('select', 'id,perfil,ativo');
+      callerRowUrl.searchParams.set('select', 'id,perfil,ativo,is_super_admin');
       callerRowUrl.searchParams.set('or', `(auth_user_id.eq.${callerId},id.eq.${callerId})`);
       callerRowUrl.searchParams.set('limit', '1');
-      const callerRowRes = await fetch(callerRowUrl.toString(), {
+      let callerRowRes = await fetch(callerRowUrl.toString(), {
         headers: adminHeaders,
       });
+      let hasSuperAdminColumn = true;
+      if (!callerRowRes.ok) {
+        const errBody = await callerRowRes.text().catch(() => '');
+        if (/is_super_admin/i.test(errBody)) {
+          hasSuperAdminColumn = false;
+          callerRowUrl.searchParams.set('select', 'id,perfil,ativo');
+          callerRowRes = await fetch(callerRowUrl.toString(), {
+            headers: adminHeaders,
+          });
+        }
+      }
       if (!callerRowRes.ok) {
         res.status(403).json({ ok: false, error: 'Não foi possível verificar permissões do administrador.' });
         return;
@@ -411,10 +422,14 @@ REGRAS OBRIGATÓRIAS:
       const callerRows = (await callerRowRes.json()) as Array<{
         perfil?: string;
         ativo?: boolean;
+        is_super_admin?: boolean;
       }>;
       const callerProfile = callerRows?.[0];
-      if (!callerProfile || callerProfile.ativo !== true || callerProfile.perfil !== 'admin') {
-        res.status(403).json({ ok: false, error: 'Apenas administradores ativos podem redefinir senhas.' });
+      const authorized = hasSuperAdminColumn
+        ? callerProfile?.ativo === true && callerProfile?.is_super_admin === true
+        : callerProfile?.ativo === true && callerProfile?.perfil === 'admin';
+      if (!authorized) {
+        res.status(403).json({ ok: false, error: 'Apenas o super admin da plataforma pode redefinir senhas de lojistas.' });
         return;
       }
 

@@ -1,3 +1,5 @@
+import { getEmpresaCacheScope } from './empresaTenant';
+
 export interface DashboardPrefs {
   contadores_hoje: boolean;
   volumes_entregar: boolean;
@@ -21,10 +23,14 @@ export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
   fiado_aberto: false,
 };
 
-export function loadDashboardPrefs(): DashboardPrefs {
+function getScopedStorageKey(empresaScope?: string | null): string {
+  return `${DASHBOARD_PREFS_STORAGE_KEY}:${getEmpresaCacheScope(empresaScope)}`;
+}
+
+export function loadDashboardPrefs(empresaScope?: string | null): DashboardPrefs {
   if (typeof window === 'undefined') return { ...DEFAULT_DASHBOARD_PREFS };
   try {
-    const raw = window.localStorage.getItem(DASHBOARD_PREFS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedStorageKey(empresaScope));
     if (!raw) return { ...DEFAULT_DASHBOARD_PREFS };
     const parsed = JSON.parse(raw) as Partial<Record<keyof DashboardPrefs, unknown>>;
     return {
@@ -62,18 +68,24 @@ export function loadDashboardPrefs(): DashboardPrefs {
   }
 }
 
-export function saveDashboardPrefs(next: DashboardPrefs): void {
+export function saveDashboardPrefs(
+  next: DashboardPrefs,
+  empresaScope?: string | null
+): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(DASHBOARD_PREFS_STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(
+      getScopedStorageKey(empresaScope),
+      JSON.stringify(next)
+    );
     window.dispatchEvent(new Event(DASHBOARD_PREFS_EVENT));
   } catch {
     // ignore storage quota errors
   }
 }
 
-export function resetDashboardPrefs(): DashboardPrefs {
+export function resetDashboardPrefs(empresaScope?: string | null): DashboardPrefs {
   const defaults = { ...DEFAULT_DASHBOARD_PREFS };
-  saveDashboardPrefs(defaults);
+  saveDashboardPrefs(defaults, empresaScope);
   return defaults;
 }

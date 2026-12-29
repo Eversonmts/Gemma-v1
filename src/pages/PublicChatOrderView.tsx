@@ -44,6 +44,7 @@ import { PaymentMethod } from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 
 interface PublicChatOrderViewProps {
+  empresaSlug?: string | null;
   atendimentoSlug?: string;
   isTestMode?: boolean;
   embedded?: boolean;
@@ -200,6 +201,7 @@ function extractConfirmedOrderPayload(rawText: string): {
 }
 
 export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
+  empresaSlug = null,
   atendimentoSlug = 'loja',
   isTestMode = false,
   embedded = false,
@@ -332,7 +334,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setGuidedHorario(DELIVERY_TIME_OPTIONS[0]);
       setGuidedPagamento('pix');
 
-      const res = await fetchPublicChatContext();
+      const res = await fetchPublicChatContext(empresaSlug);
       if (!res.ok || !res.data) {
         setLoadError(
           res.error || { message: 'Não foi possível carregar o atendimento.', details: null }
@@ -396,7 +398,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
       setLoading(false);
     },
-    [atendimentoSlug]
+    [atendimentoSlug, empresaSlug]
   );
 
   useEffect(() => {
@@ -569,6 +571,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         : params.endereco;
 
       const rpcRes = await callCriarPedidoChatPublico({
+        empresa_slug: empresaSlug,
         atendimento_slug: atendimentoSlug || 'loja',
         cliente_nome: params.cliente_nome,
         cliente_telefone: params.cliente_telefone,
@@ -626,7 +629,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setGuidedStep('concluido');
       return true;
     },
-    [atendimentoSlug, catalogo, config.taxa_entrega_padrao_fallback]
+    [atendimentoSlug, empresaSlug, catalogo, config.taxa_entrega_padrao_fallback]
   );
 
   const buildSystemInstruction = useCallback(() => {

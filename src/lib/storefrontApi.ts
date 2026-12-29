@@ -1,22 +1,30 @@
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
-import { getActiveEmpresaId } from './empresaTenant';
+import {
+  DEFAULT_EMPRESA_SLUG,
+  getActiveEmpresaId,
+  getActiveEmpresaSlug,
+  getEmpresaCacheScope,
+} from './empresaTenant';
 import { normalizeBrazilianWhatsApp } from './storefrontTracking';
 import {
   PaymentMethod,
   ProductSaleAudience,
   Produto,
+  ProdutoVariacao,
   UsuarioEquipe,
 } from '../types/gema';
 import { cleanPhoneDigits, getProductAvailableStock, phonesMatch } from './format';
 import {
   fetchTaxasEntregaBairros,
+  normalizeTaxaRow,
   slugifySellerName,
+  sortTaxasEntrega,
   TaxaEntregaBairro,
 } from './publicChatApi';
 import { supabase } from './supabase';
 
 export const STOREFRONT_BASE_URL = 'https://gemma-v1-nu.vercel.app/lojavirtual';
-const STORE_SETTINGS_STORAGE_KEY = 'gema_storefront_settings_v1';
+const STORE_SETTINGS_STORAGE_KEY = 'gema_storefront_settings_v2';
 
 export interface StorefrontSettings {
   loja_ativa: boolean;
@@ -71,10 +79,26 @@ function isMissingColumnOrSchemaError(err: any): boolean {
   );
 }
 
-function readLocalSettings(): Partial<StorefrontSettings> {
+function isMissingRpcError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === '42883' ||
+    code === 'PGRST202' ||
+    (msg.includes('function') && msg.includes('does not exist')) ||
+    msg.includes('could not find the function') ||
+    msg.includes('schema cache')
+  );
+}
+
+function getScopedStoreSettingsKey(empresaScope?: string | null): string {
+  return `${STORE_SETTINGS_STORAGE_KEY}:${getEmpresaCacheScope(empresaScope)}`;
+}
+
+function readLocalSettings(empresaScope?: string | null): Partial<StorefrontSettings> {
   try {
     if (typeof window === 'undefined') return {};
-    const raw = window.localStorage.getItem(STORE_SETTINGS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedStoreSettingsKey(empresaScope));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -83,14 +107,15 @@ function readLocalSettings(): Partial<StorefrontSettings> {
   }
 }
 
-function writeLocalSettings(patch: Partial<StorefrontSettings>): void {
+function writeLocalSettings(
+  patch: Partial<StorefrontSettings>,
+  empresaScope?: string | null
+): void {
   try {
     if (typeof window === 'undefined') return;
-    const current = readLocalSettings();
-    window.localStorage.setItem(
-      STORE_SETTINGS_STORAGE_KEY,
-      JSON.stringify({ ...current, ...patch })
-    );
+    const key = getScopedStoreSettingsKey(empresaScope);
+    const current = readLocalSettings(empresaScope);
+    window.localStorage.setItem(key, JSON.stringify({ ...current, ...patch }));
   } catch {
     // ignore storage errors
   }
@@ -279,13 +304,26 @@ export function isProductVisibleInStorefront(
 }
 
 export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
-  const local = readLocalSettings();
+  const empId = getActiveEmpresaId();
+  const local = readLocalSettings(empId);
   try {
-    const { data, error } = await supabase
-      .from('configuracao_atendimento_ia')
-      .select('*')
-      .eq('id', 1)
-      .maybeSingle();
+    let q = supabase.from('configuracao_atendimento_ia').select('*');
+    if (empId) {
+      q = q.eq('empresa_id', empId);
+    } else {
+      q = q.eq('id', 1);
+    }
+    let { data, error } = await q.limit(1).maybeSingle();
+    if (error && isMissingColumnOrSchemaError(error) && empId) {
+      const retry = await supabase
+        .from('configuracao_atendimento_ia')
+        .select('*')
+        .eq('id', 1)
+        .limit(1)
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error || !data) {
       return {
@@ -334,7 +372,7 @@ export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
         String(row.regras_entrega || local.regras_entrega || '').trim() ||
         DEFAULT_STOREFRONT_SETTINGS.regras_entrega,
     };
-    writeLocalSettings(next);
+    writeLocalSettings(next, empId);
     return next;
   } catch {
     return {
@@ -347,12 +385,13 @@ export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
 export async function saveStorefrontSettings(
   input: Partial<StorefrontSettings>
 ): Promise<StorefrontApiResult<StorefrontSettings>> {
+  const empId = getActiveEmpresaId();
   const current = await fetchStorefrontSettings();
   const next: StorefrontSettings = {
     ...current,
     ...input,
   };
-  writeLocalSettings(next);
+  writeLocalSettings(next, empId);
 
   try {
     const safeTaxaPadrao = Math.max(
@@ -361,7 +400,7 @@ export async function saveStorefrontSettings(
     );
 
     const corePayload: Record<string, any> = {
-      id: 1,
+      ...(empId ? { empresa_id: empId } : { id: 1 }),
       nome_atendente: next.nome_loja.trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
       foto_perfil_url: next.logo_url.trim() || null,
       telefone_contato: next.whatsapp_contato.trim() || null,
@@ -378,21 +417,51 @@ export async function saveStorefrontSettings(
       regras_entrega: next.regras_entrega.trim() || null,
     };
 
-    const { error } = await supabase
-      .from('configuracao_atendimento_ia')
-      .upsert(fullPayload, { onConflict: 'id' });
+    let error: any = null;
+    if (empId) {
+      const existing = await supabase
+        .from('configuracao_atendimento_ia')
+        .select('id')
+        .eq('empresa_id', empId)
+        .limit(1)
+        .maybeSingle();
+      if (existing.data?.id !== undefined && existing.data?.id !== null) {
+        const upd = await supabase
+          .from('configuracao_atendimento_ia')
+          .update(fullPayload)
+          .eq('id', existing.data.id);
+        error = upd.error;
+      } else {
+        const ins = await supabase
+          .from('configuracao_atendimento_ia')
+          .insert([fullPayload]);
+        error = ins.error;
+      }
+    } else {
+      const up = await supabase
+        .from('configuracao_atendimento_ia')
+        .upsert(fullPayload, { onConflict: 'id' });
+      error = up.error;
+    }
 
     if (error) {
       if (isMissingColumnOrSchemaError(error)) {
+        const legacyCore = {
+          id: 1,
+          nome_atendente: corePayload.nome_atendente,
+          foto_perfil_url: corePayload.foto_perfil_url,
+          telefone_contato: corePayload.telefone_contato,
+          taxa_entrega_padrao_fallback: safeTaxaPadrao,
+        };
         const retryWithPadrao = await supabase
           .from('configuracao_atendimento_ia')
-          .upsert({ ...corePayload, taxa_entrega_padrao: safeTaxaPadrao }, { onConflict: 'id' });
+          .upsert({ ...legacyCore, taxa_entrega_padrao: safeTaxaPadrao }, { onConflict: 'id' });
         if (!retryWithPadrao.error) {
           return { ok: true, data: next };
         }
         const retry = await supabase
           .from('configuracao_atendimento_ia')
-          .upsert(corePayload, { onConflict: 'id' });
+          .upsert(legacyCore, { onConflict: 'id' });
         if (retry.error && !isMissingColumnOrSchemaError(retry.error)) {
           return { ok: false, error: extractSupabaseError(retry.error) };
         }
@@ -505,20 +574,201 @@ export async function resolveSellerByStoreSlug(
   return null;
 }
 
+const PUBLIC_PRODUCT_SELECT_COLS =
+  'id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, descricao, categoria, foto_url, imagem_url, empresa_id, created_at';
+
+export interface LojaCatalogoRpcData {
+  empresa: Record<string, any> | null;
+  configuracao: Record<string, any> | null;
+  produtos: Produto[];
+  variacoes: ProdutoVariacao[];
+  taxas: TaxaEntregaBairro[];
+  vendedores: Array<{ id: string; nome: string; slug: string }>;
+}
+
+/**
+ * Busca catálogo público via RPC `loja_catalogo(p_slug)` sem expor preco_custo
+ * nem colunas financeiras/internas.
+ */
+export async function fetchLojaCatalogoRPC(
+  empresaSlug?: string | null
+): Promise<{ ok: boolean; data?: LojaCatalogoRpcData; missingRpc?: boolean; error?: any }> {
+  const slug = String(empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG)
+    .trim()
+    .toLowerCase();
+
+  try {
+    const { data, error } = await supabase.rpc('loja_catalogo', { p_slug: slug });
+    if (error) {
+      if (isMissingRpcError(error)) {
+        return { ok: false, missingRpc: true, error };
+      }
+      return { ok: false, error };
+    }
+
+    const payload = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
+    const rawProdutos = Array.isArray(payload.produtos) ? payload.produtos : [];
+    const rawVariacoes = Array.isArray(payload.variacoes) ? payload.variacoes : [];
+    const rawTaxas = Array.isArray(payload.taxas) ? payload.taxas : [];
+    const rawVendedores = Array.isArray(payload.vendedores) ? payload.vendedores : [];
+
+    // Garante em cliente que preco_custo nunca trafegue nem fique retido na vitrine
+    const produtos = rawProdutos.map((p: any) => {
+      const { preco_custo: _custoOmitted, ...safe } = p || {};
+      return {
+        ...safe,
+        preco_custo: 0,
+        preco_venda: Math.max(0, Number(safe.preco_venda ?? 0) || 0),
+        estoque_atual: Math.max(
+          0,
+          Number(safe.estoque_atual ?? safe.estoque_disponivel ?? 0) || 0
+        ),
+      } as Produto;
+    });
+
+    const variacoes = rawVariacoes.map((v: any) => ({
+      ...v,
+      estoque_qtd: Math.max(0, Number(v?.estoque_qtd) || 0),
+      preco_override:
+        v?.preco_override !== null && v?.preco_override !== undefined
+          ? Number(v.preco_override)
+          : null,
+    })) as ProdutoVariacao[];
+
+    const taxas = sortTaxasEntrega(
+      rawTaxas.map((t: any) => normalizeTaxaRow(t)).filter((t) => t.ativo !== false)
+    );
+
+    const vendedores = rawVendedores.map((v: any) => {
+      const explicit = String(v?.slug_loja || v?.slug || '').trim();
+      return {
+        id: String(v?.id || ''),
+        nome: String(v?.nome || 'Vendedor'),
+        slug: slugifySellerName(explicit || String(v?.nome || '')) || String(v?.id || ''),
+      };
+    });
+
+    return {
+      ok: true,
+      data: {
+        empresa:
+          payload.empresa && typeof payload.empresa === 'object'
+            ? (payload.empresa as Record<string, any>)
+            : null,
+        configuracao:
+          payload.configuracao && typeof payload.configuracao === 'object'
+            ? (payload.configuracao as Record<string, any>)
+            : null,
+        produtos,
+        variacoes,
+        taxas,
+        vendedores,
+      },
+    };
+  } catch (err: any) {
+    return { ok: false, error: err };
+  }
+}
+
 export async function fetchPublicStorefrontContext(params: {
   sellerSlug?: string | null;
   isResellerMode: boolean;
   empresaId?: string | null;
+  empresaSlug?: string | null;
 }): Promise<{
   settings: StorefrontSettings;
   seller: { id: string; nome: string; slug: string } | null;
   allProducts: Produto[];
   visibleProducts: Produto[];
+  variacoes: ProdutoVariacao[];
   deliveryFees: TaxaEntregaBairro[];
   error?: SupabaseErrorState | null;
 }> {
+  const activeSlug = String(
+    params.empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
+  )
+    .trim()
+    .toLowerCase();
   const activeEmpresaId = params.empresaId ?? getActiveEmpresaId();
-  let prodQuery = supabase.from('produtos').select('*').order('nome', { ascending: true });
+
+  // 1. Caminho preferencial e seguro: RPC `loja_catalogo(p_slug)`
+  const rpcCat = await fetchLojaCatalogoRPC(activeSlug);
+  if (rpcCat.ok && rpcCat.data) {
+    const { empresa: empRow, configuracao: cfgRow, produtos, variacoes, taxas, vendedores } =
+      rpcCat.data;
+
+    const local = readLocalSettings(empRow?.id || activeEmpresaId || activeSlug);
+    const mergedSettings: StorefrontSettings = {
+      loja_ativa:
+        typeof cfgRow?.loja_ativa === 'boolean'
+          ? cfgRow.loja_ativa
+          : typeof local.loja_ativa === 'boolean'
+            ? local.loja_ativa
+            : DEFAULT_STOREFRONT_SETTINGS.loja_ativa,
+      nome_loja:
+        String(
+          cfgRow?.nome_loja || cfgRow?.nome_atendente || empRow?.nome || local.nome_loja || ''
+        ).trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
+      slogan: String(cfgRow?.slogan || local.slogan || '').trim(),
+      banner_url: String(cfgRow?.banner_url || local.banner_url || '').trim(),
+      logo_url: String(
+        cfgRow?.logo_url || cfgRow?.foto_perfil_url || empRow?.logo_url || local.logo_url || ''
+      ).trim(),
+      chave_pix: String(
+        cfgRow?.chave_pix ?? empRow?.chave_pix ?? local.chave_pix ?? ''
+      ).trim(),
+      whatsapp_contato: String(
+        cfgRow?.whatsapp_contato ||
+          cfgRow?.telefone_contato ||
+          empRow?.whatsapp_oficial ||
+          local.whatsapp_contato ||
+          ''
+      ).trim(),
+      taxa_entrega_padrao: Math.max(
+        0,
+        Number(
+          cfgRow?.taxa_entrega_padrao ??
+            cfgRow?.taxa_entrega_padrao_fallback ??
+            local.taxa_entrega_padrao ??
+            DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
+        ) || 0
+      ),
+      regras_entrega:
+        String(cfgRow?.regras_entrega || local.regras_entrega || '').trim() ||
+        DEFAULT_STOREFRONT_SETTINGS.regras_entrega,
+    };
+
+    const targetSellerSlug = slugifySellerName(String(params.sellerSlug || '').trim());
+    const matchedSeller = targetSellerSlug
+      ? vendedores.find(
+          (v) =>
+            slugifySellerName(v.slug) === targetSellerSlug ||
+            slugifySellerName(v.nome) === targetSellerSlug ||
+            v.id === targetSellerSlug
+        ) || null
+      : null;
+
+    const visibleProducts = produtos.filter((p) =>
+      isProductVisibleInStorefront(p, produtos, params.isResellerMode)
+    );
+
+    return {
+      settings: mergedSettings,
+      seller: matchedSeller,
+      allProducts: produtos,
+      visibleProducts,
+      variacoes,
+      deliveryFees: taxas,
+      error: null,
+    };
+  }
+
+  // 2. Fallback de compatibilidade enquanto a RPC loja_catalogo não estiver publicada
+  //    (ainda evita projetar preco_custo)
+  let prodQuery = supabase
+    .from('produtos')
+    .select(PUBLIC_PRODUCT_SELECT_COLS)
+    .order('nome', { ascending: true });
   if (activeEmpresaId) {
     prodQuery = prodQuery.eq('empresa_id', activeEmpresaId);
   }
@@ -530,13 +780,25 @@ export async function fetchPublicStorefrontContext(params: {
     fetchTaxasEntregaBairros(),
   ]);
 
-  let prodRes = initialProdRes;
-  if (
-    prodRes.error &&
-    (String(prodRes.error.code) === '42703' ||
-      String(prodRes.error.message || '').toLowerCase().includes('empresa_id'))
-  ) {
-    prodRes = await supabase.from('produtos').select('*').order('nome', { ascending: true });
+  let prodRes: { data: any[] | null; error: any } = initialProdRes;
+  if (prodRes.error && isMissingColumnOrSchemaError(prodRes.error)) {
+    let retryQuery = supabase
+      .from('produtos')
+      .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, foto_url')
+      .order('nome', { ascending: true });
+    if (activeEmpresaId) {
+      retryQuery = retryQuery.eq('empresa_id', activeEmpresaId);
+    }
+    prodRes = await retryQuery;
+    if (
+      prodRes.error &&
+      String(prodRes.error.message || '').toLowerCase().includes('empresa_id')
+    ) {
+      prodRes = await supabase
+        .from('produtos')
+        .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, foto_url')
+        .order('nome', { ascending: true });
+    }
   }
 
   const deliveryFees = feesRes.ok && feesRes.data ? feesRes.data : [];
@@ -547,12 +809,16 @@ export async function fetchPublicStorefrontContext(params: {
       seller,
       allProducts: [],
       visibleProducts: [],
+      variacoes: [],
       deliveryFees,
       error: extractSupabaseError(prodRes.error, 'Erro ao carregar catálogo de produtos.'),
     };
   }
 
-  const allProducts = (prodRes.data || []) as Produto[];
+  const allProducts = ((prodRes.data || []) as any[]).map((row) => ({
+    ...row,
+    preco_custo: 0,
+  })) as Produto[];
   const visibleProducts = allProducts.filter((p) =>
     isProductVisibleInStorefront(p, allProducts, params.isResellerMode)
   );
@@ -562,6 +828,7 @@ export async function fetchPublicStorefrontContext(params: {
     seller,
     allProducts,
     visibleProducts,
+    variacoes: [],
     deliveryFees,
     error: null,
   };
@@ -580,17 +847,24 @@ export interface SubmitStorefrontOrderInput {
   formaPagamento: 'dinheiro' | 'cartao' | 'pix';
   vendedorId?: string | null;
   vendedorNome?: string | null;
+  vendedorSlug?: string | null;
   isResellerMode: boolean;
   items: Array<{ produto: Produto; quantidade: number }>;
   allProducts: Produto[];
   taxaEntrega?: number;
   empresaId?: string | null;
+  empresaSlug?: string | null;
 }
 
 export async function submitPublicStorefrontOrder(
   input: SubmitStorefrontOrderInput
 ): Promise<StorefrontApiResult<{ pedidoId: string; total: number; telefoneNormalizado: string }>> {
   const activeEmpresaId = input.empresaId ?? getActiveEmpresaId();
+  const activeEmpresaSlug = String(
+    input.empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
+  )
+    .trim()
+    .toLowerCase();
   const cleanName = input.nome.trim();
   const cleanDigits = normalizeBrazilianWhatsApp(input.telefone);
   const cleanRua = input.endereco.trim();
@@ -624,7 +898,65 @@ export async function submitPublicStorefrontOrder(
   }
 
   try {
-    // 1. Reaproveita ou cria cliente em `clientes` (respeitando empresa_id)
+    // 0. Caminho preferencial e seguro: RPC `criar_pedido_loja_virtual` com `p_empresa_slug`
+    //    (resolve empresa_id, recalcula preços/custos no servidor e evita escrita direta anônima)
+    const rpcPayload = {
+      p_empresa_slug: activeEmpresaSlug,
+      p_cliente_nome: cleanName,
+      p_cliente_telefone: cleanDigits,
+      p_endereco: cleanRua,
+      p_numero: cleanNumero,
+      p_bairro: cleanBairro,
+      p_cidade: cleanCidade,
+      p_estado: cleanEstado || null,
+      p_ponto_referencia: cleanRef || null,
+      p_observacao_cliente: cleanObs || null,
+      p_forma_pagamento: input.formaPagamento,
+      p_itens: validItems.map((it) => ({
+        produto_id: it.produto.id,
+        quantidade: Math.max(1, Math.round(Number(it.quantidade) || 1)),
+      })),
+      p_vendedor_slug: input.vendedorSlug || null,
+      p_is_revenda: Boolean(input.isResellerMode),
+      p_taxa_entrega:
+        input.taxaEntrega !== undefined && Number.isFinite(Number(input.taxaEntrega))
+          ? Math.max(0, Number(Number(input.taxaEntrega).toFixed(2)))
+          : null,
+    };
+
+    const rpcRes = await supabase.rpc('criar_pedido_loja_virtual', rpcPayload);
+    if (!rpcRes.error) {
+      const rawObj =
+        rpcRes.data && typeof rpcRes.data === 'object' && !Array.isArray(rpcRes.data)
+          ? (rpcRes.data as Record<string, any>)
+          : Array.isArray(rpcRes.data) && rpcRes.data[0]
+            ? (rpcRes.data[0] as Record<string, any>)
+            : null;
+      const pedidoId = String(rawObj?.pedido_id || rawObj?.id || rpcRes.data || '');
+      const valorTotalRpc =
+        rawObj?.valor_total !== undefined ? Number(rawObj.valor_total) : 0;
+      return {
+        ok: true,
+        data: {
+          pedidoId,
+          total: Number.isFinite(valorTotalRpc) ? valorTotalRpc : 0,
+          telefoneNormalizado: String(rawObj?.telefone_normalizado || cleanDigits),
+        },
+      };
+    }
+
+    if (!isMissingRpcError(rpcRes.error)) {
+      return {
+        ok: false,
+        error: extractSupabaseError(
+          rpcRes.error,
+          'Não foi possível registrar seu pedido.'
+        ),
+      };
+    }
+
+    // 1. Fallback legado (somente se a RPC criar_pedido_loja_virtual ainda não estiver publicada)
+    //    Reaproveita ou cria cliente em `clientes` (respeitando empresa_id)
     let clienteId: string | null = null;
     let existingQuery = supabase
       .from('clientes')

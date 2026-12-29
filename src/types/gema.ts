@@ -109,6 +109,7 @@ export interface UsuarioEquipe {
   chave_pix?: string | null;
   slug_loja?: string | null;
   empresa_id?: string | null;
+  is_super_admin?: boolean | null;
   trocar_senha_primeiro_acesso?: boolean | null;
 }
 

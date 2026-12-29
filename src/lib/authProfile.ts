@@ -174,6 +174,11 @@ export async function checkIsAdmin(): Promise<{ data: boolean; error: unknown }>
   return { data: Boolean(data), error: error ?? null };
 }
 
+export async function checkIsSuperAdmin(): Promise<{ data: boolean; error: unknown }> {
+  const { data, error } = await supabase.rpc('is_super_admin');
+  return { data: Boolean(data), error: error ?? null };
+}
+
 export async function checkHasPermission(
   perm: EquipePermission
 ): Promise<{ data: boolean; error: unknown }> {

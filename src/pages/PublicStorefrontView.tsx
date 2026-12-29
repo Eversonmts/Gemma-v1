@@ -58,6 +58,7 @@ import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
 import { Produto } from '../types/gema';
 
 interface PublicStorefrontViewProps {
+  empresaSlug?: string | null;
   sellerSlug?: string | null;
   isResellerMode?: boolean;
 }
@@ -67,11 +68,15 @@ type CatalogFilter = 'inicio' | 'kits' | 'avulsos';
 type InfoModalKind = null | 'entregas' | 'informacoes';
 
 export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
+  empresaSlug: empresaSlugProp = null,
   sellerSlug = null,
   isResellerMode = false,
 }) => {
   const { empresaId, empresa } = useEmpresaAtiva();
-  const empresaSlug = empresa?.slug || 'sabor-caipira';
+  const empresaSlug = (empresaSlugProp || empresa?.slug || 'sabor-caipira')
+    .trim()
+    .toLowerCase();
+  const isSaborCaipira = empresaSlug === 'sabor-caipira';
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -112,8 +117,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [endereco, setEndereco] = useState('');
   const [numero, setNumero] = useState('');
   const [bairro, setBairro] = useState('');
-  const [cidade, setCidade] = useState('Pinhais');
-  const [estado, setEstado] = useState('PR');
+  const [cidade, setCidade] = useState(isSaborCaipira ? 'Pinhais' : '');
+  const [estado, setEstado] = useState(isSaborCaipira ? 'PR' : '');
   const [pontoReferencia, setPontoReferencia] = useState('');
   const [observacaoCliente, setObservacaoCliente] = useState('');
   const [formaPagamento, setFormaPagamento] = useState<InformativePayment>('pix');
@@ -146,6 +151,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       sellerSlug,
       isResellerMode,
       empresaId,
+      empresaSlug,
     })
       .then((res) => {
         if (!active) return;
@@ -175,7 +181,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     return () => {
       active = false;
     };
-  }, [sellerSlug, isResellerMode, empresaId]);
+  }, [sellerSlug, isResellerMode, empresaId, empresaSlug]);
 
   const applyIdentifiedData = (
     client: IdentifiedStorefrontClient,
@@ -251,8 +257,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             endereco: basicClient?.endereco || '',
             numero: basicClient?.numero || '',
             bairro: basicClient?.bairro || '',
-            cidade: basicClient?.cidade || cidade || 'Pinhais',
-            estado: basicClient?.estado || estado || 'PR',
+            cidade: basicClient?.cidade || cidade || (isSaborCaipira ? 'Pinhais' : ''),
+            estado: basicClient?.estado || estado || (isSaborCaipira ? 'PR' : ''),
             ponto_referencia: basicClient?.ponto_referencia || '',
             observacoes: basicClient?.observacoes || '',
           },
@@ -503,11 +509,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         formaPagamento,
         vendedorId: seller?.id || null,
         vendedorNome: seller?.nome || null,
+        vendedorSlug: seller?.slug || sellerSlug || null,
         isResellerMode,
         items: selectedItems,
         allProducts,
         taxaEntrega: finalTaxa,
         empresaId,
+        empresaSlug,
       });
 
       if (!res.ok || !res.data) {

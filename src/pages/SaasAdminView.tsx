@@ -64,6 +64,7 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
 interface SaasAdminViewProps {
+  isSuperAdmin?: boolean;
   refreshTrigger: number;
   onTenantSwitched?: () => void;
 }
@@ -192,6 +193,7 @@ interface CreatedAccessSummary {
 }
 
 export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
+  isSuperAdmin = false,
   refreshTrigger,
   onTenantSwitched,
 }) => {
@@ -757,6 +759,20 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const selectedPanelUrl = selectedEmpresa ? getEmpresaPanelUrl(selectedEmpresa.slug) : '';
   const previewNewSlug = slugify(newSlug || newNome) || 'minha-loja';
 
+  if (!isSuperAdmin) {
+    return (
+      <div className="w-full max-w-xl mx-auto my-8 rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/30 p-6 text-center space-y-2">
+        <ShieldAlert className="w-7 h-7 text-rose-600 dark:text-rose-400 mx-auto" />
+        <h2 className="font-display text-base font-bold text-ink">
+          Acesso restrito ao Super Admin
+        </h2>
+        <p className="text-xs text-muted">
+          O gerenciamento de empresas e planos SaaS é exclusivo da administração geral da plataforma.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-3">
       {/* Header */}
@@ -767,7 +783,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
           </h1>
           <p className="text-[11px] text-muted truncate">
             Gestão multi-tenant, planos, links lojaqui.com.br e faturas · Ativa:{' '}
-            <strong className="text-ink">{activeEmpresa?.nome || 'Sabor Caipira'}</strong>
+            <strong className="text-ink">{activeEmpresa?.nome || '—'}</strong>
           </p>
         </div>
 

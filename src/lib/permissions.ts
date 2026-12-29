@@ -67,6 +67,11 @@ export function isAdminUser(user?: UsuarioEquipe | null): boolean {
   return user?.perfil === 'admin';
 }
 
+export function isSuperAdminUser(user?: UsuarioEquipe | null): boolean {
+  if (!user || user.ativo !== true) return false;
+  return user.is_super_admin === true;
+}
+
 export function isSellerIsolated(user?: UsuarioEquipe | null): boolean {
   if (!user) return false;
   const raw = user as unknown as Record<string, unknown>;

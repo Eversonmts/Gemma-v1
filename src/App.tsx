@@ -48,6 +48,9 @@ import {
 import { useTheme } from './hooks/useTheme';
 import { ROUTE_ORDER_STARTED_EVENT, useRouteGps } from './hooks/useRouteGps';
 import { GemaLogo } from './components/ui/GemaLogo';
+import { useEmpresaAtiva } from './contexts/EmpresaContext';
+import { resolveUrlEmpresaSlug } from './lib/empresaTenant';
+import { isSuperAdminUser } from './lib/permissions';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
 import { ChatConversa, normalizeChatConversa } from './lib/liveChatApi';
@@ -284,9 +287,11 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
       'links_vendedores',
       'equipe',
       'vendedores_dashboard',
-      'configuracoes',
-      'saas'
+      'configuracoes'
     );
+    if (isSuperAdminUser(user)) {
+      tabs.push('saas');
+    }
   }
   if (user.ver_historico_geral) tabs.push('historico');
   if (tabs.length === 0) tabs.push('pedidos');
@@ -295,6 +300,11 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
+  const {
+    empresaId: activeEmpresaId,
+    switchEmpresaById,
+    resetEmpresa,
+  } = useEmpresaAtiva();
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('gema_sidebar_collapsed') === '1';
@@ -504,6 +514,9 @@ export default function App() {
         setAuthErrorMsg(null);
         setAuthSupabaseError(null);
         setCurrentUser(result.profile);
+        if (result.profile.empresa_id && !isSuperAdminUser(result.profile)) {
+          void switchEmpresaById(result.profile.empresa_id);
+        }
         return result.profile;
       } catch (err: any) {
         await supabase.auth.signOut().catch(() => {});
@@ -516,7 +529,7 @@ export default function App() {
         return null;
       }
     },
-    [clearModalsAndSessionUser]
+    [clearModalsAndSessionUser, switchEmpresaById]
   );
 
   const syncSessionProfile = useCallback(
@@ -738,6 +751,7 @@ export default function App() {
       // always clear local session state even if network signOut fails
     }
     clearModalsAndSessionUser();
+    resetEmpresa();
   };
 
   // Sync browser notification permission & unlock audio on first user gesture
@@ -1484,7 +1498,9 @@ export default function App() {
       params.get('v')?.trim() || params.get('loja')?.trim() || null;
     const isResellerMode =
       (params.get('tipo') || '').trim().toLowerCase() === 'revenda';
+    const empresaSlug = resolveUrlEmpresaSlug();
     return {
+      empresaSlug,
       sellerSlug,
       isResellerMode,
     };
@@ -1499,6 +1515,7 @@ export default function App() {
       params.get('atendimento')?.trim() || params.get('loja')?.trim() || '';
     if (!slug) return null;
     return {
+      empresaSlug: resolveUrlEmpresaSlug(),
       slug,
       isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
     };
@@ -1519,6 +1536,7 @@ export default function App() {
         <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
         <PublicStorefrontView
+          empresaSlug={storefrontRoute.empresaSlug}
           sellerSlug={storefrontRoute.sellerSlug}
           isResellerMode={storefrontRoute.isResellerMode}
         />
@@ -1532,6 +1550,7 @@ export default function App() {
         <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
         <PublicChatOrderView
+          empresaSlug={publicChatRoute.empresaSlug}
           atendimentoSlug={publicChatRoute.slug}
           isTestMode={publicChatRoute.isTestMode}
         />
@@ -1625,6 +1644,7 @@ export default function App() {
   }
 
   const isAdmin = currentUser.perfil === 'admin';
+  const isSuperAdmin = isSuperAdminUser(currentUser);
   const isSeller = currentUser.perfil === 'vendedor';
   const isDriver = currentUser.perfil === 'entregador';
   const canCreateOrders = !isDriver && (Boolean(currentUser.criar_pedidos) || isSeller);
@@ -2185,13 +2205,17 @@ export default function App() {
             },
           ],
         },
-        {
-          id: 'saas',
-          label: 'Empresas / SaaS',
-          icon: Building2,
-          active: activeTab === 'saas',
-          onClick: () => setActiveTab('saas'),
-        },
+        ...(isSuperAdmin
+          ? [
+              {
+                id: 'saas',
+                label: 'Empresas / SaaS',
+                icon: Building2,
+                active: activeTab === 'saas',
+                onClick: () => setActiveTab('saas'),
+              },
+            ]
+          : []),
       ],
     });
   }
@@ -2802,6 +2826,7 @@ export default function App() {
 
         {/* Main Content */}
         <main
+          key={activeEmpresaId || 'no-tenant'}
           className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-3 py-3 sm:px-6 lg:px-8 sm:py-5 ${
             mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
           }`}
@@ -3008,8 +3033,9 @@ export default function App() {
             />
           )}
 
-          {isAdmin && activeTab === 'saas' && (
+          {isSuperAdmin && activeTab === 'saas' && (
             <SaasAdminView
+              isSuperAdmin={isSuperAdmin}
               refreshTrigger={refreshTrigger}
               onTenantSwitched={triggerRefresh}
             />
