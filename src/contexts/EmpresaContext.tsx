@@ -152,9 +152,13 @@ const FALLBACK_EMPRESA: EmpresaAtiva = {
   status_assinatura: 'ativa',
   valor_mensalidade: null,
   proximo_vencimento: null,
+  dominio_customizado: null,
 };
 
 const EMPRESA_SELECT_COLS =
+  'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento, dominio_customizado';
+
+const EMPRESA_SELECT_COLS_LEGACY =
   'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento';
 
 export function EmpresaProvider({ children }: { children: React.ReactNode }) {
@@ -175,14 +179,40 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
         .limit(1)
         .maybeSingle();
 
+      // Fallback se coluna opcional dominio_customizado ainda não existir no banco
+      if (fetchErr && /dominio_customizado/i.test(String(fetchErr.message || ''))) {
+        const retryLegacy = await supabase
+          .from('empresas')
+          .select(EMPRESA_SELECT_COLS_LEGACY)
+          .eq('slug', slugToLoad)
+          .limit(1)
+          .maybeSingle();
+        data = retryLegacy.data ? ({ ...retryLegacy.data, dominio_customizado: null } as any) : null;
+        fetchErr = retryLegacy.error;
+      }
+
       // Se o slug salvo não existir mais, cai para a matriz 'sabor-caipira'
       if (!fetchErr && !data && slugToLoad !== DEFAULT_EMPRESA_SLUG) {
-        const retry = await supabase
+        let retry = await supabase
           .from('empresas')
           .select(EMPRESA_SELECT_COLS)
           .eq('slug', DEFAULT_EMPRESA_SLUG)
           .limit(1)
           .maybeSingle();
+        if (retry.error && /dominio_customizado/i.test(String(retry.error.message || ''))) {
+          const retryLegacy = await supabase
+            .from('empresas')
+            .select(EMPRESA_SELECT_COLS_LEGACY)
+            .eq('slug', DEFAULT_EMPRESA_SLUG)
+            .limit(1)
+            .maybeSingle();
+          retry = {
+            ...retryLegacy,
+            data: retryLegacy.data
+              ? ({ ...retryLegacy.data, dominio_customizado: null } as any)
+              : null,
+          };
+        }
         data = retry.data;
         fetchErr = retry.error;
       }
@@ -219,6 +249,7 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
             ? Number(data.valor_mensalidade)
             : null,
         proximo_vencimento: data.proximo_vencimento ?? null,
+        dominio_customizado: (data as any).dominio_customizado ?? null,
       };
 
       setActiveEmpresaTenant(nextEmpresa.id, nextEmpresa.slug);

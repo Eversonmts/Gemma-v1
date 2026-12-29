@@ -113,7 +113,10 @@ interface SellerOption {
   nome: string;
 }
 
-const STATUS_TABS: { key: OrderStatus; label: string; shortLabel: string }[] = [
+type OrderQueueTab = OrderStatus | 'todos';
+
+const STATUS_TABS: { key: OrderQueueTab; label: string; shortLabel: string }[] = [
+  { key: 'todos', label: 'Todos', shortLabel: 'Todos' },
   { key: 'analise', label: 'Em Análise', shortLabel: 'Análise' },
   { key: 'pendente', label: 'Pendentes', shortLabel: 'Pendentes' },
   { key: 'em_rota', label: 'Em Rota', shortLabel: 'Em Rota' },
@@ -122,7 +125,8 @@ const STATUS_TABS: { key: OrderStatus; label: string; shortLabel: string }[] = [
   { key: 'cancelado', label: 'Cancelados', shortLabel: 'Cancelados' },
 ];
 
-const STATUS_LABEL: Record<OrderStatus, string> = {
+const STATUS_LABEL: Record<OrderQueueTab, string> = {
+  todos: 'Todos',
   analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
@@ -264,7 +268,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
 
   const [driverMode, setDriverMode] = useState<boolean>(() => isDriver);
-  const [queueFilter, setQueueFilter] = useState<OrderStatus>('pendente');
+  const [queueFilter, setQueueFilter] = useState<OrderQueueTab>('pendente');
+  const prevTabBeforeSearchRef = useRef<OrderQueueTab | null>(null);
+  const [clientPhoneById, setClientPhoneById] = useState<Record<string, string>>({});
   const [rejectingOrder, setRejectingOrder] = useState<Pedido | null>(null);
   const [search, setSearch] = useState('');
 
@@ -391,7 +397,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
     try {
       await limparDatasPedidosAtrasados();
-      const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes] = await Promise.all([
+      const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes, clientPhonesRes] = await Promise.all([
         fetchPedidosCompletos({
           entregadorId: isDriver && currentUser?.id ? currentUser.id : null,
           vendedorId:
@@ -421,11 +427,22 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               .eq('ativo', true)
               .order('nome', { ascending: true })
           : Promise.resolve({ data: [], error: null }),
+        supabase.from('clientes').select('id, telefone').limit(2000),
       ]);
 
       if (ordersRes.error) {
         setSupabaseError(extractSupabaseError(ordersRes.error));
         return;
+      }
+
+      if (!clientPhonesRes.error && Array.isArray(clientPhonesRes.data)) {
+        const phoneMap: Record<string, string> = {};
+        for (const c of clientPhonesRes.data as Array<{ id?: string; telefone?: string | null }>) {
+          if (c?.id && c?.telefone) {
+            phoneMap[String(c.id)] = String(c.telefone);
+          }
+        }
+        setClientPhoneById(phoneMap);
       }
 
       setSupabaseError(null);
@@ -573,7 +590,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const cityOptions = useMemo(() => {
     const map = new Map<string, { key: string; label: string; hasCity: boolean; count: number }>();
     for (const o of roleScopedOrders) {
-      if (o.status !== queueFilter) continue;
+      if (queueFilter !== 'todos' && o.status !== queueFilter) continue;
       const info = extractOrderCity(o);
       const prev = map.get(info.key);
       if (prev) prev.count += 1;
@@ -675,7 +692,60 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   );
 
   const searchQuery = search.trim().toLowerCase();
+  const searchDigits = search.replace(/\D/g, '');
   const locSearchQuery = locationSearchFilter.trim().toLowerCase();
+
+  const prevSearchEmptyRef = useRef<boolean>(true);
+
+  // Ao digitar na busca, muda automaticamente para a aba "Todos" para procurar em todos os status;
+  // ao limpar a busca, restaura a aba anterior.
+  useEffect(() => {
+    const isEmpty = !searchQuery;
+    if (!isEmpty && prevSearchEmptyRef.current) {
+      if (queueFilter !== 'todos') {
+        prevTabBeforeSearchRef.current = queueFilter;
+        setQueueFilter('todos');
+      }
+    } else if (isEmpty && !prevSearchEmptyRef.current) {
+      if (prevTabBeforeSearchRef.current !== null) {
+        const prev = prevTabBeforeSearchRef.current;
+        prevTabBeforeSearchRef.current = null;
+        setQueueFilter(prev);
+      }
+    }
+    prevSearchEmptyRef.current = isEmpty;
+  }, [searchQuery, queueFilter]);
+
+  const matchesSearchTerm = useCallback(
+    (o: Pedido): boolean => {
+      if (!searchQuery) return true;
+      const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
+      const parts = getOrderAddressParts(o);
+      const rawPhone = String(
+        (o as any).telefone ||
+          o.clientes?.telefone ||
+          (o.cliente_id ? clientPhoneById[o.cliente_id] : '') ||
+          ''
+      );
+      const orderPhoneDigits = rawPhone.replace(/\D/g, '');
+      const phoneMatches =
+        searchDigits.length > 0 && orderPhoneDigits.includes(searchDigits);
+
+      const textMatches =
+        (o.cliente_nome || '').toLowerCase().trim().includes(searchQuery) ||
+        parts.cidade.toLowerCase().trim().includes(searchQuery) ||
+        parts.bairro.toLowerCase().trim().includes(searchQuery) ||
+        parts.endereco.toLowerCase().trim().includes(searchQuery) ||
+        parts.numero.toLowerCase().trim().includes(searchQuery) ||
+        (o.vendedor_nome || '').toLowerCase().trim().includes(searchQuery) ||
+        (o.observacoes || '').toLowerCase().trim().includes(searchQuery) ||
+        itemsText.toLowerCase().trim().includes(searchQuery) ||
+        (o.id || '').toLowerCase().includes(searchQuery);
+
+      return phoneMatches || textMatches;
+    },
+    [searchQuery, searchDigits, clientPhoneById]
+  );
 
   const matchesSearchAndAdvancedFilters = useCallback(
     (o: Pedido): boolean => {
@@ -720,20 +790,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           return false;
         }
       }
-      if (searchQuery) {
-        const itemsText = (o.pedido_itens || []).map((it) => it.produto_nome).join(' ');
-        const parts = getOrderAddressParts(o);
-        const matched =
-          o.cliente_nome?.toLowerCase().includes(searchQuery) ||
-          parts.cidade.toLowerCase().includes(searchQuery) ||
-          parts.bairro.toLowerCase().includes(searchQuery) ||
-          parts.endereco.toLowerCase().includes(searchQuery) ||
-          parts.numero.toLowerCase().includes(searchQuery) ||
-          o.vendedor_nome?.toLowerCase().includes(searchQuery) ||
-          o.observacoes?.toLowerCase().includes(searchQuery) ||
-          itemsText.toLowerCase().includes(searchQuery);
-        if (!matched) return false;
-      }
+      if (!matchesSearchTerm(o)) return false;
       return true;
     },
     [
@@ -743,21 +800,35 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       cityFilter,
       locationFilter,
       locSearchQuery,
-      searchQuery,
+      matchesSearchTerm,
     ]
   );
 
   const filteredBaseOrders = useMemo(
     () =>
       roleScopedOrders.filter(
-        (o) => matchesDateForOrder(o) && matchesSearchAndAdvancedFilters(o)
+        (o) =>
+          (searchQuery && !calendarDateFilter ? true : matchesDateForOrder(o)) &&
+          matchesSearchAndAdvancedFilters(o)
       ),
-    [roleScopedOrders, matchesDateForOrder, matchesSearchAndAdvancedFilters]
+    [
+      roleScopedOrders,
+      searchQuery,
+      calendarDateFilter,
+      matchesDateForOrder,
+      matchesSearchAndAdvancedFilters,
+    ]
   );
+
+  const hiddenByFiltersSearchCount = useMemo(() => {
+    if (!searchQuery) return 0;
+    return roleScopedOrders.filter((o) => matchesSearchTerm(o)).length;
+  }, [roleScopedOrders, searchQuery, matchesSearchTerm]);
 
   // Live Status Tab Counters
   const counts = useMemo(() => {
-    const map: Record<OrderStatus, number> = {
+    const map: Record<OrderQueueTab, number> = {
+      todos: 0,
       analise: 0,
       pendente: 0,
       em_rota: 0,
@@ -767,6 +838,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       cancelado: 0,
     };
     for (const o of filteredBaseOrders) {
+      map.todos += 1;
       if (o.status === 'proxima') {
         map.em_rota += 1;
         map.proxima += 1;
@@ -870,6 +942,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   }, [filteredBaseOrders, queueFilter, today, sortByRegion]);
 
   const visibleOrders = useMemo(() => {
+    if (queueFilter === 'todos') {
+      return [...filteredBaseOrders].sort((a, b) =>
+        (b.created_at || '').localeCompare(a.created_at || '')
+      );
+    }
     if (queueFilter === 'pendente') {
       return pendingDateGroups.flatMap((g) => g.orders);
     }
@@ -934,6 +1011,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     setCalendarDateFilter(null);
     setShowAllClosedDates(false);
     setSearch('');
+  };
+
+  const clearFiltersAndSearchAll = () => {
+    setSellerFilter('');
+    setCityFilter('');
+    setLocationFilter('');
+    setLocationSearchFilter('');
+    setDriverFilter('');
+    setCalendarDateFilter(null);
+    setShowAllClosedDates(true);
+    setQueueFilter('todos');
   };
 
   // Arrow-based reordering (replaces drag-and-drop) persisted in `ordem_rota`
@@ -1536,7 +1624,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar cliente, cidade, bairro ou item..."
+                placeholder="Buscar cliente, WhatsApp (ex.: 5829), cidade, bairro ou item..."
                 className="w-full min-w-0 h-10 pl-9 pr-8 bg-surface border border-border rounded-xl text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
               />
               {search && (
@@ -2009,7 +2097,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           icon={<Truck className="w-6 h-6" />}
           title={`Nenhum pedido em "${STATUS_LABEL[queueFilter]}"`}
           description={
-            hasAnyFilter
+            searchQuery && hiddenByFiltersSearchCount > 0
+              ? `Encontramos ${hiddenByFiltersSearchCount} pedido(s) para "${search.trim()}" em outros filtros de cidade/data.`
+              : hasAnyFilter
               ? 'Nenhum pedido encontrado com os filtros atuais.'
               : queueFilter === 'entregue' || queueFilter === 'cancelado'
               ? 'Nenhum registro encontrado para hoje. Use Filtros para consultar datas anteriores.'
@@ -2018,7 +2108,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               : 'Crie um novo pedido ou alterne entre as abas acima.'
           }
           action={
-            hasAnyFilter ? (
+            searchQuery && (activeAdvancedFilterCount > 0 || queueFilter !== 'todos') ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={clearFiltersAndSearchAll}
+              >
+                Limpar filtros e buscar em Todos
+              </Button>
+            ) : hasAnyFilter ? (
               <Button variant="outline" size="sm" onClick={clearAllFilters}>
                 Limpar Filtros
               </Button>

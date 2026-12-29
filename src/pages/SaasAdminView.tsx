@@ -2,24 +2,48 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Building2,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  KeyRound,
+  Link2,
+  Mail,
+  MessageCircle,
   Plus,
   Receipt,
   RefreshCw,
   Search,
+  Send,
   Settings2,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
   atualizarEmpresaSaas,
+  buildWhatsAppAccessMessage,
   criarEmpresaSaas,
+  EmpresaOwnerAdmin,
+  fetchEmpresaOwnerAdmin,
   fetchSaasFaturas,
   fetchTodasEmpresas,
+  formatDateDDMMYYYY,
+  generateProvisionalPassword,
+  getEmpresaPanelUrl,
+  getEmpresaStoreUrl,
+  maskDateDDMMYYYY,
+  parseDateDDMMYYYYToISO,
   registrarPagamentoSaas,
+  resetOrSetEmpresaOwnerPassword,
+  updateEmpresaOwnerEmail,
 } from '../lib/saasAdminApi';
+import { sendSellerPasswordResetEmail } from '../lib/sellerPasswordResetApi';
 import { formatarDataBR, formatBRL, getHojeLocalISO } from '../lib/format';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import type {
@@ -158,6 +182,15 @@ function getFaturaStatusBadge(status?: string | null): {
   }
 }
 
+interface CreatedAccessSummary {
+  empresaNome: string;
+  slug: string;
+  email: string;
+  senhaProvisoria: string;
+  authStatusMsg?: string;
+  authOk: boolean;
+}
+
 export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   refreshTrigger,
   onTenantSwitched,
@@ -170,6 +203,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Create modal
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -180,10 +214,6 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [slugTouched, setSlugTouched] = useState(false);
   const [newWhatsapp, setNewWhatsapp] = useState('');
   const [newChavePix, setNewChavePix] = useState('');
-  const [newCorPrimaria, setNewCorPrimaria] = useState('#4B0BDB');
-  const [newCorSecundaria, setNewCorSecundaria] = useState('#24105F');
-  const [newSeoTitulo, setNewSeoTitulo] = useState('');
-  const [newSeoDescricao, setNewSeoDescricao] = useState('');
   const [newValorMensalidade, setNewValorMensalidade] = useState('149.90');
   const [newDiasTeste, setNewDiasTeste] = useState('7');
   const [newModulos, setNewModulos] = useState<ModulosAtivos>({ ...DEFAULT_NEW_MODULES });
@@ -191,6 +221,11 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [newDonoEmail, setNewDonoEmail] = useState('');
   const [newDonoSlug, setNewDonoSlug] = useState('');
   const [donoSlugTouched, setDonoSlugTouched] = useState(false);
+  const [newDonoSenha, setNewDonoSenha] = useState('');
+  const [showNewDonoSenha, setShowNewDonoSenha] = useState(true);
+
+  // Post-create access summary modal
+  const [createdAccess, setCreatedAccess] = useState<CreatedAccessSummary | null>(null);
 
   // Company detail overlay (Config + Faturas)
   const [selectedEmpresa, setSelectedEmpresa] = useState<EmpresaAtiva | null>(null);
@@ -199,28 +234,49 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [loadingFaturas, setLoadingFaturas] = useState(false);
   const [detailError, setDetailError] = useState<SupabaseErrorState | null>(null);
 
-  // Edit config fields
+  // Edit config fields (Super Admin scope)
   const [editNome, setEditNome] = useState('');
-  const [editLogoUrl, setEditLogoUrl] = useState('');
-  const [editFaviconUrl, setEditFaviconUrl] = useState('');
-  const [editCorPrimaria, setEditCorPrimaria] = useState('#4B0BDB');
-  const [editCorSecundaria, setEditCorSecundaria] = useState('#24105F');
-  const [editSeoTitulo, setEditSeoTitulo] = useState('');
-  const [editSeoDescricao, setEditSeoDescricao] = useState('');
-  const [editSeoImagemUrl, setEditSeoImagemUrl] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editChavePix, setEditChavePix] = useState('');
+  const [editDominioCustomizado, setEditDominioCustomizado] = useState('');
   const [editStatus, setEditStatus] = useState<EmpresaStatusAssinatura>('ativa');
   const [editValorMensalidade, setEditValorMensalidade] = useState('0');
-  const [editProximoVencimento, setEditProximoVencimento] = useState('');
+  const [editProximoVencimentoBR, setEditProximoVencimentoBR] = useState('');
   const [editModulos, setEditModulos] = useState<ModulosAtivos>({});
   const [savingConfig, setSavingConfig] = useState(false);
+
+  // Owner access & password management
+  const [ownerAdmin, setOwnerAdmin] = useState<EmpresaOwnerAdmin | null>(null);
+  const [loadingOwner, setLoadingOwner] = useState(false);
+  const [editOwnerEmail, setEditOwnerEmail] = useState('');
+  const [ownerNewPassword, setOwnerNewPassword] = useState('');
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false);
+  const [savingOwnerEmail, setSavingOwnerEmail] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [sendingResetEmail, setSendingResetEmail] = useState(false);
+  const [ownerFeedback, setOwnerFeedback] = useState<{
+    tone: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   // Pay invoice modal
   const [payingFatura, setPayingFatura] = useState<SaasFatura | null>(null);
   const [payForma, setPayForma] = useState('pix');
   const [payData, setPayData] = useState(getHojeLocalISO());
   const [payingSubmitting, setPayingSubmitting] = useState(false);
+
+  const copyText = useCallback(async (key: string, text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      toast.success(`${label} copiado!`);
+      setTimeout(() => {
+        setCopiedKey((curr) => (curr === key ? null : curr));
+      }, 2200);
+    } catch {
+      toast.error('Não foi possível copiar automaticamente.');
+    }
+  }, []);
 
   const loadEmpresas = useCallback(async () => {
     setLoading(true);
@@ -232,21 +288,21 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
       }
       setError(null);
       setEmpresas(res.data);
-      if (selectedEmpresa) {
-        const refreshed = res.data.find((e) => e.id === selectedEmpresa.id);
-        if (refreshed) setSelectedEmpresa(refreshed);
-      }
+      setSelectedEmpresa((prev) => {
+        if (!prev) return prev;
+        const refreshed = res.data.find((e) => e.id === prev.id);
+        return refreshed || prev;
+      });
     } catch (err: any) {
       setError(extractSupabaseError(err, 'Erro ao carregar empresas SaaS'));
     } finally {
       setLoading(false);
     }
-  }, [selectedEmpresa]);
+  }, []);
 
   useEffect(() => {
     void loadEmpresas();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshTrigger]);
+  }, [refreshTrigger, loadEmpresas]);
 
   const loadFaturasFor = useCallback(async (empresaId: string) => {
     setLoadingFaturas(true);
@@ -266,20 +322,42 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     }
   }, []);
 
+  const loadOwnerFor = useCallback(async (empresaId: string) => {
+    setLoadingOwner(true);
+    setOwnerFeedback(null);
+    try {
+      const res = await fetchEmpresaOwnerAdmin(empresaId);
+      if (res.error) {
+        setOwnerAdmin(null);
+        setEditOwnerEmail('');
+        setOwnerFeedback({
+          tone: 'error',
+          text: res.error.message || 'Erro ao buscar administrador desta empresa.',
+        });
+        return;
+      }
+      setOwnerAdmin(res.data);
+      setEditOwnerEmail(res.data?.email || '');
+    } catch (err: any) {
+      setOwnerAdmin(null);
+      setEditOwnerEmail('');
+      setOwnerFeedback({
+        tone: 'error',
+        text: err?.message || 'Erro ao buscar administrador desta empresa.',
+      });
+    } finally {
+      setLoadingOwner(false);
+    }
+  }, []);
+
   const openDetail = (emp: EmpresaAtiva, tab: 'faturas' | 'config' = 'faturas') => {
     setSelectedEmpresa(emp);
     setDetailTab(tab);
     setDetailError(null);
     setEditNome(emp.nome || '');
-    setEditLogoUrl(emp.logo_url || '');
-    setEditFaviconUrl(emp.favicon_url || '');
-    setEditCorPrimaria(emp.cor_primaria || '#4B0BDB');
-    setEditCorSecundaria(emp.cor_secundaria || '#24105F');
-    setEditSeoTitulo(emp.seo_titulo || '');
-    setEditSeoDescricao(emp.seo_descricao || '');
-    setEditSeoImagemUrl(emp.seo_imagem_url || '');
     setEditWhatsapp(emp.whatsapp_oficial || '');
     setEditChavePix(emp.chave_pix || '');
+    setEditDominioCustomizado(emp.dominio_customizado || '');
     const st = String(emp.status_assinatura || 'ativa').toLowerCase();
     setEditStatus(
       st === 'teste' || st === 'ativa' || st === 'atrasada' || st === 'bloqueada'
@@ -287,9 +365,13 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         : 'ativa'
     );
     setEditValorMensalidade(String(Number(emp.valor_mensalidade) || 0));
-    setEditProximoVencimento(emp.proximo_vencimento || '');
+    setEditProximoVencimentoBR(formatDateDDMMYYYY(emp.proximo_vencimento));
     setEditModulos({ ...(emp.modulos_ativos || {}) });
+    setOwnerNewPassword('');
+    setShowOwnerPassword(false);
+    setOwnerFeedback(null);
     void loadFaturasFor(emp.id);
+    void loadOwnerFor(emp.id);
   };
 
   const openCreateModal = () => {
@@ -298,10 +380,6 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     setSlugTouched(false);
     setNewWhatsapp('');
     setNewChavePix('');
-    setNewCorPrimaria('#4B0BDB');
-    setNewCorSecundaria('#24105F');
-    setNewSeoTitulo('');
-    setNewSeoDescricao('');
     setNewValorMensalidade('149.90');
     setNewDiasTeste('7');
     setNewModulos({ ...DEFAULT_NEW_MODULES });
@@ -309,6 +387,8 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     setNewDonoEmail('');
     setNewDonoSlug('');
     setDonoSlugTouched(false);
+    setNewDonoSenha(generateProvisionalPassword(10));
+    setShowNewDonoSenha(true);
     setCreateError(null);
     setIsCreateOpen(true);
   };
@@ -332,15 +412,23 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanNome = newNome.trim();
     const cleanSlug = slugify(newSlug || newNome);
-    const cleanDonoSlug = slugify(newDonoSlug || newDonoNome);
+    const cleanDonoNome = (newDonoNome.trim() || cleanNome).trim();
+    const cleanDonoEmail = newDonoEmail.trim().toLowerCase();
+    const cleanDonoSlug = slugify(newDonoSlug || cleanDonoNome || cleanSlug);
+    const cleanSenha = newDonoSenha;
 
-    if (!newNome.trim() || !cleanSlug) {
+    if (!cleanNome || !cleanSlug) {
       toast.error('Informe o nome e o slug da empresa.');
       return;
     }
-    if (!newDonoNome.trim() || !newDonoEmail.trim().includes('@') || !cleanDonoSlug) {
-      toast.error('Preencha nome, e-mail válido e slug do dono da empresa.');
+    if (!cleanDonoEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanDonoEmail)) {
+      toast.error('Informe um e-mail válido para o dono da empresa.');
+      return;
+    }
+    if (cleanSenha.length < 6) {
+      toast.error('A senha provisória deve ter pelo menos 6 caracteres.');
       return;
     }
 
@@ -354,19 +442,19 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     setCreateError(null);
     try {
       const res = await criarEmpresaSaas({
-        p_nome: newNome.trim(),
+        p_nome: cleanNome,
         p_slug: cleanSlug,
         p_whatsapp: newWhatsapp.trim() || null,
         p_chave_pix: newChavePix.trim() || null,
-        p_cor_primaria: newCorPrimaria.trim() || '#4B0BDB',
-        p_cor_secundaria: newCorSecundaria.trim() || '#24105F',
-        p_seo_titulo: newSeoTitulo.trim() || newNome.trim(),
-        p_seo_descricao: newSeoDescricao.trim() || null,
+        p_cor_primaria: '#4B0BDB',
+        p_cor_secundaria: '#24105F',
+        p_seo_titulo: cleanNome,
+        p_seo_descricao: null,
         p_valor_mensalidade: mensalidade,
         p_dias_teste: Math.max(0, parseInt(newDiasTeste, 10) || 0),
         p_modulos: newModulos,
-        p_dono_nome: newDonoNome.trim(),
-        p_dono_email: newDonoEmail.trim().toLowerCase(),
+        p_dono_nome: cleanDonoNome,
+        p_dono_email: cleanDonoEmail,
         p_dono_slug: cleanDonoSlug,
       });
 
@@ -375,8 +463,37 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         return;
       }
 
-      toast.success(`Empresa "${newNome.trim()}" criada com sucesso!`);
+      // Buscar empresa recém-criada para vincular Auth + flag de primeiro acesso
+      const listRes = await fetchTodasEmpresas();
+      const createdEmp = listRes.data.find((emp) => emp.slug === cleanSlug);
+      let authOk = false;
+      let authStatusMsg: string | undefined;
+
+      if (createdEmp?.id) {
+        const ownerRes = await fetchEmpresaOwnerAdmin(createdEmp.id);
+        const pwdRes = await resetOrSetEmpresaOwnerPassword({
+          empresaId: createdEmp.id,
+          ownerTeamId: ownerRes.data?.id || null,
+          ownerAuthUserId: ownerRes.data?.auth_user_id || null,
+          ownerName: cleanDonoNome,
+          ownerEmail: cleanDonoEmail,
+          newPassword: cleanSenha,
+          mode: 'create',
+        });
+        authOk = pwdRes.authUpdated;
+        authStatusMsg = pwdRes.warning || pwdRes.error;
+      }
+
+      toast.success(`Empresa "${cleanNome}" criada com sucesso!`);
       setIsCreateOpen(false);
+      setCreatedAccess({
+        empresaNome: cleanNome,
+        slug: cleanSlug,
+        email: cleanDonoEmail,
+        senhaProvisoria: cleanSenha,
+        authOk,
+        authStatusMsg,
+      });
       await loadEmpresas();
     } catch (err: any) {
       setCreateError(extractSupabaseError(err, 'Erro ao criar empresa SaaS'));
@@ -395,23 +512,28 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
       return;
     }
 
+    const parsedVencISO = parseDateDDMMYYYYToISO(editProximoVencimentoBR);
+    if (parsedVencISO === null) {
+      toast.error('Data de próximo vencimento inválida. Use o formato DD/MM/AAAA.');
+      return;
+    }
+
+    const cleanDomain = editDominioCustomizado
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+
     setSavingConfig(true);
     setDetailError(null);
     try {
       const res = await atualizarEmpresaSaas(selectedEmpresa.id, {
         nome: editNome.trim(),
-        logo_url: editLogoUrl.trim() || null,
-        favicon_url: editFaviconUrl.trim() || null,
-        cor_primaria: editCorPrimaria.trim() || '#4B0BDB',
-        cor_secundaria: editCorSecundaria.trim() || '#24105F',
-        seo_titulo: editSeoTitulo.trim() || null,
-        seo_descricao: editSeoDescricao.trim() || null,
-        seo_imagem_url: editSeoImagemUrl.trim() || null,
         whatsapp_oficial: editWhatsapp.trim() || null,
         chave_pix: editChavePix.trim() || null,
+        dominio_customizado: cleanDomain || null,
         status_assinatura: editStatus,
         valor_mensalidade: mensalidade,
-        proximo_vencimento: editProximoVencimento || null,
+        proximo_vencimento: parsedVencISO || null,
         modulos_ativos: editModulos,
       });
 
@@ -420,7 +542,12 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         return;
       }
 
-      toast.success('Configurações da empresa salvas!');
+      if (res.warning) {
+        toast(res.warning, { icon: '⚠️', duration: 6000 });
+      } else {
+        toast.success('Configurações da empresa salvas!');
+      }
+
       await loadEmpresas();
       if (activeEmpresa?.id === selectedEmpresa.id) {
         await refreshEmpresa();
@@ -430,6 +557,126 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const handleSaveOwnerEmailOnly = async () => {
+    if (!selectedEmpresa || !ownerAdmin) {
+      toast.error('Nenhum usuário administrador encontrado para esta empresa.');
+      return;
+    }
+    const cleanEmail = editOwnerEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      toast.error('Informe um e-mail válido.');
+      return;
+    }
+    setSavingOwnerEmail(true);
+    setOwnerFeedback(null);
+    try {
+      const res = await updateEmpresaOwnerEmail({
+        ownerTeamId: ownerAdmin.id,
+        email: cleanEmail,
+      });
+      if (!res.ok) {
+        setOwnerFeedback({
+          tone: 'error',
+          text: res.error?.message || 'Não foi possível atualizar o e-mail do lojista.',
+        });
+        return;
+      }
+      setOwnerAdmin((prev) => (prev ? { ...prev, email: cleanEmail } : prev));
+      setOwnerFeedback({
+        tone: 'success',
+        text: 'E-mail de acesso atualizado em usuarios_equipe.',
+      });
+      toast.success('E-mail do lojista atualizado!');
+    } finally {
+      setSavingOwnerEmail(false);
+    }
+  };
+
+  const handleResetOwnerPassword = async () => {
+    if (!selectedEmpresa) return;
+    const cleanEmail = editOwnerEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      toast.error('Informe um e-mail de acesso válido para o lojista.');
+      return;
+    }
+    const passwordToSet = ownerNewPassword.trim();
+    if (passwordToSet.length < 6) {
+      toast.error('Informe ou gere uma senha provisória com pelo menos 6 caracteres.');
+      return;
+    }
+
+    setResettingPassword(true);
+    setOwnerFeedback(null);
+    try {
+      const res = await resetOrSetEmpresaOwnerPassword({
+        empresaId: selectedEmpresa.id,
+        ownerTeamId: ownerAdmin?.id || null,
+        ownerAuthUserId: ownerAdmin?.auth_user_id || null,
+        ownerName: ownerAdmin?.nome || selectedEmpresa.nome,
+        ownerEmail: cleanEmail,
+        newPassword: passwordToSet,
+        mode: 'reset',
+      });
+
+      if (res.ok && res.authUpdated) {
+        toast.success('Senha redefinida e troca obrigatória no 1º acesso ativada!');
+        setOwnerFeedback({
+          tone: res.warning ? 'warning' : 'success',
+          text:
+            res.warning ||
+            'Senha atualizada no Supabase Auth com sucesso e flag trocar_senha_primeiro_acesso = true salva!',
+        });
+        await loadOwnerFor(selectedEmpresa.id);
+      } else {
+        setOwnerFeedback({
+          tone: res.flagUpdated ? 'warning' : 'error',
+          text:
+            res.error ||
+            'Não foi possível redefinir a senha diretamente no Supabase Auth.',
+        });
+        if (res.flagUpdated) {
+          toast('Flag de troca no 1º acesso ativada.', { icon: '⚠️' });
+          await loadOwnerFor(selectedEmpresa.id);
+        } else {
+          toast.error('Falha ao redefinir senha no Auth.');
+        }
+      }
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
+  const handleSendResetEmail = async () => {
+    const cleanEmail = editOwnerEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      toast.error('Informe um e-mail válido.');
+      return;
+    }
+    setSendingResetEmail(true);
+    try {
+      const res = await sendSellerPasswordResetEmail({ email: cleanEmail });
+      if (!res.ok) {
+        toast.error(res.error || 'Erro ao enviar e-mail de redefinição.');
+        return;
+      }
+      toast.success(res.message || 'E-mail de redefinição enviado!');
+    } finally {
+      setSendingResetEmail(false);
+    }
+  };
+
+  const handleCopyWhatsAppAccess = (params: {
+    empresaNome: string;
+    slug: string;
+    email: string;
+    senhaProvisoria?: string;
+    dominioCustomizado?: string | null;
+    key: string;
+  }) => {
+    const msg = buildWhatsAppAccessMessage(params);
+    void copyText(params.key, msg, 'Dados de acesso (WhatsApp)');
   };
 
   const handleConfirmPayment = async (e: React.FormEvent) => {
@@ -500,10 +747,15 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
       return (
         emp.nome.toLowerCase().includes(q) ||
         emp.slug.toLowerCase().includes(q) ||
+        (emp.dominio_customizado || '').toLowerCase().includes(q) ||
         (emp.whatsapp_oficial || '').toLowerCase().includes(q)
       );
     });
   }, [empresas, search, statusFilter]);
+
+  const selectedStoreUrl = selectedEmpresa ? getEmpresaStoreUrl(selectedEmpresa.slug) : '';
+  const selectedPanelUrl = selectedEmpresa ? getEmpresaPanelUrl(selectedEmpresa.slug) : '';
+  const previewNewSlug = slugify(newSlug || newNome) || 'minha-loja';
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-3">
@@ -514,7 +766,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             Empresas / SaaS
           </h1>
           <p className="text-[11px] text-muted truncate">
-            Gestão multi-tenant, planos, white-label e faturas · Ativa:{' '}
+            Gestão multi-tenant, planos, links lojaqui.com.br e faturas · Ativa:{' '}
             <strong className="text-ink">{activeEmpresa?.nome || 'Sabor Caipira'}</strong>
           </p>
         </div>
@@ -619,7 +871,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar empresa por nome, slug ou WhatsApp..."
+            placeholder="Buscar empresa por nome, slug, domínio ou WhatsApp..."
             className="w-full min-w-0 h-9 pl-8 pr-3 bg-surface border border-border rounded-lg text-base sm:text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
           />
         </div>
@@ -646,6 +898,10 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             const enabledModulesCount = Object.values(emp.modulos_ativos || {}).filter(
               Boolean
             ).length;
+            const storeUrl = getEmpresaStoreUrl(emp.slug);
+            const vencDisplay = emp.proximo_vencimento
+              ? formatDateDDMMYYYY(emp.proximo_vencimento)
+              : '—';
 
             return (
               <div
@@ -684,19 +940,33 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted mt-0.5">
-                        <span className="font-mono-num">{emp.slug}</span>
-                        <span>•</span>
-                        <span
-                          className="inline-block w-2.5 h-2.5 rounded-full border border-border"
-                          style={{ backgroundColor: emp.cor_primaria || '#4B0BDB' }}
-                          title={`Cor primária: ${emp.cor_primaria || '#4B0BDB'}`}
-                        />
-                        <span
-                          className="inline-block w-2.5 h-2.5 rounded-full border border-border"
-                          style={{ backgroundColor: emp.cor_secundaria || '#24105F' }}
-                          title={`Cor secundária: ${emp.cor_secundaria || '#24105F'}`}
-                        />
+                      <div className="flex items-center gap-1.5 text-[11px] text-muted mt-0.5 min-w-0">
+                        <span className="font-mono-num truncate">
+                          {emp.slug}.lojaqui.com.br
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(`card-store-${emp.id}`, storeUrl, 'Link da loja')
+                          }
+                          title="Copiar link da loja"
+                          className="text-muted hover:text-primary cursor-pointer shrink-0"
+                        >
+                          {copiedKey === `card-store-${emp.id}` ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                        <a
+                          href={storeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Abrir loja pública em nova aba"
+                          className="text-muted hover:text-primary shrink-0"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
                       </div>
                     </div>
                   </div>
@@ -718,7 +988,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                   <div className="p-2 rounded-lg bg-surface-2 border border-border/60">
                     <p className="text-[10px] text-muted font-medium">Próx. Venc.</p>
                     <p className="font-bold font-mono-num text-ink truncate">
-                      {emp.proximo_vencimento ? formatarDataBR(emp.proximo_vencimento) : '—'}
+                      {vencDisplay}
                     </p>
                   </div>
                   <div className="p-2 rounded-lg bg-surface-2 border border-border/60">
@@ -817,7 +1087,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 }`}
               >
                 <Settings2 className="w-3.5 h-3.5" />
-                White-Label, SEO & Módulos
+                Configuração & Acesso
               </button>
             </div>
 
@@ -858,7 +1128,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                               </td>
                               <td className="px-3 py-2.5 font-mono-num text-ink whitespace-nowrap">
                                 {fat.data_vencimento
-                                  ? formatarDataBR(fat.data_vencimento)
+                                  ? formatDateDDMMYYYY(fat.data_vencimento)
                                   : '—'}
                               </td>
                               <td className="px-3 py-2.5 font-mono-num font-bold text-ink whitespace-nowrap">
@@ -902,187 +1172,411 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             ) : (
               <form
                 onSubmit={handleSaveConfig}
-                className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-4"
+                className="space-y-3"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Nome da Empresa *
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={editNome}
-                      onChange={(e) => setEditNome(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Status da Assinatura
-                    </label>
-                    <select
-                      value={editStatus}
-                      onChange={(e) =>
-                        setEditStatus(e.target.value as EmpresaStatusAssinatura)
+                {/* Bloco 1: Links de Acesso (lojaqui.com.br) */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                        <Link2 className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-bold text-ink">
+                          Links de Acesso Oficial
+                        </h3>
+                        <p className="text-[11px] text-muted">
+                          Domínio oficial lojaqui.com.br com o slug da empresa
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyWhatsAppAccess({
+                          empresaNome: editNome.trim() || selectedEmpresa.nome,
+                          slug: selectedEmpresa.slug,
+                          email: editOwnerEmail.trim(),
+                          senhaProvisoria: ownerNewPassword.trim() || undefined,
+                          dominioCustomizado: editDominioCustomizado.trim() || null,
+                          key: `wa-access-${selectedEmpresa.id}`,
+                        })
                       }
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <option value="teste">Teste</option>
-                      <option value="ativa">Ativa</option>
-                      <option value="atrasada">Atrasada</option>
-                      <option value="bloqueada">Bloqueada</option>
-                    </select>
+                      {copiedKey === `wa-access-${selectedEmpresa.id}` ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <MessageCircle className="w-3.5 h-3.5" />
+                      )}
+                      <span>Copiar dados de acesso (WhatsApp)</span>
+                    </button>
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Mensalidade (R$)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={editValorMensalidade}
-                      onChange={(e) => setEditValorMensalidade(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Próximo Vencimento
-                    </label>
-                    <input
-                      type="date"
-                      value={editProximoVencimento}
-                      onChange={(e) => setEditProximoVencimento(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
-                    />
-                  </div>
+                  <div className="grid grid-cols-1 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Link da Loja Pública
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          readOnly
+                          value={selectedStoreUrl}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="flex-1 min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs sm:text-sm font-mono text-ink"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(
+                              'detail-store-url',
+                              selectedStoreUrl,
+                              'Link da Loja Pública'
+                            )
+                          }
+                          className="h-9 px-3 rounded-lg border border-border bg-surface-2 hover:border-primary text-xs font-bold text-ink inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          {copiedKey === 'detail-store-url' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          Copiar
+                        </button>
+                        <a
+                          href={selectedStoreUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-9 px-3 rounded-lg gema-gradient text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 hover:brightness-110"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Abrir
+                        </a>
+                      </div>
+                    </div>
 
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      WhatsApp Oficial
-                    </label>
-                    <input
-                      type="text"
-                      value={editWhatsapp}
-                      onChange={(e) => setEditWhatsapp(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Chave PIX
-                    </label>
-                    <input
-                      type="text"
-                      value={editChavePix}
-                      onChange={(e) => setEditChavePix(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Link do Painel do Lojista
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          readOnly
+                          value={selectedPanelUrl}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="flex-1 min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs sm:text-sm font-mono text-ink"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(
+                              'detail-panel-url',
+                              selectedPanelUrl,
+                              'Link do Painel do Lojista'
+                            )
+                          }
+                          className="h-9 px-3 rounded-lg border border-border bg-surface-2 hover:border-primary text-xs font-bold text-ink inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          {copiedKey === 'detail-panel-url' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          Copiar
+                        </button>
+                      </div>
+                    </div>
 
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Cor Primária
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="color"
-                        value={editCorPrimaria}
-                        onChange={(e) => setEditCorPrimaria(e.target.value)}
-                        className="h-9 w-12 rounded-lg border border-border bg-surface-2 cursor-pointer"
-                      />
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted inline-flex items-center gap-1">
+                        <Globe className="w-3 h-3" />
+                        Domínio próprio (opcional)
+                      </label>
                       <input
                         type="text"
-                        value={editCorPrimaria}
-                        onChange={(e) => setEditCorPrimaria(e.target.value)}
-                        className="flex-1 h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
+                        placeholder="Ex: loja.suamarca.com.br"
+                        value={editDominioCustomizado}
+                        onChange={(e) => setEditDominioCustomizado(e.target.value)}
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono text-ink outline-none focus:border-primary"
                       />
                     </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Cor Secundária
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="color"
-                        value={editCorSecundaria}
-                        onChange={(e) => setEditCorSecundaria(e.target.value)}
-                        className="h-9 w-12 rounded-lg border border-border bg-surface-2 cursor-pointer"
-                      />
-                      <input
-                        type="text"
-                        value={editCorSecundaria}
-                        onChange={(e) => setEditCorSecundaria(e.target.value)}
-                        className="flex-1 h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Logo URL
-                    </label>
-                    <input
-                      type="text"
-                      value={editLogoUrl}
-                      onChange={(e) => setEditLogoUrl(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      Favicon URL
-                    </label>
-                    <input
-                      type="text"
-                      value={editFaviconUrl}
-                      onChange={(e) => setEditFaviconUrl(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      SEO Título
-                    </label>
-                    <input
-                      type="text"
-                      value={editSeoTitulo}
-                      onChange={(e) => setEditSeoTitulo(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      SEO Imagem URL
-                    </label>
-                    <input
-                      type="text"
-                      value={editSeoImagemUrl}
-                      onChange={(e) => setEditSeoImagemUrl(e.target.value)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2 space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">
-                      SEO Descrição
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={editSeoDescricao}
-                      onChange={(e) => setEditSeoDescricao(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary resize-none"
-                    />
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-ink">Módulos Ativos</p>
+                {/* Bloco 2: Dados Básicos & Assinatura */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-ink">
+                      Dados Básicos e Assinatura
+                    </h3>
+                    <p className="text-[11px] text-muted">
+                      Logo, favicon, cores e SEO são editáveis pelo próprio lojista em
+                      Configurações.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Nome da Empresa *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={editNome}
+                        onChange={(e) => setEditNome(e.target.value)}
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Status da Assinatura
+                      </label>
+                      <select
+                        value={editStatus}
+                        onChange={(e) =>
+                          setEditStatus(e.target.value as EmpresaStatusAssinatura)
+                        }
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+                      >
+                        <option value="teste">Teste</option>
+                        <option value="ativa">Ativa</option>
+                        <option value="atrasada">Atrasada</option>
+                        <option value="bloqueada">Bloqueada</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Mensalidade (R$)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={editValorMensalidade}
+                        onChange={(e) => setEditValorMensalidade(e.target.value)}
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Próximo Vencimento (DD/MM/AAAA)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="DD/MM/AAAA"
+                        maxLength={10}
+                        value={editProximoVencimentoBR}
+                        onChange={(e) =>
+                          setEditProximoVencimentoBR(maskDateDDMMYYYY(e.target.value))
+                        }
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        WhatsApp Oficial
+                      </label>
+                      <input
+                        type="text"
+                        value={editWhatsapp}
+                        onChange={(e) => setEditWhatsapp(e.target.value)}
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-muted">
+                        Chave PIX
+                      </label>
+                      <input
+                        type="text"
+                        value={editChavePix}
+                        onChange={(e) => setEditChavePix(e.target.value)}
+                        className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bloco 3: Acesso e Senha do Lojista */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                        <KeyRound className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-bold text-ink">
+                          Acesso e Senha do Lojista
+                        </h3>
+                        <p className="text-[11px] text-muted">
+                          Administrador principal da empresa (perfil admin)
+                        </p>
+                      </div>
+                    </div>
+
+                    {ownerAdmin?.trocar_senha_primeiro_acesso && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60">
+                        Troca pendente no 1º acesso
+                      </span>
+                    )}
+                  </div>
+
+                  {loadingOwner ? (
+                    <SkeletonBlock className="h-16 w-full rounded-xl" />
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-muted inline-flex items-center gap-1">
+                            <Mail className="w-3 h-3" />
+                            E-mail de acesso do dono
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="email"
+                              value={editOwnerEmail}
+                              onChange={(e) => setEditOwnerEmail(e.target.value)}
+                              placeholder="dono@empresa.com.br"
+                              className="flex-1 min-w-0 h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+                            />
+                            {ownerAdmin && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                loading={savingOwnerEmail}
+                                onClick={() => void handleSaveOwnerEmailOnly()}
+                                className="h-9 px-2.5 text-xs shrink-0"
+                              >
+                                Salvar e-mail
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-muted inline-flex items-center gap-1">
+                            <KeyRound className="w-3 h-3" />
+                            Senha provisória / Nova senha
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <div className="relative flex-1 min-w-0">
+                              <input
+                                type={showOwnerPassword ? 'text' : 'password'}
+                                value={ownerNewPassword}
+                                onChange={(e) => setOwnerNewPassword(e.target.value)}
+                                placeholder="Mín. 6 caracteres"
+                                className="w-full h-9 pl-3 pr-9 bg-surface-2 border border-border rounded-lg text-sm font-mono text-ink outline-none focus:border-primary"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowOwnerPassword((v) => !v)}
+                                aria-label={
+                                  showOwnerPassword ? 'Ocultar senha' : 'Mostrar senha'
+                                }
+                                className="h-8 w-8 absolute right-0.5 top-1/2 -translate-y-1/2 flex items-center justify-center text-muted hover:text-ink cursor-pointer"
+                              >
+                                {showOwnerPassword ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOwnerNewPassword(generateProvisionalPassword(10));
+                                setShowOwnerPassword(true);
+                              }}
+                              className="h-9 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 hover:opacity-90"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              Gerar senha
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {!ownerAdmin && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg px-3 py-2">
+                          Nenhum usuário com perfil <code className="font-mono">admin</code>{' '}
+                          foi encontrado em <code className="font-mono">usuarios_equipe</code>{' '}
+                          para esta empresa.
+                        </p>
+                      )}
+
+                      {ownerFeedback && (
+                        <p
+                          className={`text-[11px] font-semibold rounded-lg px-3 py-2 border leading-relaxed ${
+                            ownerFeedback.tone === 'success'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/60'
+                              : ownerFeedback.tone === 'warning'
+                                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800/60'
+                                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800/60'
+                          }`}
+                        >
+                          {ownerFeedback.text}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          loading={resettingPassword}
+                          onClick={() => void handleResetOwnerPassword()}
+                          leftIcon={<KeyRound className="w-3.5 h-3.5" />}
+                          className="h-8 px-3 text-xs"
+                        >
+                          Salvar / Redefinir Senha
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          loading={sendingResetEmail}
+                          onClick={() => void handleSendResetEmail()}
+                          leftIcon={<Send className="w-3.5 h-3.5" />}
+                          className="h-8 px-3 text-xs"
+                        >
+                          Enviar e-mail de redefinição
+                        </Button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyWhatsAppAccess({
+                              empresaNome: editNome.trim() || selectedEmpresa.nome,
+                              slug: selectedEmpresa.slug,
+                              email: editOwnerEmail.trim(),
+                              senhaProvisoria: ownerNewPassword.trim() || undefined,
+                              dominioCustomizado: editDominioCustomizado.trim() || null,
+                              key: `wa-access-inline-${selectedEmpresa.id}`,
+                            })
+                          }
+                          className="h-8 px-3 rounded-lg bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Copiar dados de acesso (WhatsApp)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Bloco 4: Módulos Ativos */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-3">
+                  <p className="text-sm font-bold text-ink">Módulos Ativos</p>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {MODULE_OPTIONS.map((mod) => (
                       <label
@@ -1104,19 +1598,19 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                       </label>
                     ))}
                   </div>
-                </div>
 
-                <div className="flex justify-end gap-2 pt-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setSelectedEmpresa(null)}
-                  >
-                    Fechar
-                  </Button>
-                  <Button type="submit" variant="gradient" loading={savingConfig}>
-                    Salvar Configurações
-                  </Button>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setSelectedEmpresa(null)}
+                    >
+                      Fechar
+                    </Button>
+                    <Button type="submit" variant="gradient" loading={savingConfig}>
+                      Salvar Configurações
+                    </Button>
+                  </div>
                 </div>
               </form>
             )}
@@ -1129,7 +1623,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         open={isCreateOpen}
         onClose={() => !creating && setIsCreateOpen(false)}
         title="Nova Empresa SaaS"
-        subtitle="Provisiona empresa white-label, módulos e usuário dono"
+        subtitle="Provisiona empresa, módulos e acesso inicial do dono"
         icon={<Building2 className="w-5 h-5" />}
         headerTone="gradient"
         maxWidth="lg"
@@ -1154,7 +1648,6 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                   const val = e.target.value;
                   setNewNome(val);
                   if (!slugTouched) setNewSlug(slugify(val));
-                  if (!newSeoTitulo) setNewSeoTitulo('');
                 }}
                 className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
               />
@@ -1172,6 +1665,17 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 }}
                 className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
+            </div>
+
+            <div className="sm:col-span-2 p-2.5 rounded-lg bg-primary-soft/50 border border-primary/20 text-[11px] text-ink space-y-0.5 font-mono">
+              <p className="truncate">
+                <span className="font-sans font-semibold text-muted">Loja: </span>
+                {getEmpresaStoreUrl(previewNewSlug)}
+              </p>
+              <p className="truncate">
+                <span className="font-sans font-semibold text-muted">Painel: </span>
+                {getEmpresaPanelUrl(previewNewSlug)}
+              </p>
             </div>
 
             <div className="space-y-1">
@@ -1193,45 +1697,6 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 onChange={(e) => setNewChavePix(e.target.value)}
                 className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
               />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-muted">
-                Cor Primária
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={newCorPrimaria}
-                  onChange={(e) => setNewCorPrimaria(e.target.value)}
-                  className="h-9 w-12 rounded-lg border border-border bg-surface-2 cursor-pointer"
-                />
-                <input
-                  type="text"
-                  value={newCorPrimaria}
-                  onChange={(e) => setNewCorPrimaria(e.target.value)}
-                  className="flex-1 h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-muted">
-                Cor Secundária
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={newCorSecundaria}
-                  onChange={(e) => setNewCorSecundaria(e.target.value)}
-                  className="h-9 w-12 rounded-lg border border-border bg-surface-2 cursor-pointer"
-                />
-                <input
-                  type="text"
-                  value={newCorSecundaria}
-                  onChange={(e) => setNewCorSecundaria(e.target.value)}
-                  className="flex-1 h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
-                />
-              </div>
             </div>
 
             <div className="space-y-1">
@@ -1262,38 +1727,16 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
             </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-muted">SEO Título</label>
-              <input
-                type="text"
-                placeholder="Título exibido no navegador"
-                value={newSeoTitulo}
-                onChange={(e) => setNewSeoTitulo(e.target.value)}
-                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-muted">
-                SEO Descrição
-              </label>
-              <input
-                type="text"
-                placeholder="Resumo da loja"
-                value={newSeoDescricao}
-                onChange={(e) => setNewSeoDescricao(e.target.value)}
-                className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-              />
-            </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-surface-2/70 border border-border space-y-2">
-            <p className="text-xs font-bold text-ink">Dados do Dono / Administrador</p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="p-3 rounded-xl bg-surface-2/70 border border-border space-y-2.5">
+            <p className="text-xs font-bold text-ink">
+              Acesso do Dono / Administrador
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
-                required
                 type="text"
-                placeholder="Nome do dono *"
+                placeholder="Nome do dono"
                 value={newDonoNome}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1303,17 +1746,8 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 className="h-9 px-3 bg-surface border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
               />
               <input
-                required
-                type="email"
-                placeholder="E-mail do dono *"
-                value={newDonoEmail}
-                onChange={(e) => setNewDonoEmail(e.target.value)}
-                className="h-9 px-3 bg-surface border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-              />
-              <input
-                required
                 type="text"
-                placeholder="Slug do dono *"
+                placeholder="Slug do dono (auto)"
                 value={newDonoSlug}
                 onChange={(e) => {
                   setDonoSlugTouched(true);
@@ -1321,7 +1755,55 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 }}
                 className="h-9 px-3 bg-surface border border-border rounded-lg text-sm font-mono-num text-ink outline-none focus:border-primary"
               />
+              <input
+                required
+                type="email"
+                placeholder="E-mail do dono *"
+                value={newDonoEmail}
+                onChange={(e) => setNewDonoEmail(e.target.value)}
+                className="h-9 px-3 bg-surface border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
+              />
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    required
+                    type={showNewDonoSenha ? 'text' : 'password'}
+                    placeholder="Senha provisória *"
+                    minLength={6}
+                    value={newDonoSenha}
+                    onChange={(e) => setNewDonoSenha(e.target.value)}
+                    className="w-full h-9 pl-3 pr-8 bg-surface border border-border rounded-lg text-sm font-mono text-ink outline-none focus:border-primary"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewDonoSenha((v) => !v)}
+                    aria-label={showNewDonoSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="h-8 w-8 absolute right-0.5 top-1/2 -translate-y-1/2 flex items-center justify-center text-muted hover:text-ink cursor-pointer"
+                  >
+                    {showNewDonoSenha ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewDonoSenha(generateProvisionalPassword(10));
+                    setShowNewDonoSenha(true);
+                  }}
+                  title="Gerar senha"
+                  className="h-9 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Gerar
+                </button>
+              </div>
             </div>
+            <p className="text-[10px] text-muted">
+              O lojista será obrigado a definir uma nova senha pessoal no primeiro acesso.
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -1369,6 +1851,86 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             </Button>
           </div>
         </form>
+      </ModalShell>
+
+      {/* Modal: Resumo de Acesso Pós-Criação */}
+      <ModalShell
+        open={Boolean(createdAccess)}
+        onClose={() => setCreatedAccess(null)}
+        title="Empresa criada com sucesso!"
+        subtitle={createdAccess ? `Dados prontos para enviar ao lojista` : undefined}
+        icon={<CheckCircle2 className="w-5 h-5" />}
+        headerTone="gradient"
+        maxWidth="md"
+      >
+        {createdAccess && (
+          <div className="p-4 space-y-3">
+            <div className="p-3 rounded-xl bg-surface-2 border border-border text-xs space-y-1.5 font-mono">
+              <p className="font-sans font-bold text-ink text-sm">
+                {createdAccess.empresaNome}
+              </p>
+              <p className="truncate">
+                <span className="font-sans text-muted">Loja: </span>
+                {getEmpresaStoreUrl(createdAccess.slug)}
+              </p>
+              <p className="truncate">
+                <span className="font-sans text-muted">Painel: </span>
+                {getEmpresaPanelUrl(createdAccess.slug)}
+              </p>
+              <p className="truncate">
+                <span className="font-sans text-muted">E-mail: </span>
+                {createdAccess.email}
+              </p>
+              <p>
+                <span className="font-sans text-muted">Senha provisória: </span>
+                <strong className="text-primary">{createdAccess.senhaProvisoria}</strong>
+              </p>
+            </div>
+
+            {createdAccess.authStatusMsg && (
+              <p
+                className={`text-[11px] rounded-lg px-3 py-2 border leading-relaxed ${
+                  createdAccess.authOk
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/60'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800/60'
+                }`}
+              >
+                {createdAccess.authStatusMsg}
+              </p>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreatedAccess(null)}
+                className="flex-1"
+              >
+                Fechar
+              </Button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyWhatsAppAccess({
+                    empresaNome: createdAccess.empresaNome,
+                    slug: createdAccess.slug,
+                    email: createdAccess.email,
+                    senhaProvisoria: createdAccess.senhaProvisoria,
+                    key: 'created-wa-copy',
+                  })
+                }
+                className="flex-[2] h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {copiedKey === 'created-wa-copy' ? (
+                  <Check className="w-4 h-4" />
+                ) : (
+                  <MessageCircle className="w-4 h-4" />
+                )}
+                Copiar dados de acesso (WhatsApp)
+              </button>
+            </div>
+          </div>
+        )}
       </ModalShell>
 
       {/* Modal: Registrar Pagamento da Fatura SaaS */}

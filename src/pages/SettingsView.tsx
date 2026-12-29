@@ -13,6 +13,7 @@ import {
   MapPin,
   MessageCircle,
   Moon,
+  Palette,
   Pencil,
   Plus,
   RotateCcw,
@@ -56,6 +57,8 @@ import {
   saveDashboardPrefs,
 } from '../lib/dashboardPrefs';
 import { COMMON_CITIES, formatBRL } from '../lib/format';
+import { atualizarEmpresaSaas } from '../lib/saasAdminApi';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import { UsuarioEquipe } from '../types/gema';
 import {
   SupabaseErrorAlert,
@@ -150,12 +153,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   iosNeedsInstall = false,
   onActivateNotifications,
 }) => {
+  const { empresa: activeEmpresa, refreshEmpresa } = useEmpresaAtiva();
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     requestedTab?.tab || 'loja'
   );
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [errorState, setErrorState] = useState<SupabaseErrorState | null>(null);
+
+  // White-label & SEO da empresa (tabela empresas)
+  const [empLogoUrl, setEmpLogoUrl] = useState('');
+  const [empFaviconUrl, setEmpFaviconUrl] = useState('');
+  const [empCorPrimaria, setEmpCorPrimaria] = useState('#4B0BDB');
+  const [empCorSecundaria, setEmpCorSecundaria] = useState('#24105F');
+  const [empSeoTitulo, setEmpSeoTitulo] = useState('');
+  const [empSeoImagemUrl, setEmpSeoImagemUrl] = useState('');
+  const [empSeoDescricao, setEmpSeoDescricao] = useState('');
+  const [savingBranding, setSavingBranding] = useState(false);
 
   // Store & AI config (configuracao_atendimento_ia id = 1)
   const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
@@ -245,6 +259,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setActiveTab(requestedTab.tab);
     }
   }, [requestedTab?.key, requestedTab?.tab]);
+
+  useEffect(() => {
+    if (!activeEmpresa) return;
+    setEmpLogoUrl(activeEmpresa.logo_url || '');
+    setEmpFaviconUrl(activeEmpresa.favicon_url || '');
+    setEmpCorPrimaria(activeEmpresa.cor_primaria || '#4B0BDB');
+    setEmpCorSecundaria(activeEmpresa.cor_secundaria || '#24105F');
+    setEmpSeoTitulo(activeEmpresa.seo_titulo || '');
+    setEmpSeoImagemUrl(activeEmpresa.seo_imagem_url || '');
+    setEmpSeoDescricao(activeEmpresa.seo_descricao || '');
+  }, [activeEmpresa]);
+
+  const handleSaveBrandingSeo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEmpresa?.id) {
+      toast.error('Empresa ativa não identificada.');
+      return;
+    }
+    setSavingBranding(true);
+    setErrorState(null);
+    try {
+      const res = await atualizarEmpresaSaas(activeEmpresa.id, {
+        logo_url: empLogoUrl.trim() || null,
+        favicon_url: empFaviconUrl.trim() || null,
+        cor_primaria: empCorPrimaria.trim() || '#4B0BDB',
+        cor_secundaria: empCorSecundaria.trim() || '#24105F',
+        seo_titulo: empSeoTitulo.trim() || null,
+        seo_imagem_url: empSeoImagemUrl.trim() || null,
+        seo_descricao: empSeoDescricao.trim() || null,
+      });
+      if (!res.ok) {
+        setErrorState({
+          message: res.error?.message || 'Erro ao salvar identidade visual e SEO.',
+          details: res.error?.details || null,
+        });
+        return;
+      }
+      await refreshEmpresa();
+      onConfigChanged();
+      toast.success('Identidade visual, cores e SEO salvos!');
+    } finally {
+      setSavingBranding(false);
+    }
+  };
 
   const applyConfigToForm = useCallback((cfg: ConfiguracaoAtendimentoIA) => {
     setNomeAtendente(cfg.nome_atendente);
@@ -1088,8 +1146,155 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           </form>
 
+          {/* Identidade Visual, Cores & SEO (responsabilidade do lojista) */}
+          <form
+            onSubmit={handleSaveBrandingSeo}
+            className="xl:col-span-7 xl:order-3 space-y-3"
+          >
+            <GemaCard padding="sm" className="space-y-3.5">
+              <div className="flex items-center gap-2 pb-2 border-b border-border">
+                <div className="w-8 h-8 rounded-xl bg-primary-soft text-primary flex items-center justify-center shrink-0">
+                  <Palette className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-ink truncate">
+                    Identidade Visual, Cores & SEO
+                  </h2>
+                  <p className="text-[11px] text-muted truncate">
+                    Logo, favicon, cores do painel/loja e metadados de compartilhamento
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Logo URL
+                  </label>
+                  <input
+                    type="text"
+                    value={empLogoUrl}
+                    onChange={(e) => setEmpLogoUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Favicon URL
+                  </label>
+                  <input
+                    type="text"
+                    value={empFaviconUrl}
+                    onChange={(e) => setEmpFaviconUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Cor Primária
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={
+                        /^#[0-9a-fA-F]{6}$/.test(empCorPrimaria)
+                          ? empCorPrimaria
+                          : '#4B0BDB'
+                      }
+                      onChange={(e) => setEmpCorPrimaria(e.target.value)}
+                      className="h-10 w-12 rounded-xl border border-border bg-surface-2 cursor-pointer"
+                    />
+                    <input
+                      type="text"
+                      value={empCorPrimaria}
+                      onChange={(e) => setEmpCorPrimaria(e.target.value)}
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Cor Secundária
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={
+                        /^#[0-9a-fA-F]{6}$/.test(empCorSecundaria)
+                          ? empCorSecundaria
+                          : '#24105F'
+                      }
+                      onChange={(e) => setEmpCorSecundaria(e.target.value)}
+                      className="h-10 w-12 rounded-xl border border-border bg-surface-2 cursor-pointer"
+                    />
+                    <input
+                      type="text"
+                      value={empCorSecundaria}
+                      onChange={(e) => setEmpCorSecundaria(e.target.value)}
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-sm font-mono-num text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    SEO Título
+                  </label>
+                  <input
+                    type="text"
+                    value={empSeoTitulo}
+                    onChange={(e) => setEmpSeoTitulo(e.target.value)}
+                    placeholder="Título exibido no Google e navegador"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    SEO Imagem URL
+                  </label>
+                  <input
+                    type="text"
+                    value={empSeoImagemUrl}
+                    onChange={(e) => setEmpSeoImagemUrl(e.target.value)}
+                    placeholder="https://... (prévia ao compartilhar link)"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    SEO Descrição
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={empSeoDescricao}
+                    onChange={(e) => setEmpSeoDescricao(e.target.value)}
+                    placeholder="Resumo da loja exibido em buscadores e WhatsApp"
+                    className="w-full p-2.5 rounded-xl bg-surface-2 border border-border text-sm text-ink outline-none focus:border-primary resize-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end">
+                <Button
+                  type="submit"
+                  variant="gradient"
+                  size="md"
+                  loading={savingBranding}
+                  leftIcon={<Save className="w-4 h-4" />}
+                  className="w-full sm:w-auto"
+                >
+                  {savingBranding ? 'Salvando...' : 'Salvar Visual & SEO'}
+                </Button>
+              </div>
+            </GemaCard>
+          </form>
+
           {/* Exclusive Links Generator */}
-          <div className="xl:col-span-5">
+          <div className="xl:col-span-5 xl:order-2">
             <GemaCard padding="sm" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
                 <div className="flex items-center gap-2 min-w-0">

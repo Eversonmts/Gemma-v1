@@ -291,6 +291,283 @@ REGRAS OBRIGATÓRIAS:
     }
   });
 
+  app.post('/api/saas/owner-password', toolsRateLimiter, async (req, res) => {
+    const supabaseUrlEnv = (
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const anonKey = (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+
+    if (!supabaseUrlEnv || !serviceRoleKey) {
+      res.status(200).json({
+        ok: false,
+        fallback: true,
+        reason: 'service_role_missing',
+        error: 'Chave administrativa do Supabase não configurada neste servidor.',
+      });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const bearerToken = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    if (!bearerToken) {
+      res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
+      return;
+    }
+
+    const {
+      empresaId,
+      ownerTeamId,
+      ownerAuthUserId,
+      ownerEmail,
+      ownerName,
+      newPassword,
+      setForceChange = true,
+    } = req.body ?? {};
+
+    const cleanEmail = String(ownerEmail || '').trim().toLowerCase();
+    const cleanPassword = String(newPassword || '');
+    const cleanEmpresaId = String(empresaId || '').trim();
+    const cleanOwnerTeamId = ownerTeamId ? String(ownerTeamId).trim() : '';
+    const cleanOwnerAuthId = ownerAuthUserId ? String(ownerAuthUserId).trim() : '';
+    const cleanOwnerName = String(ownerName || '').trim().slice(0, 120);
+
+    if (!cleanEmpresaId || !cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe uma empresa e um e-mail de acesso válido.',
+      });
+      return;
+    }
+    if (cleanPassword.length < 6 || cleanPassword.length > 128) {
+      res.status(400).json({
+        ok: false,
+        error: 'A senha deve ter entre 6 e 128 caracteres.',
+      });
+      return;
+    }
+
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID_RE.test(cleanEmpresaId)) {
+      res.status(400).json({ ok: false, error: 'Identificador de empresa inválido.' });
+      return;
+    }
+    if (cleanOwnerTeamId && !UUID_RE.test(cleanOwnerTeamId)) {
+      res.status(400).json({ ok: false, error: 'Identificador do usuário inválido.' });
+      return;
+    }
+    if (cleanOwnerAuthId && !UUID_RE.test(cleanOwnerAuthId)) {
+      res.status(400).json({ ok: false, error: 'Identificador Auth inválido.' });
+      return;
+    }
+
+    const adminHeaders = {
+      apikey: serviceRoleKey,
+      Authorization: `Bearer ${serviceRoleKey}`,
+      'Content-Type': 'application/json',
+    };
+
+    try {
+      // 1. Validar token do chamador no Supabase Auth
+      const callerRes = await fetch(`${supabaseUrlEnv}/auth/v1/user`, {
+        headers: {
+          apikey: anonKey || serviceRoleKey,
+          Authorization: `Bearer ${bearerToken}`,
+        },
+      });
+      if (!callerRes.ok) {
+        res.status(401).json({ ok: false, error: 'Token de sessão inválido ou expirado.' });
+        return;
+      }
+      const callerAuth = (await callerRes.json()) as { id?: string };
+      const callerId = String(callerAuth?.id || '').trim();
+      if (!UUID_RE.test(callerId)) {
+        res.status(401).json({ ok: false, error: 'Usuário autenticado não identificado.' });
+        return;
+      }
+
+      // 2. Confirmar que o chamador é admin ativo em usuarios_equipe
+      const callerRowUrl = new URL(`${supabaseUrlEnv}/rest/v1/usuarios_equipe`);
+      callerRowUrl.searchParams.set('select', 'id,perfil,ativo');
+      callerRowUrl.searchParams.set('or', `(auth_user_id.eq.${callerId},id.eq.${callerId})`);
+      callerRowUrl.searchParams.set('limit', '1');
+      const callerRowRes = await fetch(callerRowUrl.toString(), {
+        headers: adminHeaders,
+      });
+      if (!callerRowRes.ok) {
+        res.status(403).json({ ok: false, error: 'Não foi possível verificar permissões do administrador.' });
+        return;
+      }
+      const callerRows = (await callerRowRes.json()) as Array<{
+        perfil?: string;
+        ativo?: boolean;
+      }>;
+      const callerProfile = callerRows?.[0];
+      if (!callerProfile || callerProfile.ativo !== true || callerProfile.perfil !== 'admin') {
+        res.status(403).json({ ok: false, error: 'Apenas administradores ativos podem redefinir senhas.' });
+        return;
+      }
+
+      // 3. Localizar usuário existente no Auth (por auth_user_id ou e-mail)
+      let targetAuthId = cleanOwnerAuthId || '';
+      if (targetAuthId) {
+        const getRes = await fetch(
+          `${supabaseUrlEnv}/auth/v1/admin/users/${encodeURIComponent(targetAuthId)}`,
+          { headers: adminHeaders }
+        );
+        if (!getRes.ok) {
+          targetAuthId = '';
+        }
+      }
+
+      if (!targetAuthId) {
+        const listRes = await fetch(
+          `${supabaseUrlEnv}/auth/v1/admin/users?page=1&per_page=1000`,
+          { headers: adminHeaders }
+        );
+        if (listRes.ok) {
+          const listJson = (await listRes.json()) as {
+            users?: Array<{ id?: string; email?: string }>;
+          };
+          const matched = (listJson.users || []).find(
+            (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
+          );
+          if (matched?.id) targetAuthId = matched.id;
+        }
+      }
+
+      let mode: 'updated' | 'created' = 'updated';
+      if (targetAuthId) {
+        const updRes = await fetch(
+          `${supabaseUrlEnv}/auth/v1/admin/users/${encodeURIComponent(targetAuthId)}`,
+          {
+            method: 'PUT',
+            headers: adminHeaders,
+            body: JSON.stringify({
+              email: cleanEmail,
+              password: cleanPassword,
+              email_confirm: true,
+            }),
+          }
+        );
+        const updBody = await updRes.json().catch(() => ({}));
+        if (!updRes.ok) {
+          res.status(updRes.status >= 400 && updRes.status < 600 ? updRes.status : 500).json({
+            ok: false,
+            error:
+              (updBody as any)?.msg ||
+              (updBody as any)?.message ||
+              (updBody as any)?.error_description ||
+              'Erro ao atualizar senha no Supabase Auth.',
+          });
+          return;
+        }
+        mode = 'updated';
+      } else {
+        const crtRes = await fetch(`${supabaseUrlEnv}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            email: cleanEmail,
+            password: cleanPassword,
+            email_confirm: true,
+            user_metadata: cleanOwnerName ? { name: cleanOwnerName } : undefined,
+          }),
+        });
+        const crtBody = (await crtRes.json().catch(() => ({}))) as any;
+        if (!crtRes.ok || !crtBody?.id) {
+          res.status(crtRes.status >= 400 && crtRes.status < 600 ? crtRes.status : 500).json({
+            ok: false,
+            error:
+              crtBody?.msg ||
+              crtBody?.message ||
+              crtBody?.error_description ||
+              'Erro ao criar usuário no Supabase Auth.',
+          });
+          return;
+        }
+        targetAuthId = String(crtBody.id);
+        mode = 'created';
+      }
+
+      // 4. Atualizar usuarios_equipe (email, auth_user_id, trocar_senha_primeiro_acesso)
+      const patchUrl = new URL(`${supabaseUrlEnv}/rest/v1/usuarios_equipe`);
+      if (cleanOwnerTeamId) {
+        patchUrl.searchParams.set('id', `eq.${cleanOwnerTeamId}`);
+      } else {
+        patchUrl.searchParams.set('empresa_id', `eq.${cleanEmpresaId}`);
+        patchUrl.searchParams.set('perfil', 'eq.admin');
+      }
+
+      const basePatch: Record<string, any> = {
+        email: cleanEmail,
+        auth_user_id: targetAuthId,
+      };
+      const fullPatch: Record<string, any> = {
+        ...basePatch,
+        trocar_senha_primeiro_acesso: setForceChange !== false,
+      };
+
+      let flagUpdated = true;
+      let patchRes = await fetch(patchUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...adminHeaders, Prefer: 'return=minimal' },
+        body: JSON.stringify(fullPatch),
+      });
+
+      if (!patchRes.ok) {
+        const errText = await patchRes.text().catch(() => '');
+        if (/trocar_senha_primeiro_acesso/i.test(errText)) {
+          flagUpdated = false;
+          patchRes = await fetch(patchUrl.toString(), {
+            method: 'PATCH',
+            headers: { ...adminHeaders, Prefer: 'return=minimal' },
+            body: JSON.stringify(basePatch),
+          });
+        }
+      }
+
+      if (!patchRes.ok) {
+        res.status(200).json({
+          ok: true,
+          authUpdated: true,
+          authUserId: targetAuthId,
+          flagUpdated: false,
+          emailUpdated: false,
+          mode,
+          warning:
+            'Senha atualizada no Auth, mas houve falha ao atualizar usuarios_equipe.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        authUpdated: true,
+        authUserId: targetAuthId,
+        flagUpdated,
+        emailUpdated: true,
+        mode,
+      });
+    } catch (err: any) {
+      console.error('[saas/owner-password]', err?.message || err);
+      res.status(500).json({
+        ok: false,
+        error: 'Erro interno ao atualizar senha do lojista.',
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');

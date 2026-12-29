@@ -4,6 +4,7 @@ import {
   ImagePlus,
   Package,
   PackagePlus,
+  Percent,
   Plus,
   Power,
   Search,
@@ -37,6 +38,13 @@ import {
   buildVariacoesForLabels,
   EtiquetasPrintModal,
 } from '../components/EtiquetasPrintModal';
+import {
+  DiscountRuleType,
+  getProductPromoBadgeLabel,
+  normalizeRegrasDesconto,
+  QuantityDiscountMode,
+  RegraDesconto,
+} from '../lib/promoDiscounts';
 import {
   canViewProductCost,
   canViewProfit,
@@ -122,12 +130,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [generatingSkuKey, setGeneratingSkuKey] = useState<string | null>(null);
   const [activeSizeChipKey, setActiveSizeChipKey] = useState<string | null>(null);
 
+  // Promoções e Descontos Automáticos
+  const [precoPromocional, setPrecoPromocional] = useState('');
+  const [descontoPercentual, setDescontoPercentual] = useState('');
+  const [regrasDesconto, setRegrasDesconto] = useState<RegraDesconto[]>([]);
+
   const loadProducts = useCallback(async () => {
     setLoading(true);
     try {
       const selectCols = canSeeCost || canSeeProfit
         ? '*'
-        : 'id, created_at, nome, codigo_curto, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url, usa_grade, empresa_id';
+        : 'id, created_at, nome, codigo_curto, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit, exibir_loja_virtual, tipo_venda, imagem_url, usa_grade, empresa_id, preco_promocional, desconto_percentual, regras_desconto';
       let query = supabase
         .from('produtos')
         .select(selectCols)
@@ -216,6 +229,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setDraftVariacoes([]);
     setRemovedVariacaoIds([]);
     setActiveSizeChipKey(null);
+    setPrecoPromocional('');
+    setDescontoPercentual('');
+    setRegrasDesconto([]);
     setModalError(null);
     setIsModalOpen(true);
   }, [rootProducts]);
@@ -246,6 +262,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setUsaGrade(Boolean(p.usa_grade));
     setRemovedVariacaoIds([]);
     setActiveSizeChipKey(null);
+    setPrecoPromocional(
+      p.preco_promocional != null && Number(p.preco_promocional) > 0
+        ? String(p.preco_promocional)
+        : ''
+    );
+    setDescontoPercentual(
+      p.desconto_percentual != null && Number(p.desconto_percentual) > 0
+        ? String(p.desconto_percentual)
+        : ''
+    );
+    setRegrasDesconto(normalizeRegrasDesconto(p.regras_desconto));
     setModalError(null);
 
     const cached = variacoesByProduct[p.id] || [];
@@ -431,6 +458,23 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         ? draftVariacoes.reduce((sum, v) => sum + Math.max(0, Math.floor(Number(v.estoque_qtd) || 0)), 0)
         : Math.max(0, stock);
 
+      const cleanPromoPrice = precoPromocional.trim()
+        ? Math.max(0, Number(precoPromocional.replace(',', '.')) || 0)
+        : null;
+      const cleanDiscountPct = descontoPercentual.trim()
+        ? Math.min(100, Math.max(0, Number(descontoPercentual.replace(',', '.')) || 0))
+        : null;
+      const cleanRegras = regrasDesconto
+        .filter((r) => Number(r.valor) > 0)
+        .map((r) => ({
+          id: r.id,
+          tipo: r.tipo,
+          qtd_minima: r.tipo === 'segunda_peca' ? 2 : Math.max(2, Math.floor(Number(r.qtd_minima) || 2)),
+          modo_desconto: r.tipo === 'segunda_peca' ? 'percentual' : r.modo_desconto,
+          valor: Math.max(0, Number(r.valor) || 0),
+          ativo: r.ativo !== false,
+        }));
+
       const payload: Record<string, any> = {
         nome: nome.trim(),
         codigo_curto: codigoCurto.trim().toUpperCase() || null,
@@ -442,6 +486,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         produto_raiz_id: tipoProduto === 'kit' ? produtoRaizId : null,
         quantidade_por_kit: tipoProduto === 'kit' ? kitQty : 1,
         usa_grade: tipoProduto === 'raiz' ? usaGrade : false,
+        preco_promocional: cleanPromoPrice && cleanPromoPrice > 0 ? cleanPromoPrice : null,
+        desconto_percentual: cleanDiscountPct && cleanDiscountPct > 0 ? cleanDiscountPct : null,
+        regras_desconto: cleanRegras.length > 0 ? cleanRegras : [],
         ...(empresaId ? { empresa_id: empresaId } : {}),
         ...(isAdmin
           ? {
@@ -467,32 +514,37 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           msg.includes('imagem_url') ||
           msg.includes('usa_grade') ||
           msg.includes('codigo_curto') ||
-          msg.includes('empresa_id')
+          msg.includes('empresa_id') ||
+          msg.includes('preco_promocional') ||
+          msg.includes('desconto_percentual') ||
+          msg.includes('regras_desconto')
         );
       };
 
       const stripMissingCols = (err: any) => {
         const msg = String(err?.message || '').toLowerCase();
-        if (msg.includes('imagem_url')) delete payload.imagem_url;
-        if (msg.includes('exibir_loja_virtual')) delete payload.exibir_loja_virtual;
-        if (msg.includes('tipo_venda')) delete payload.tipo_venda;
-        if (msg.includes('usa_grade')) delete payload.usa_grade;
-        if (msg.includes('codigo_curto')) delete payload.codigo_curto;
-        if (msg.includes('empresa_id')) delete payload.empresa_id;
-        if (
-          !msg.includes('imagem_url') &&
-          !msg.includes('exibir_loja_virtual') &&
-          !msg.includes('tipo_venda') &&
-          !msg.includes('usa_grade') &&
-          !msg.includes('codigo_curto') &&
-          !msg.includes('empresa_id')
-        ) {
-          delete payload.exibir_loja_virtual;
-          delete payload.tipo_venda;
-          delete payload.imagem_url;
-          delete payload.usa_grade;
-          delete payload.codigo_curto;
-          delete payload.empresa_id;
+        const optionalCols = [
+          'imagem_url',
+          'exibir_loja_virtual',
+          'tipo_venda',
+          'usa_grade',
+          'codigo_curto',
+          'empresa_id',
+          'preco_promocional',
+          'desconto_percentual',
+          'regras_desconto',
+        ];
+        let matchedAny = false;
+        for (const col of optionalCols) {
+          if (msg.includes(col)) {
+            delete payload[col];
+            matchedAny = true;
+          }
+        }
+        if (!matchedAny) {
+          for (const col of optionalCols) {
+            delete payload[col];
+          }
         }
       };
 
@@ -925,6 +977,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         · {p.variacao}
                       </span>
                     )}
+                    {(() => {
+                      const promoBadge = getProductPromoBadgeLabel(p);
+                      if (!promoBadge) return null;
+                      return (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold shrink-0">
+                          {promoBadge}
+                        </span>
+                      );
+                    })()}
                     {isAdmin && isKit && rootProduct && (
                       <span className="text-[10px] text-muted truncate hidden sm:inline">
                         ({rootProduct.nome}: {rootProduct.estoque_atual})
@@ -1728,6 +1789,222 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               </div>
             </div>
           )}
+
+          {/* Promoções e Descontos Automáticos */}
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Percent className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="text-xs font-bold text-ink">
+                  Promoções e Descontos Automáticos
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setRegrasDesconto((prev) => [
+                    ...prev,
+                    {
+                      id: `regra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      tipo: 'quantidade',
+                      qtd_minima: 2,
+                      modo_desconto: 'percentual',
+                      valor: 10,
+                      ativo: true,
+                    },
+                  ])
+                }
+                className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+              >
+                <Plus className="w-3 h-3" />
+                Adicionar regra
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  Preço promocional (R$)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={precoPromocional}
+                  onChange={(e) => setPrecoPromocional(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono-num text-ink outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-muted">
+                  % de desconto simples
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={descontoPercentual}
+                  onChange={(e) => setDescontoPercentual(e.target.value)}
+                  placeholder="Ex.: 10"
+                  className="w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono-num text-ink outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            {regrasDesconto.length > 0 ? (
+              <div className="space-y-2">
+                {regrasDesconto.map((regra) => (
+                  <div
+                    key={regra.id}
+                    className="rounded-lg bg-surface border border-border p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <select
+                        value={regra.tipo}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value as DiscountRuleType;
+                          setRegrasDesconto((prev) =>
+                            prev.map((r) =>
+                              r.id === regra.id
+                                ? {
+                                    ...r,
+                                    tipo: nextTipo,
+                                    qtd_minima: 2,
+                                    modo_desconto:
+                                      nextTipo === 'segunda_peca'
+                                        ? 'percentual'
+                                        : r.modo_desconto,
+                                  }
+                                : r
+                            )
+                          );
+                        }}
+                        className="flex-1 h-8 px-2 rounded-md bg-surface-2 border border-border text-[11px] font-semibold text-ink outline-none focus:border-emerald-500"
+                      >
+                        <option value="quantidade">A partir de X unidades</option>
+                        <option value="segunda_peca">Desconto na 2ª peça</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRegrasDesconto((prev) =>
+                            prev.filter((r) => r.id !== regra.id)
+                          )
+                        }
+                        title="Remover regra"
+                        className="w-7 h-7 rounded-md bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {regra.tipo === 'segunda_peca' ? (
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="text-muted shrink-0">Desconto na 2ª unidade (%):</span>
+                        <input
+                          type="number"
+                          min="1"
+                          max="100"
+                          step="1"
+                          value={regra.valor}
+                          onChange={(e) =>
+                            setRegrasDesconto((prev) =>
+                              prev.map((r) =>
+                                r.id === regra.id
+                                  ? { ...r, valor: Number(e.target.value) || 0 }
+                                  : r
+                              )
+                            )
+                          }
+                          className="w-20 h-8 px-2 rounded-md bg-surface-2 border border-border font-mono-num text-ink outline-none focus:border-emerald-500"
+                        />
+                        <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold truncate">
+                          A cada par adicionado
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div className="space-y-0.5">
+                          <label className="block text-[10px] text-muted">Qtd mín.</label>
+                          <input
+                            type="number"
+                            min="2"
+                            step="1"
+                            value={regra.qtd_minima ?? 2}
+                            onChange={(e) =>
+                              setRegrasDesconto((prev) =>
+                                prev.map((r) =>
+                                  r.id === regra.id
+                                    ? {
+                                        ...r,
+                                        qtd_minima: Math.max(
+                                          2,
+                                          Math.floor(Number(e.target.value) || 2)
+                                        ),
+                                      }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full h-8 px-2 rounded-md bg-surface-2 border border-border text-xs font-mono-num text-ink outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label className="block text-[10px] text-muted">Tipo</label>
+                          <select
+                            value={regra.modo_desconto}
+                            onChange={(e) =>
+                              setRegrasDesconto((prev) =>
+                                prev.map((r) =>
+                                  r.id === regra.id
+                                    ? {
+                                        ...r,
+                                        modo_desconto: e.target
+                                          .value as QuantityDiscountMode,
+                                      }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full h-8 px-1.5 rounded-md bg-surface-2 border border-border text-[11px] font-semibold text-ink outline-none focus:border-emerald-500"
+                          >
+                            <option value="percentual">% off</option>
+                            <option value="valor_unidade">R$/un</option>
+                            <option value="valor_total">R$ total</option>
+                          </select>
+                        </div>
+                        <div className="space-y-0.5">
+                          <label className="block text-[10px] text-muted">Valor</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            value={regra.valor}
+                            onChange={(e) =>
+                              setRegrasDesconto((prev) =>
+                                prev.map((r) =>
+                                  r.id === regra.id
+                                    ? { ...r, valor: Number(e.target.value) || 0 }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full h-8 px-2 rounded-md bg-surface-2 border border-border text-xs font-mono-num text-ink outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[10px] text-muted leading-snug">
+                Nenhuma regra por quantidade adicionada. Ex.: &ldquo;Levando 2 sai com 10% off; levando 3 sai com 15% off&rdquo; ou &ldquo;50% na 2ª peça&rdquo;.
+              </p>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {editing && (

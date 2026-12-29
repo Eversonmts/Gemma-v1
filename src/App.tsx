@@ -33,6 +33,7 @@ import {
   Receipt,
   Settings,
   ShieldCheck,
+  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
   Store,
@@ -86,6 +87,7 @@ import {
 } from './lib/firebasePush';
 import { useBodyScrollLock } from './lib/scrollLock';
 import { DashboardView } from './pages/DashboardView';
+import { PosView } from './pages/PosView';
 import { FinanceSubTab, FinanceView } from './pages/FinanceView';
 import { OrdersView } from './pages/OrdersView';
 import { HistoryView } from './pages/HistoryView';
@@ -113,6 +115,7 @@ import {
   PasswordResetMode,
   PasswordResetView,
 } from './components/PasswordResetView';
+import { FirstAccessPasswordGate } from './components/FirstAccessPasswordGate';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAHelpers';
 import {
   extractSupabaseError,
@@ -129,6 +132,7 @@ import {
 } from './types/gema';
 
 type AppTab =
+  | 'pdv'
   | 'painel'
   | 'pedidos'
   | 'clientes'
@@ -248,10 +252,11 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
   }
 
   if (user.perfil === 'vendedor') {
-    return ['painel', 'pedidos', 'clientes', 'produtos', 'minha_loja', 'historico', 'ganhos'];
+    return ['pdv', 'painel', 'pedidos', 'clientes', 'produtos', 'minha_loja', 'historico', 'ganhos'];
   }
 
   const tabs: AppTab[] = [];
+  if (user.perfil === 'admin' || user.criar_pedidos) tabs.push('pdv');
   if (user.ver_dashboard) tabs.push('painel');
   if (
     user.criar_pedidos ||
@@ -1446,10 +1451,16 @@ export default function App() {
   );
 
   // Keep activeTab strictly within the authenticated user's permitted tabs
+  // (pousa em Painel/Pedidos ao entrar, deixando PDV como primeiro item clicável do menu)
   useEffect(() => {
     if (!currentUser) return;
     if (!allowedTabs.includes(activeTab)) {
-      setActiveTab(allowedTabs[0] || 'pedidos');
+      const landingTab =
+        allowedTabs.find((t) => t === 'painel') ||
+        allowedTabs.find((t) => t === 'pedidos') ||
+        allowedTabs[0] ||
+        'pedidos';
+      setActiveTab(landingTab);
     }
   }, [currentUser, allowedTabs, activeTab]);
 
@@ -1593,10 +1604,31 @@ export default function App() {
     );
   }
 
+  // Mandatory password change on first/provisional login
+  if (currentUser.trocar_senha_primeiro_acesso === true) {
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <FirstAccessPasswordGate
+          user={currentUser}
+          onPasswordChanged={() => {
+            setCurrentUser((prev) =>
+              prev ? { ...prev, trocar_senha_primeiro_acesso: false } : prev
+            );
+            setRefreshTrigger((t) => t + 1);
+          }}
+          onLogout={handleLogout}
+        />
+      </>
+    );
+  }
+
   const isAdmin = currentUser.perfil === 'admin';
   const isSeller = currentUser.perfil === 'vendedor';
   const isDriver = currentUser.perfil === 'entregador';
   const canCreateOrders = !isDriver && (Boolean(currentUser.criar_pedidos) || isSeller);
+  const canSeePdv = allowedTabs.includes('pdv');
   const canSeeDashboard = allowedTabs.includes('painel');
   const canSeeFinance = allowedTabs.includes('financeiro');
   const canSeeOrders = allowedTabs.includes('pedidos');
@@ -1649,6 +1681,7 @@ export default function App() {
     group: 'Principal' | 'Gestão';
     icon: React.ComponentType<{ className?: string }>;
   }> = [
+    { id: 'pdv', label: 'Painel de Vendas', mobileLabel: 'PDV', group: 'Principal', icon: ShoppingCart },
     { id: 'painel', label: 'Painel', group: 'Principal', icon: BarChart3 },
     { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: Truck },
     { id: 'clientes', label: 'Clientes', group: 'Principal', icon: Users },
@@ -1686,7 +1719,7 @@ export default function App() {
 
   const mobileNavItems = (
     [
-      { id: 'painel', label: 'Painel', icon: BarChart3 },
+      { id: 'pdv', label: 'PDV', icon: ShoppingCart },
       { id: 'pedidos', label: 'Pedidos', icon: Truck },
       { id: 'clientes', label: 'Clientes', icon: Users },
       { id: 'produtos', label: 'Produtos', icon: Package },
@@ -1806,6 +1839,15 @@ export default function App() {
   const sidebarSections: AccordionNavSection[] = [];
 
   const principalEntries: AccordionNavEntry[] = [];
+  if (canSeePdv) {
+    principalEntries.push({
+      id: 'pdv',
+      label: 'Painel de Vendas',
+      icon: ShoppingCart,
+      active: activeTab === 'pdv',
+      onClick: () => setActiveTab('pdv'),
+    });
+  }
   if (canSeeDashboard) {
     principalEntries.push({
       id: 'painel',
@@ -2160,6 +2202,34 @@ export default function App() {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() || '')
     .join('');
+
+  // PDV em tela cheia real (100% da área útil, sem sidebar nem backdrop bloqueante)
+  if (canSeePdv && activeTab === 'pdv') {
+    const returnTab =
+      allowedTabs.find((t) => t === 'painel') ||
+      allowedTabs.find((t) => t === 'pedidos') ||
+      allowedTabs.find((t) => t !== 'pdv') ||
+      'pedidos';
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <PosView
+          currentUser={currentUser}
+          refreshTrigger={refreshTrigger}
+          onBack={() => setActiveTab(returnTab)}
+          onOrderCreated={() => setRefreshTrigger((n) => n + 1)}
+          onNavigateToOrders={
+            canSeeOrders
+              ? () => {
+                  setOrderStatusFocus({ status: 'pendente', key: Date.now() });
+                  setActiveTab('pedidos');
+                }
+              : undefined
+          }
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink flex">

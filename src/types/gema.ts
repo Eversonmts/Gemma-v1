@@ -108,6 +108,8 @@ export interface UsuarioEquipe {
   tipo_chave_pix?: string | null;
   chave_pix?: string | null;
   slug_loja?: string | null;
+  empresa_id?: string | null;
+  trocar_senha_primeiro_acesso?: boolean | null;
 }
 
 export interface Cliente {
@@ -154,6 +156,16 @@ export interface Produto {
   usa_grade?: boolean | null;
   codigo_curto?: string | null;
   empresa_id?: string | null;
+  preco_promocional?: number | null;
+  desconto_percentual?: number | null;
+  regras_desconto?: Array<{
+    id: string;
+    tipo: 'quantidade' | 'segunda_peca';
+    qtd_minima?: number;
+    modo_desconto: 'percentual' | 'valor_unidade' | 'valor_total';
+    valor: number;
+    ativo?: boolean;
+  }> | null;
 }
 
 export interface ProdutoVariacao {
@@ -538,6 +550,7 @@ export interface EmpresaAtiva {
   status_assinatura?: EmpresaStatusAssinatura | string | null;
   valor_mensalidade?: number | null;
   proximo_vencimento?: string | null;
+  dominio_customizado?: string | null;
 }
 
 export type SaasFaturaStatus = 'pendente' | 'pago' | 'atrasado' | 'cancelado';
