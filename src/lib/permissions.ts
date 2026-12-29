@@ -1,6 +1,11 @@
 import { UsuarioEquipe } from '../types/gema';
+import { getEmpresaCacheScope } from './empresaTenant';
 
-const EXTENDED_META_STORAGE_KEY = 'gema_equipe_extended_meta_v1';
+const EXTENDED_META_STORAGE_KEY = 'gema_equipe_extended_meta_v2';
+
+function getScopedExtendedMetaKey(): string {
+  return `${EXTENDED_META_STORAGE_KEY}:${getEmpresaCacheScope()}`;
+}
 
 export interface ExtendedMemberMeta {
   telefone?: string;
@@ -21,7 +26,7 @@ export interface ExtendedMemberMeta {
 export function readExtendedMemberMeta(memberId: string): ExtendedMemberMeta {
   if (typeof window === 'undefined' || !memberId) return {};
   try {
-    const raw = window.localStorage.getItem(EXTENDED_META_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getScopedExtendedMetaKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, ExtendedMemberMeta>;
     return parsed?.[memberId] || {};
@@ -36,10 +41,11 @@ export function writeExtendedMemberMeta(
 ): void {
   if (typeof window === 'undefined' || !memberId) return;
   try {
-    const raw = window.localStorage.getItem(EXTENDED_META_STORAGE_KEY);
+    const key = getScopedExtendedMetaKey();
+    const raw = window.localStorage.getItem(key);
     const parsed = raw ? (JSON.parse(raw) as Record<string, ExtendedMemberMeta>) : {};
     parsed[memberId] = { ...(parsed[memberId] || {}), ...meta };
-    window.localStorage.setItem(EXTENDED_META_STORAGE_KEY, JSON.stringify(parsed));
+    window.localStorage.setItem(key, JSON.stringify(parsed));
   } catch {
     // ignore storage quota errors
   }

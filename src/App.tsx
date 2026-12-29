@@ -49,7 +49,10 @@ import { useTheme } from './hooks/useTheme';
 import { ROUTE_ORDER_STARTED_EVENT, useRouteGps } from './hooks/useRouteGps';
 import { GemaLogo } from './components/ui/GemaLogo';
 import { useEmpresaAtiva } from './contexts/EmpresaContext';
-import { resolveUrlEmpresaSlug } from './lib/empresaTenant';
+import {
+  resolveUrlEmpresaHostname,
+  resolveUrlEmpresaSlug,
+} from './lib/empresaTenant';
 import { isSuperAdminUser } from './lib/permissions';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
@@ -1492,13 +1495,20 @@ export default function App() {
   const storefrontRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    if (normalizedPath !== '/lojavirtual') return null;
     const params = new URLSearchParams(window.location.search);
-    const sellerSlug =
-      params.get('v')?.trim() || params.get('loja')?.trim() || null;
+    const hasAtendimento = Boolean(params.get('atendimento')?.trim());
+    const tenantHostname = resolveUrlEmpresaHostname();
+    const isSubdomainRoot =
+      Boolean(tenantHostname) &&
+      (normalizedPath === '' || normalizedPath === '/') &&
+      !hasAtendimento;
+
+    if (normalizedPath !== '/lojavirtual' && !isSubdomainRoot) return null;
+
+    const empresaSlug = resolveUrlEmpresaSlug();
+    const sellerSlug = params.get('v')?.trim() || null;
     const isResellerMode =
       (params.get('tipo') || '').trim().toLowerCase() === 'revenda';
-    const empresaSlug = resolveUrlEmpresaSlug();
     return {
       empresaSlug,
       sellerSlug,

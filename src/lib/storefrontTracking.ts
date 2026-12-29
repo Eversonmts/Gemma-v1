@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { cleanPhoneDigits, phonesMatch } from './format';
+import { getEmpresaCacheScope } from './empresaTenant';
 
 const STORAGE_PREFIX = 'gema_storefront_phone_';
 
@@ -150,8 +151,9 @@ export function formatBrazilianWhatsAppMask(raw: string | null | undefined): str
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
 }
 
-function getStorageKey(empresaSlug: string): string {
-  return `${STORAGE_PREFIX}${empresaSlug || 'sabor-caipira'}`;
+function getStorageKey(empresaScope: string): string {
+  const scope = getEmpresaCacheScope(empresaScope);
+  return `${STORAGE_PREFIX}${scope || 'default'}`;
 }
 
 export function loadSavedStorefrontPhone(empresaSlug: string): string {

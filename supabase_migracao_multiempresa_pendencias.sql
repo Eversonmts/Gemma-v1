@@ -24,6 +24,10 @@ BEGIN
     ALTER TABLE public.usuarios_equipe
       ADD COLUMN IF NOT EXISTS is_super_admin boolean NOT NULL DEFAULT false;
   END IF;
+  IF to_regclass('public.empresas') IS NOT NULL THEN
+    ALTER TABLE public.empresas
+      ADD COLUMN IF NOT EXISTS dominio_customizado text;
+  END IF;
 END $$;
 
 CREATE OR REPLACE FUNCTION public.is_super_admin()
@@ -108,7 +112,9 @@ BEGIN
   )
   INTO v_row
   FROM public.empresas AS e
-  WHERE pg_catalog.lower(e.slug) = v_slug
+  WHERE pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug
+     OR pg_catalog.lower(e.slug) = v_slug
+  ORDER BY CASE WHEN pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug THEN 0 ELSE 1 END
   LIMIT 1;
 
   RETURN v_row;
@@ -166,7 +172,9 @@ BEGIN
     )
   INTO v_empresa_id, v_empresa
   FROM public.empresas AS e
-  WHERE pg_catalog.lower(e.slug) = v_slug
+  WHERE pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug
+     OR pg_catalog.lower(e.slug) = v_slug
+  ORDER BY CASE WHEN pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug THEN 0 ELSE 1 END
   LIMIT 1;
 
   IF v_empresa_id IS NULL THEN
@@ -221,7 +229,6 @@ BEGIN
       'tipo_venda', COALESCE(pg_catalog.to_jsonb(p)->>'tipo_venda', 'ambos'),
       'descricao', pg_catalog.to_jsonb(p)->>'descricao',
       'categoria', pg_catalog.to_jsonb(p)->>'categoria',
-      'foto_url', pg_catalog.to_jsonb(p)->>'foto_url',
       'imagem_url', pg_catalog.to_jsonb(p)->>'imagem_url'
     ) AS item
     FROM public.produtos AS p
@@ -352,7 +359,9 @@ BEGIN
   SELECT e.id, e.status_assinatura
   INTO v_empresa_id, v_status_assinatura
   FROM public.empresas AS e
-  WHERE pg_catalog.lower(e.slug) = v_slug
+  WHERE pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug
+     OR pg_catalog.lower(e.slug) = v_slug
+  ORDER BY CASE WHEN pg_catalog.lower(COALESCE(e.dominio_customizado, '')) = v_slug THEN 0 ELSE 1 END
   LIMIT 1;
 
   IF v_empresa_id IS NULL THEN
@@ -846,13 +855,14 @@ BEGIN
   END IF;
 
   INSERT INTO public.empresas (
-    nome, slug, whatsapp_oficial, chave_pix, cor_primaria, cor_secundaria,
+    nome, slug, dominio_customizado, whatsapp_oficial, chave_pix, cor_primaria, cor_secundaria,
     seo_titulo, seo_descricao, valor_mensalidade, proximo_vencimento,
     status_assinatura, modulos_ativos
   )
   VALUES (
     pg_catalog.btrim(p_nome),
     v_clean_slug,
+    v_clean_slug || '.lojaky.com.br',
     NULLIF(pg_catalog.btrim(p_whatsapp), ''),
     NULLIF(pg_catalog.btrim(p_chave_pix), ''),
     COALESCE(NULLIF(pg_catalog.btrim(p_cor_primaria), ''), '#4B0BDB'),

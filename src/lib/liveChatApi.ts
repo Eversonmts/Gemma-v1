@@ -1,4 +1,5 @@
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
+import { getEmpresaCacheScope } from './empresaTenant';
 import { supabase, supabasePublic } from './supabase';
 
 export type ChatConversaStatus =
@@ -53,7 +54,8 @@ export function getOrCreatePublicSessionToken(
   forceNew = false
 ): string {
   const safeSlug = String(atendimentoSlug || 'loja').trim() || 'loja';
-  const storageKey = `gema_chat_sessao_token_${safeSlug}`;
+  const tenantScope = getEmpresaCacheScope();
+  const storageKey = `gema_chat_sessao_token_${tenantScope}_${safeSlug}`;
   if (typeof window === 'undefined' || !window.sessionStorage) {
     return generateUuidFallback();
   }

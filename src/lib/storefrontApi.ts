@@ -171,37 +171,122 @@ export function compressImageFile(
   });
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo de imagem.'));
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  });
+}
+
+function isSafeSvgContent(svgText: string): boolean {
+  const lower = svgText.toLowerCase();
+  return !(
+    lower.includes('<script') ||
+    lower.includes('<foreignobject') ||
+    lower.includes('javascript:') ||
+    /\bon[a-z]+\s*=/.test(lower)
+  );
+}
+
 /**
- * Faz upload de foto de produto, logo ou banner da loja.
+ * Faz upload de foto de produto, logo, banner ou favicon da loja.
  * Tenta Supabase Storage (`loja-virtual` -> `produtos` -> `fechamentos-anexos` -> `comprovantes-comissao`)
- * e usa fallback automático em data URL comprimido caso nenhum bucket público exista ainda.
+ * em caminho isolado por empresa_id, com fallback automático em data URL caso nenhum bucket público exista.
  */
 export async function uploadStoreImage(
   file: File,
-  folder: 'produtos' | 'loja',
+  folder: 'produtos' | 'loja' | 'favicon',
   options?: { maxWidth?: number; quality?: number }
 ): Promise<StorefrontApiResult<{ url: string; storageUsed: boolean }>> {
   try {
-    if (!file.type.startsWith('image/')) {
+    const extMatch = /\.([a-z0-9]+)$/i.exec(file.name || '');
+    const rawExt = (extMatch?.[1] || '').toLowerCase();
+    const isIco =
+      rawExt === 'ico' ||
+      file.type === 'image/x-icon' ||
+      file.type === 'image/vnd.microsoft.icon';
+    const isSvg = rawExt === 'svg' || file.type === 'image/svg+xml';
+    const isPng = rawExt === 'png' || file.type === 'image/png';
+    const isWebp = rawExt === 'webp' || file.type === 'image/webp';
+    const isAllowedImage =
+      file.type.startsWith('image/') ||
+      (folder === 'favicon' && (isIco || isSvg || isPng || isWebp));
+
+    if (!isAllowedImage) {
       return {
         ok: false,
-        error: { message: 'Selecione um arquivo de imagem válido (JPG, PNG ou WebP).' },
-      };
-    }
-    if (file.size > 12 * 1024 * 1024) {
-      return {
-        ok: false,
-        error: { message: 'A imagem deve ter no máximo 12 MB.' },
+        error: {
+          message:
+            folder === 'favicon'
+              ? 'Selecione um favicon válido (PNG, ICO, SVG, WebP ou JPG).'
+              : 'Selecione um arquivo de imagem válido (JPG, PNG ou WebP).',
+        },
       };
     }
 
-    const { blob, dataUrl } = await compressImageFile(
-      file,
-      options?.maxWidth ?? (folder === 'loja' ? 1280 : 800),
-      options?.quality ?? 0.82
-    );
+    const maxBytes = folder === 'favicon' ? 2 * 1024 * 1024 : 12 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      return {
+        ok: false,
+        error: {
+          message:
+            folder === 'favicon'
+              ? 'O favicon deve ter no máximo 2 MB.'
+              : 'A imagem deve ter no máximo 12 MB.',
+        },
+      };
+    }
 
-    const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+    let uploadBlob: Blob;
+    let dataUrl: string;
+    let contentType = 'image/jpeg';
+    let ext = 'jpg';
+
+    if (folder === 'favicon' && (isIco || isSvg || isPng || isWebp)) {
+      if (isSvg) {
+        const svgText = await file.text();
+        if (!isSafeSvgContent(svgText)) {
+          return {
+            ok: false,
+            error: {
+              message:
+                'Este arquivo SVG contém elementos não permitidos. Use um SVG simples ou PNG.',
+            },
+          };
+        }
+        uploadBlob = new Blob([svgText], { type: 'image/svg+xml' });
+        contentType = 'image/svg+xml';
+        ext = 'svg';
+      } else if (isIco) {
+        uploadBlob = file;
+        contentType = 'image/x-icon';
+        ext = 'ico';
+      } else if (isPng) {
+        uploadBlob = file;
+        contentType = 'image/png';
+        ext = 'png';
+      } else {
+        uploadBlob = file;
+        contentType = 'image/webp';
+        ext = 'webp';
+      }
+      dataUrl = await readFileAsDataUrl(file);
+    } else {
+      const compressed = await compressImageFile(
+        file,
+        options?.maxWidth ?? (folder === 'loja' ? 1280 : folder === 'favicon' ? 256 : 800),
+        options?.quality ?? 0.82
+      );
+      uploadBlob = compressed.blob;
+      dataUrl = compressed.dataUrl;
+    }
+
+    const tenantScope = String(getEmpresaCacheScope() || 'default')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    const path = `${tenantScope}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const buckets = [
       'loja-virtual',
       'produtos',
@@ -213,9 +298,9 @@ export async function uploadStoreImage(
       try {
         const { error: uploadError } = await supabase.storage
           .from(bucket)
-          .upload(path, blob, {
+          .upload(path, uploadBlob, {
             cacheControl: '3600',
-            contentType: 'image/jpeg',
+            contentType,
             upsert: false,
           });
         if (!uploadError) {
@@ -575,7 +660,7 @@ export async function resolveSellerByStoreSlug(
 }
 
 const PUBLIC_PRODUCT_SELECT_COLS =
-  'id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, descricao, categoria, foto_url, imagem_url, empresa_id, created_at';
+  'id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, descricao, categoria, imagem_url, empresa_id, created_at';
 
 export interface LojaCatalogoRpcData {
   empresa: Record<string, any> | null;
@@ -614,9 +699,10 @@ export async function fetchLojaCatalogoRPC(
 
     // Garante em cliente que preco_custo nunca trafegue nem fique retido na vitrine
     const produtos = rawProdutos.map((p: any) => {
-      const { preco_custo: _custoOmitted, ...safe } = p || {};
+      const { preco_custo: _custoOmitted, foto_url: _fotoOmitted, ...safe } = p || {};
       return {
         ...safe,
+        imagem_url: safe.imagem_url ?? null,
         preco_custo: 0,
         preco_venda: Math.max(0, Number(safe.preco_venda ?? 0) || 0),
         estoque_atual: Math.max(
@@ -710,9 +796,11 @@ export async function fetchPublicStorefrontContext(params: {
           cfgRow?.nome_loja || cfgRow?.nome_atendente || empRow?.nome || local.nome_loja || ''
         ).trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
       slogan: String(cfgRow?.slogan || local.slogan || '').trim(),
-      banner_url: String(cfgRow?.banner_url || local.banner_url || '').trim(),
+      banner_url: String(
+        empRow?.seo_imagem_url || cfgRow?.banner_url || local.banner_url || ''
+      ).trim(),
       logo_url: String(
-        cfgRow?.logo_url || cfgRow?.foto_perfil_url || empRow?.logo_url || local.logo_url || ''
+        empRow?.logo_url || cfgRow?.logo_url || cfgRow?.foto_perfil_url || local.logo_url || ''
       ).trim(),
       chave_pix: String(
         cfgRow?.chave_pix ?? empRow?.chave_pix ?? local.chave_pix ?? ''
@@ -784,7 +872,7 @@ export async function fetchPublicStorefrontContext(params: {
   if (prodRes.error && isMissingColumnOrSchemaError(prodRes.error)) {
     let retryQuery = supabase
       .from('produtos')
-      .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, foto_url')
+      .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, imagem_url')
       .order('nome', { ascending: true });
     if (activeEmpresaId) {
       retryQuery = retryQuery.eq('empresa_id', activeEmpresaId);
@@ -796,7 +884,7 @@ export async function fetchPublicStorefrontContext(params: {
     ) {
       prodRes = await supabase
         .from('produtos')
-        .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, foto_url')
+        .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, imagem_url')
         .order('nome', { ascending: true });
     }
   }

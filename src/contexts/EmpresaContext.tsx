@@ -4,6 +4,7 @@ import {
   DEFAULT_EMPRESA_SLUG,
   getActiveEmpresaSlug,
   resetEmpresaTenantState,
+  resolveUrlEmpresaHostname,
   resolveUrlEmpresaSlug,
   setActiveEmpresaTenant,
 } from '../lib/empresaTenant';
@@ -78,7 +79,10 @@ function isSafeBrandingUrl(raw?: string | null): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/')) return true;
-  return /^https?:\/\//i.test(trimmed);
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  return /^data:image\/(png|jpe?g|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+    trimmed
+  );
 }
 
 function applyEmpresaBranding(emp: EmpresaAtiva) {
@@ -109,14 +113,30 @@ function applyEmpresaBranding(emp: EmpresaAtiva) {
     }
   }
 
-  if (isSafeBrandingUrl(emp.favicon_url)) {
-    let link = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
-    if (!link) {
-      link = document.createElement('link');
-      link.rel = 'icon';
-      document.head.appendChild(link);
+  const iconHref = isSafeBrandingUrl(emp.favicon_url)
+    ? emp.favicon_url!.trim()
+    : isSafeBrandingUrl(emp.logo_url)
+      ? emp.logo_url!.trim()
+      : '';
+
+  if (iconHref) {
+    let iconLink = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+    if (!iconLink) {
+      iconLink = document.createElement('link');
+      iconLink.rel = 'icon';
+      document.head.appendChild(iconLink);
     }
-    link.href = emp.favicon_url!.trim();
+    iconLink.href = iconHref;
+
+    let appleLink = document.querySelector(
+      'link[rel="apple-touch-icon"]'
+    ) as HTMLLinkElement | null;
+    if (!appleLink) {
+      appleLink = document.createElement('link');
+      appleLink.rel = 'apple-touch-icon';
+      document.head.appendChild(appleLink);
+    }
+    appleLink.href = iconHref;
   }
 }
 
@@ -226,34 +246,65 @@ const EMPTY_EMPRESA_FALLBACK: EmpresaAtiva = {
   dominio_customizado: null,
 };
 
-async function fetchPublicEmpresaFromRpcOrFallback(
-  slug: string
-): Promise<{ data: Record<string, any> | null; error: any | null }> {
-  // 1. Caminho preferencial e seguro: RPC SECURITY DEFINER por slug (sem expor colunas financeiras)
-  const rpcRes = await supabase.rpc('loja_empresa_publica', { p_slug: slug });
-  if (!rpcRes.error) {
-    const unwrapped = unwrapRpcEmpresaRow(rpcRes.data);
-    return { data: unwrapped, error: null };
-  }
+function sanitizeHostFilterValue(raw?: string | null): string {
+  const clean = String(raw || '').trim().toLowerCase().replace(/\.+$/, '');
+  return /^[a-z0-9.-]+$/.test(clean) ? clean : '';
+}
 
-  if (!isMissingRpcError(rpcRes.error)) {
-    return { data: null, error: rpcRes.error };
+function sanitizeSlugFilterValue(raw?: string | null): string {
+  const clean = String(raw || '').trim().toLowerCase();
+  return /^[a-z0-9-]+$/.test(clean) ? clean : '';
+}
+
+async function fetchPublicEmpresaFromRpcOrFallback(
+  slug: string,
+  hostname?: string | null
+): Promise<{ data: Record<string, any> | null; error: any | null }> {
+  const safeHost = sanitizeHostFilterValue(hostname);
+  const safeSlug = sanitizeSlugFilterValue(slug);
+
+  // 1. Caminho preferencial e seguro: RPC SECURITY DEFINER (tenta hostname/domínio e depois slug)
+  const rpcCandidates = [safeHost, safeSlug].filter(
+    (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
+  );
+
+  for (const candidate of rpcCandidates) {
+    const rpcRes = await supabase.rpc('loja_empresa_publica', { p_slug: candidate });
+    if (!rpcRes.error) {
+      const unwrapped = unwrapRpcEmpresaRow(rpcRes.data);
+      if (unwrapped) {
+        return { data: unwrapped, error: null };
+      }
+      continue;
+    }
+
+    if (!isMissingRpcError(rpcRes.error)) {
+      return { data: null, error: rpcRes.error };
+    }
+    break;
   }
 
   // 2. Fallback de compatibilidade enquanto a RPC loja_empresa_publica não for publicada no banco
   //    (ainda projeta apenas colunas públicas — sem valor_mensalidade/proximo_vencimento)
-  let { data, error } = await supabase
+  let query = supabase
     .from('empresas')
-    .select(EMPRESA_PUBLIC_SELECT_COLS)
-    .eq('slug', slug)
-    .limit(1)
-    .maybeSingle();
+    .select(EMPRESA_PUBLIC_SELECT_COLS);
+
+  if (safeHost && safeSlug) {
+    query = query.or(`dominio_customizado.eq.${safeHost},slug.eq.${safeSlug}`);
+  } else if (safeHost) {
+    query = query.eq('dominio_customizado', safeHost);
+  } else {
+    query = query.eq('slug', safeSlug || slug);
+  }
+
+  let { data, error } = await query.limit(1).maybeSingle();
 
   if (error && /dominio_customizado/i.test(String(error.message || ''))) {
     const retryLegacy = await supabase
       .from('empresas')
       .select(EMPRESA_PUBLIC_SELECT_COLS_LEGACY)
-      .eq('slug', slug)
+      .eq('slug', safeSlug || slug)
       .limit(1)
       .maybeSingle();
     data = retryLegacy.data
@@ -273,6 +324,7 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
 
   const loadEmpresaBySlug = useCallback(
     async (targetSlug?: string, options?: { allowDefaultFallback?: boolean }) => {
+      const explicitHostname = targetSlug ? null : resolveUrlEmpresaHostname();
       const explicitUrlSlug = resolveUrlEmpresaSlug();
       const slugToLoad = (
         targetSlug ||
@@ -287,13 +339,14 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
       const allowFallbackToDefault =
         options?.allowDefaultFallback !== undefined
           ? options.allowDefaultFallback
-          : !targetSlug && !explicitUrlSlug;
+          : !targetSlug && !explicitUrlSlug && !explicitHostname;
 
       setLoading(true);
       setError(null);
       try {
         let { data, error: fetchErr } = await fetchPublicEmpresaFromRpcOrFallback(
-          slugToLoad
+          slugToLoad,
+          explicitHostname
         );
 
         if (

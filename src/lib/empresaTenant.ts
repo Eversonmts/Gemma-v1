@@ -1,6 +1,8 @@
 const ACTIVE_EMPRESA_SLUG_KEY = 'gema_active_empresa_slug';
 export const DEFAULT_EMPRESA_SLUG = 'sabor-caipira';
 
+export const SAAS_BASE_DOMAIN = 'lojaky.com.br';
+
 const RESERVED_SUBDOMAINS = new Set([
   'www',
   'app',
@@ -22,9 +24,55 @@ function sanitizeSlug(raw?: string | null): string {
     .replace(/^-+|-+$/g, '');
 }
 
+function isIgnoredPlatformHost(host: string): boolean {
+  return (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === SAAS_BASE_DOMAIN ||
+    host === `www.${SAAS_BASE_DOMAIN}` ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.vercel.app') ||
+    host.endsWith('.googleusercontent.com') ||
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.netlify.app')
+  );
+}
+
 /**
- * Resolve o slug da empresa diretamente da URL atual (?empresa=slug ou subdomínio próprio).
- * Retorna null quando não houver tenant explícito na URL.
+ * Retorna o hostname atual quando for um subdomínio (*.lojaky.com.br) ou domínio customizado válido.
+ * Ignora www, lojaky.com.br raiz, localhost, IPs e hosts de preview.
+ */
+export function resolveUrlEmpresaHostname(): string | null {
+  if (typeof window === 'undefined') return null;
+
+  try {
+    const host = (window.location.hostname || '')
+      .toLowerCase()
+      .trim()
+      .replace(/\.+$/, '');
+    if (isIgnoredPlatformHost(host)) return null;
+    if (!/^[a-z0-9.-]+$/.test(host)) return null;
+
+    if (host.endsWith(`.${SAAS_BASE_DOMAIN}`)) {
+      const sub = sanitizeSlug(
+        host.slice(0, -`.${SAAS_BASE_DOMAIN}`.length).split('.')[0]
+      );
+      if (!sub || RESERVED_SUBDOMAINS.has(sub)) return null;
+    }
+
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve o slug da empresa diretamente da URL atual:
+ * 1) ?empresa= / ?tenant= / ?store=
+ * 2) Subdomínio <slug>.lojaky.com.br (ignorando www e lojaky.com.br)
+ * 3) Fallback ?loja=<slug> (ignorando o valor genérico "loja")
  */
 export function resolveUrlEmpresaSlug(): string | null {
   if (typeof window === 'undefined') return null;
@@ -36,25 +84,17 @@ export function resolveUrlEmpresaSlug(): string | null {
     );
     if (explicit) return explicit;
 
-    const host = (window.location.hostname || '').toLowerCase().trim();
-    if (
-      !host ||
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
-      host.endsWith('.run.app') ||
-      host.endsWith('.vercel.app') ||
-      host.endsWith('.googleusercontent.com') ||
-      host.endsWith('.pages.dev') ||
-      host.endsWith('.netlify.app')
-    ) {
-      return null;
+    const host = resolveUrlEmpresaHostname();
+    if (host && host.endsWith(`.${SAAS_BASE_DOMAIN}`)) {
+      const sub = sanitizeSlug(
+        host.slice(0, -`.${SAAS_BASE_DOMAIN}`.length).split('.')[0]
+      );
+      if (sub && !RESERVED_SUBDOMAINS.has(sub)) return sub;
     }
 
-    // Subdomínio de plataforma SaaS: <slug>.lojaqui.com.br
-    if (host.endsWith('.lojaqui.com.br')) {
-      const sub = sanitizeSlug(host.slice(0, -'.lojaqui.com.br'.length).split('.')[0]);
-      if (sub && !RESERVED_SUBDOMAINS.has(sub)) return sub;
+    const lojaParam = sanitizeSlug(params.get('loja'));
+    if (lojaParam && lojaParam !== 'loja') {
+      return lojaParam;
     }
   } catch {
     return null;

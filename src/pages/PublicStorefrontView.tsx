@@ -111,6 +111,30 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [logoError, setLogoError] = useState(false);
   const [productImgErrors, setProductImgErrors] = useState<Record<string, boolean>>({});
 
+  const isSafeCoverUrl = (raw?: string | null): boolean => {
+    if (!raw) return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    return (
+      trimmed.startsWith('/') ||
+      /^https?:\/\//i.test(trimmed) ||
+      /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(trimmed)
+    );
+  };
+
+  const rawCoverUrl = (empresa?.seo_imagem_url || settings.banner_url || '').trim();
+  const coverImageUrl = isSafeCoverUrl(rawCoverUrl) ? rawCoverUrl : '';
+  const rawLogoUrl = (empresa?.logo_url || settings.logo_url || '').trim();
+  const logoImageUrl = isSafeCoverUrl(rawLogoUrl) ? rawLogoUrl : '';
+
+  useEffect(() => {
+    setBannerError(false);
+  }, [coverImageUrl]);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [logoImageUrl]);
+
   // Formulário simplificado de cadastro/checkout
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
@@ -202,7 +226,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       if (inferred) setEstado(inferred);
       else if (client.estado) setEstado(client.estado);
     }
-    saveStorefrontPhone(empresaSlug, normalized);
+    saveStorefrontPhone(empresaId || empresaSlug, normalized);
   };
 
   const runPhoneIdentification = async (
@@ -297,7 +321,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
   // Auto-carrega telefone salvo no localStorage ao entrar na loja
   useEffect(() => {
-    const saved = loadSavedStorefrontPhone(empresaSlug);
+    const saved = loadSavedStorefrontPhone(empresaId || empresaSlug);
     if (saved && saved.length >= 10) {
       setLookupPhoneInput(formatBrazilianWhatsAppMask(saved));
       void runPhoneIdentification(saved, { silent: true });
@@ -306,7 +330,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   }, [empresaSlug, empresaId]);
 
   const handleTrocarTelefone = () => {
-    clearSavedStorefrontPhone(empresaSlug);
+    clearSavedStorefrontPhone(empresaId || empresaSlug);
     setIdentifiedClient(null);
     setIdentifiedPhone('');
     setLookupPhoneInput('');
@@ -679,9 +703,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             {/* HERO BANNER + LOGO + IDENTIDADE */}
             <header className="bg-white border-b border-[#EAE5DC]">
               <div className="relative h-40 sm:h-48 w-full overflow-hidden bg-gradient-to-br from-[#344e2b] via-[#5a7538] to-[#8a6a3a]">
-                {settings.banner_url && !bannerError ? (
+                {coverImageUrl && !bannerError ? (
                   <img
-                    src={settings.banner_url}
+                    src={coverImageUrl}
                     alt={settings.nome_loja}
                     onError={() => setBannerError(true)}
                     className="w-full h-full object-cover"
@@ -701,9 +725,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               <div className="px-4 pb-3.5 relative">
                 <div className="flex items-end justify-between gap-3">
                   <div className="-mt-11 w-20 h-20 sm:w-22 sm:h-22 rounded-2xl border-4 border-white shadow-md bg-[#FAF8F5] overflow-hidden flex items-center justify-center shrink-0">
-                    {settings.logo_url && !logoError ? (
+                    {logoImageUrl && !logoError ? (
                       <img
-                        src={settings.logo_url}
+                        src={logoImageUrl}
                         alt={settings.nome_loja}
                         onError={() => setLogoError(true)}
                         className="w-full h-full object-cover"
@@ -714,7 +738,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           {monogram}
                         </span>
                         <span className="text-[9px] font-bold uppercase tracking-wider text-[#8a6a3a] mt-0.5">
-                          Colonial
+                          {isSaborCaipira ? 'Colonial' : 'Loja'}
                         </span>
                       </div>
                     )}

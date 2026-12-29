@@ -7,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   FlaskConical,
+  Globe,
   ImagePlus,
   KeyRound,
   Link2,
@@ -183,6 +184,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [previewBannerError, setPreviewBannerError] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [uploadingFavicon, setUploadingFavicon] = useState(false);
+  const [previewFaviconError, setPreviewFaviconError] = useState(false);
 
   const [usarIaGoogle, setUsarIaGoogle] = useState(false);
   const [modeloIa, setModeloIa] = useState(
@@ -196,6 +199,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [taxaFallbackInput, setTaxaFallbackInput] = useState('15');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const bannerInputRef = useRef<HTMLInputElement | null>(null);
+  const faviconInputRef = useRef<HTMLInputElement | null>(null);
 
   // 5 WhatsApp Templates
   const [msgAprovado, setMsgAprovado] = useState(
@@ -269,6 +273,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setEmpSeoTitulo(activeEmpresa.seo_titulo || '');
     setEmpSeoImagemUrl(activeEmpresa.seo_imagem_url || '');
     setEmpSeoDescricao(activeEmpresa.seo_descricao || '');
+    if (activeEmpresa.seo_imagem_url) {
+      setBannerUrl((prev) => prev || activeEmpresa.seo_imagem_url || '');
+      setPreviewBannerError(false);
+    }
+    if (activeEmpresa.logo_url) {
+      setFotoPerfilUrl((prev) => prev || activeEmpresa.logo_url || '');
+      setPreviewAvatarError(false);
+    }
+    setPreviewFaviconError(false);
+    setDashboardPrefs(loadDashboardPrefs(activeEmpresa.id));
   }, [activeEmpresa]);
 
   const handleSaveBrandingSeo = async (e: React.FormEvent) => {
@@ -280,13 +294,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSavingBranding(true);
     setErrorState(null);
     try {
+      const nextLogoUrl = empLogoUrl.trim() || null;
+      const nextFaviconUrl = empFaviconUrl.trim() || null;
+      const nextSeoImagemUrl = empSeoImagemUrl.trim() || null;
+
       const res = await atualizarEmpresaSaas(activeEmpresa.id, {
-        logo_url: empLogoUrl.trim() || null,
-        favicon_url: empFaviconUrl.trim() || null,
+        logo_url: nextLogoUrl,
+        favicon_url: nextFaviconUrl,
         cor_primaria: empCorPrimaria.trim() || '#4B0BDB',
         cor_secundaria: empCorSecundaria.trim() || '#24105F',
         seo_titulo: empSeoTitulo.trim() || null,
-        seo_imagem_url: empSeoImagemUrl.trim() || null,
+        seo_imagem_url: nextSeoImagemUrl,
         seo_descricao: empSeoDescricao.trim() || null,
       });
       if (!res.ok) {
@@ -296,6 +314,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         });
         return;
       }
+      setFotoPerfilUrl(nextLogoUrl || '');
+      setBannerUrl(nextSeoImagemUrl || '');
+      setPreviewAvatarError(false);
+      setPreviewBannerError(false);
       await refreshEmpresa();
       onConfigChanged();
       toast.success('Identidade visual, cores e SEO salvos!');
@@ -398,11 +420,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const safeFallback =
       Number.isFinite(parsedFallback) && parsedFallback >= 0 ? parsedFallback : 0;
 
-    const [res, storeRes] = await Promise.all([
+    const nextLogoUrl = fotoPerfilUrl.trim() || null;
+    const nextBannerUrl = bannerUrl.trim() || null;
+    const nextFaviconUrl = empFaviconUrl.trim() || null;
+
+    const tasks: Array<Promise<any>> = [
       saveAdminChatConfig({
         nome_atendente: nomeAtendente,
         slogan: slogan.trim() || null,
-        foto_perfil_url: fotoPerfilUrl.trim() || null,
+        foto_perfil_url: nextLogoUrl,
         telefone_contato: telefoneContato.trim() || null,
         usar_ia_google: usarIaGoogle,
         modelo_ia: modeloIa,
@@ -413,22 +439,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       saveStorefrontSettings({
         nome_loja: nomeAtendente,
         slogan: slogan.trim(),
-        logo_url: fotoPerfilUrl.trim(),
-        banner_url: bannerUrl.trim(),
+        logo_url: nextLogoUrl || '',
+        banner_url: nextBannerUrl || '',
         whatsapp_contato: telefoneContato.trim(),
         taxa_entrega_padrao: safeFallback,
         regras_entrega: regrasEntrega.trim(),
         chave_pix: chavePix.trim(),
       }),
-    ]);
+    ];
+
+    if (activeEmpresa?.id) {
+      tasks.push(
+        atualizarEmpresaSaas(activeEmpresa.id, {
+          logo_url: nextLogoUrl,
+          favicon_url: nextFaviconUrl,
+          seo_imagem_url: nextBannerUrl,
+        })
+      );
+    }
+
+    const [res, storeRes, empRes] = await Promise.all(tasks);
 
     setSavingConfig(false);
 
-    if ((!res.ok || !res.data) && !storeRes.ok) {
+    if ((!res.ok || !res.data) && !storeRes.ok && (!empRes || !empRes.ok)) {
       setErrorState(
         res.error ||
-          storeRes.error || { message: 'Erro ao salvar configurações.', details: null }
+          storeRes.error ||
+          empRes?.error || { message: 'Erro ao salvar configurações.', details: null }
       );
+      return;
+    }
+
+    if (empRes && !empRes.ok) {
+      setErrorState({
+        message: empRes.error?.message || 'Erro ao atualizar imagens da empresa.',
+        details: empRes.error?.details || null,
+      });
       return;
     }
 
@@ -439,6 +486,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setBannerUrl(storeRes.data.banner_url || '');
       setRegrasEntrega(storeRes.data.regras_entrega || '');
       setChavePix(storeRes.data.chave_pix || '');
+    }
+    if (activeEmpresa?.id) {
+      setEmpLogoUrl(nextLogoUrl || '');
+      setEmpSeoImagemUrl(nextBannerUrl || '');
+      await refreshEmpresa();
     }
     onConfigChanged();
     toast.success(successMsg);
@@ -460,6 +512,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return;
       }
       setFotoPerfilUrl(res.data.url);
+      setEmpLogoUrl(res.data.url);
       setPreviewAvatarError(false);
       toast.success('Logomarca carregada! Clique em Salvar para publicar.');
     } finally {
@@ -483,10 +536,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return;
       }
       setBannerUrl(res.data.url);
+      setEmpSeoImagemUrl(res.data.url);
       setPreviewBannerError(false);
       toast.success('Capa carregada! Clique em Salvar para publicar.');
     } finally {
       setUploadingBanner(false);
+    }
+  };
+
+  const handleFaviconFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingFavicon(true);
+    try {
+      const res = await uploadStoreImage(file, 'favicon', {
+        maxWidth: 256,
+        quality: 0.92,
+      });
+      if (!res.ok || !res.data?.url) {
+        toast.error(res.error?.message || 'Não foi possível carregar o favicon.');
+        return;
+      }
+      setEmpFaviconUrl(res.data.url);
+      setPreviewFaviconError(false);
+      toast.success('Favicon carregado! Clique em Salvar Visual & SEO para publicar.');
+    } finally {
+      setUploadingFavicon(false);
     }
   };
 
@@ -996,6 +1073,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         onClick={() => {
                           setBannerUrl('');
+                          setEmpSeoImagemUrl('');
                           setPreviewBannerError(false);
                         }}
                         className="h-7 px-2 rounded-lg border border-border bg-surface text-muted hover:text-rose-500 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -1011,6 +1089,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={bannerUrl}
                   onChange={(e) => {
                     setBannerUrl(e.target.value);
+                    setEmpSeoImagemUrl(e.target.value);
                     setPreviewBannerError(false);
                   }}
                   placeholder="https://... (cole a URL da capa ou envie uma foto)"
@@ -1052,6 +1131,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         onClick={() => {
                           setFotoPerfilUrl('');
+                          setEmpLogoUrl('');
                           setPreviewAvatarError(false);
                         }}
                         className="h-7 px-2 rounded-lg border border-border bg-surface text-muted hover:text-rose-500 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -1068,6 +1148,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={fotoPerfilUrl}
                   onChange={(e) => {
                     setFotoPerfilUrl(e.target.value);
+                    setEmpLogoUrl(e.target.value);
                     setPreviewAvatarError(false);
                   }}
                   placeholder="https://... (cole a URL da logo ou envie um arquivo)"
@@ -1081,14 +1162,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                   <div className="rounded-2xl overflow-hidden border border-[#EAE5DC] bg-[#FAF8F5] shadow-xs">
                     <div className="relative h-24 w-full bg-gradient-to-br from-[#3d5a35] via-[#5c743f] to-[#8c6b3f]">
-                      {bannerUrl && !previewBannerError && (
-                        <img
-                          src={bannerUrl}
-                          alt="Prévia da capa"
-                          onError={() => setPreviewBannerError(true)}
-                          className="w-full h-full object-cover"
-                        />
-                      )}
+                      {(bannerUrl || empSeoImagemUrl || activeEmpresa?.seo_imagem_url) &&
+                        !previewBannerError && (
+                          <img
+                            src={
+                              bannerUrl ||
+                              empSeoImagemUrl ||
+                              activeEmpresa?.seo_imagem_url ||
+                              ''
+                            }
+                            alt="Prévia da capa"
+                            onError={() => setPreviewBannerError(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/25 to-transparent" />
                     </div>
                     <div className="px-3.5 pb-3 pt-0 relative bg-white">
@@ -1174,22 +1261,82 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="text"
                     value={empLogoUrl}
-                    onChange={(e) => setEmpLogoUrl(e.target.value)}
+                    onChange={(e) => {
+                      setEmpLogoUrl(e.target.value);
+                      setFotoPerfilUrl(e.target.value);
+                      setPreviewAvatarError(false);
+                    }}
                     placeholder="https://..."
                     className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                   />
                 </div>
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
-                    Favicon URL
-                  </label>
-                  <input
-                    type="text"
-                    value={empFaviconUrl}
-                    onChange={(e) => setEmpFaviconUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
-                  />
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                      Favicon da Loja
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        ref={faviconInputRef}
+                        type="file"
+                        accept="image/png,image/svg+xml,image/x-icon,image/vnd.microsoft.icon,image/webp,image/jpeg,.ico,.svg,.png,.webp,.jpg,.jpeg"
+                        onChange={handleFaviconFileUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingFavicon}
+                        onClick={() => faviconInputRef.current?.click()}
+                        className="h-7 px-2.5 rounded-lg border border-primary/40 bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 disabled:opacity-60"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>
+                          {uploadingFavicon
+                            ? 'Enviando...'
+                            : empFaviconUrl
+                              ? 'Trocar Favicon'
+                              : 'Enviar Favicon'}
+                        </span>
+                      </button>
+                      {empFaviconUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmpFaviconUrl('');
+                            setPreviewFaviconError(false);
+                          }}
+                          className="h-7 px-2 rounded-lg border border-border bg-surface text-muted hover:text-rose-500 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Limpar</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-10 h-10 rounded-xl border border-border bg-surface-2 flex items-center justify-center shrink-0 overflow-hidden">
+                      {empFaviconUrl && !previewFaviconError ? (
+                        <img
+                          src={empFaviconUrl}
+                          alt="Favicon"
+                          onError={() => setPreviewFaviconError(true)}
+                          className="w-6 h-6 object-contain"
+                        />
+                      ) : (
+                        <Globe className="w-4 h-4 text-muted" />
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={empFaviconUrl}
+                      onChange={(e) => {
+                        setEmpFaviconUrl(e.target.value);
+                        setPreviewFaviconError(false);
+                      }}
+                      placeholder="https://... (opcional — URL direta do favicon)"
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-1">
@@ -1258,7 +1405,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="text"
                     value={empSeoImagemUrl}
-                    onChange={(e) => setEmpSeoImagemUrl(e.target.value)}
+                    onChange={(e) => {
+                      setEmpSeoImagemUrl(e.target.value);
+                      setBannerUrl(e.target.value);
+                      setPreviewBannerError(false);
+                    }}
                     placeholder="https://... (prévia ao compartilhar link)"
                     className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                   />

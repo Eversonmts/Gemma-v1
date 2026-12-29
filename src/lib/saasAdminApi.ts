@@ -6,7 +6,7 @@ import {
 } from './supabase';
 import type { EmpresaAtiva, ModulosAtivos, SaasFatura } from '../types/gema';
 
-export const SAAS_BASE_DOMAIN = 'lojaqui.com.br';
+export const SAAS_BASE_DOMAIN = 'lojaky.com.br';
 
 export function getEmpresaStoreUrl(slug: string): string {
   const clean = String(slug || '')

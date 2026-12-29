@@ -41,6 +41,7 @@ import {
   parseDateDDMMYYYYToISO,
   registrarPagamentoSaas,
   resetOrSetEmpresaOwnerPassword,
+  SAAS_BASE_DOMAIN,
   updateEmpresaOwnerEmail,
 } from '../lib/saasAdminApi';
 import { sendSellerPasswordResetEmail } from '../lib/sellerPasswordResetApi';
@@ -471,7 +472,13 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
       let authOk = false;
       let authStatusMsg: string | undefined;
 
+      const defaultDomain = `${cleanSlug}.${SAAS_BASE_DOMAIN}`;
       if (createdEmp?.id) {
+        if (!String(createdEmp.dominio_customizado || '').trim()) {
+          await atualizarEmpresaSaas(createdEmp.id, {
+            dominio_customizado: defaultDomain,
+          });
+        }
         const ownerRes = await fetchEmpresaOwnerAdmin(createdEmp.id);
         const pwdRes = await resetOrSetEmpresaOwnerPassword({
           empresaId: createdEmp.id,
@@ -782,7 +789,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             Empresas / SaaS
           </h1>
           <p className="text-[11px] text-muted truncate">
-            Gestão multi-tenant, planos, links lojaqui.com.br e faturas · Ativa:{' '}
+            Gestão multi-tenant, planos, links lojaky.com.br e faturas · Ativa:{' '}
             <strong className="text-ink">{activeEmpresa?.nome || '—'}</strong>
           </p>
         </div>
@@ -958,7 +965,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                       </div>
                       <div className="flex items-center gap-1.5 text-[11px] text-muted mt-0.5 min-w-0">
                         <span className="font-mono-num truncate">
-                          {emp.slug}.lojaqui.com.br
+                          {emp.slug}.lojaky.com.br
                         </span>
                         <button
                           type="button"
@@ -1190,7 +1197,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 onSubmit={handleSaveConfig}
                 className="space-y-3"
               >
-                {/* Bloco 1: Links de Acesso (lojaqui.com.br) */}
+                {/* Bloco 1: Links de Acesso (lojaky.com.br) */}
                 <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -1202,7 +1209,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                           Links de Acesso Oficial
                         </h3>
                         <p className="text-[11px] text-muted">
-                          Domínio oficial lojaqui.com.br com o slug da empresa
+                          Domínio oficial lojaky.com.br com o slug da empresa
                         </p>
                       </div>
                     </div>
