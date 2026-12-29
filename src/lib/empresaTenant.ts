@@ -69,15 +69,39 @@ export function resolveUrlEmpresaHostname(): string | null {
 }
 
 /**
+ * Extrai o slug da loja a partir do caminho /lojavirtual/<slug>.
+ */
+export function resolveStorefrontPathSlug(pathname?: string | null): string | null {
+  try {
+    const rawPath =
+      pathname !== undefined && pathname !== null
+        ? pathname
+        : typeof window !== 'undefined'
+          ? window.location.pathname || ''
+          : '';
+    const match = /^\/lojavirtual\/([^/?#]+)/i.exec(rawPath.trim());
+    if (!match?.[1]) return null;
+    const slug = sanitizeSlug(decodeURIComponent(match[1]));
+    return slug || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resolve o slug da empresa diretamente da URL atual:
- * 1) ?empresa= / ?tenant= / ?store=
- * 2) Subdomínio <slug>.lojaky.com.br (ignorando www e lojaky.com.br)
- * 3) Fallback ?loja=<slug> (ignorando o valor genérico "loja")
+ * 1) /lojavirtual/<slug>
+ * 2) ?empresa= / ?tenant= / ?store=
+ * 3) Subdomínio <slug>.lojaky.com.br (ignorando www e lojaky.com.br)
+ * 4) Fallback ?loja=<slug> (ignorando o valor genérico "loja")
  */
 export function resolveUrlEmpresaSlug(): string | null {
   if (typeof window === 'undefined') return null;
 
   try {
+    const fromPath = resolveStorefrontPathSlug(window.location.pathname);
+    if (fromPath) return fromPath;
+
     const params = new URLSearchParams(window.location.search || '');
     const explicit = sanitizeSlug(
       params.get('empresa') || params.get('tenant') || params.get('store')

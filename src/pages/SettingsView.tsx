@@ -70,8 +70,9 @@ import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { ModalShell } from '../components/ui/Modal';
 import { PublicChatOrderView } from './PublicChatOrderView';
+import { StorefrontConfigPanel } from '../components/storefront/StorefrontConfigPanel';
 
-export type SettingsTab = 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'aparencia';
+export type SettingsTab = 'loja_virtual' | 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'aparencia';
 
 interface SettingsViewProps {
   currentUser?: UsuarioEquipe | null;
@@ -94,9 +95,15 @@ const SETTINGS_TABS: Array<{
   icon: React.ReactNode;
 }> = [
   {
+    key: 'loja_virtual',
+    label: 'Loja Virtual',
+    shortLabel: 'Virtual',
+    icon: <Globe className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
     key: 'loja',
     label: 'Loja & Links',
-    shortLabel: 'Loja',
+    shortLabel: 'Links',
     icon: <Store className="w-3.5 h-3.5 shrink-0" />,
   },
   {
@@ -156,7 +163,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const { empresa: activeEmpresa, refreshEmpresa } = useEmpresaAtiva();
   const [activeTab, setActiveTab] = useState<SettingsTab>(
-    requestedTab?.tab || 'loja'
+    requestedTab?.tab || 'loja_virtual'
   );
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -916,6 +923,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </GemaCard>
       ) : null}
 
+      {/* TAB 0: LOJA VIRTUAL MULTIEMPRESA (5 SUB-ABAS A–E) */}
+      {!loading && activeTab === 'loja_virtual' && (
+        <StorefrontConfigPanel
+          onOpenRegionalFees={() => setActiveTab('taxas')}
+          onConfigSaved={onConfigChanged}
+        />
+      )}
+
       {/* TAB 1: LOJA & LINKS */}
       {!loading && activeTab === 'loja' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-start">
@@ -952,7 +967,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="text"
                     value={nomeAtendente}
                     onChange={(e) => setNomeAtendente(e.target.value)}
-                    placeholder="Ex: Sabor Caipira · Oficial"
+                    placeholder="Ex.: Nome da sua loja"
                     className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                   />
                 </div>
@@ -980,7 +995,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={slogan}
                   onChange={(e) => setSlogan(e.target.value)}
-                  placeholder="Ex: Sítio & Produção Colonial • Direto do Produtor"
+                  placeholder="Ex.: Atendimento direto e entrega rápida"
                   className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
                 />
               </div>
@@ -1034,7 +1049,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   rows={2}
                   value={regrasEntrega}
                   onChange={(e) => setRegrasEntrega(e.target.value)}
-                  placeholder="Ex: Entrega via motoboy ou Uber Moto, conforme a localização. Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp). Taxa padrão: R$ 15,00. Não trabalhamos com retirada no local."
+                  placeholder="Ex.: Informe modalidades, prazos e regras de entrega da sua loja."
                   className="w-full p-2.5 rounded-xl bg-surface-2 border border-border text-sm text-ink outline-none focus:border-primary resize-none"
                 />
               </div>
@@ -1199,10 +1214,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         )}
                       </div>
                       <p className="text-sm font-extrabold text-[#1F2421] leading-tight truncate">
-                        {nomeAtendente.trim() || 'GEMA - Galinha Caipira'}
+                        {nomeAtendente.trim() || activeEmpresa?.nome || 'Nome da Loja'}
                       </p>
                       <p className="text-[11px] text-[#5C645E] leading-tight truncate mt-0.5">
-                        {slogan.trim() || 'Sítio & Produção Colonial • Direto do Produtor'}
+                        {slogan.trim() || activeEmpresa?.loja_descricao || 'Descrição curta da sua loja'}
                       </p>
                       <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#166534] text-[10px] font-bold">
                         <span>

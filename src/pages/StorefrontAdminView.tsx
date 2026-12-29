@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
   Link2,
   MessageCircle,
   Package,
@@ -13,8 +14,10 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { AdminAIChatPanel } from '../components/AdminAIChatPanel';
+import { StorefrontDemoPreviewModal } from '../components/storefront/StorefrontDemoPreviewModal';
 import { GemaCard } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   buildWhatsAppUrl,
   formatBRL,
@@ -29,10 +32,10 @@ import {
   getSellerStoreSlug,
   isProductVisibleInStorefront,
   saveStorefrontSettings,
-  STOREFRONT_BASE_URL,
   StorefrontSellerLink,
   StorefrontSettings,
 } from '../lib/storefrontApi';
+import { buildTenantStoreUrl, getCanonicalStorePath, isSafePublicImageUrl } from '../lib/storefrontConfig';
 import { supabase } from '../lib/supabase';
 import { Produto, UsuarioEquipe } from '../types/gema';
 
@@ -51,9 +54,11 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
   refreshTrigger = 0,
   onOpenProducts,
 }) => {
+  const { empresa } = useEmpresaAtiva();
   const isAdmin = currentUser.perfil === 'admin';
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
   const [settings, setSettings] = useState<StorefrontSettings>(
     DEFAULT_STOREFRONT_SETTINGS
   );
@@ -61,6 +66,9 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
   const [products, setProducts] = useState<Produto[]>([]);
   const [sellers, setSellers] = useState<StorefrontSellerLink[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const tenantStorePath = getCanonicalStorePath(empresa?.slug);
+  const tenantStoreUrl = buildTenantStoreUrl(empresa);
+  const tenantStoreName = empresa?.nome || settings.nome_loja || 'Loja Online';
 
   const loadData = useCallback(async () => {
     if (section === 'ia' || section === 'minha_loja') {
@@ -156,11 +164,11 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
   // Acesso do Vendedor: apenas "Minha Loja Virtual" com botão "Copiar Meu Link"
   if (section === 'minha_loja' || (!isAdmin && section !== 'ia')) {
     const mySlug = getSellerStoreSlug(currentUser);
-    const myUrl = buildSellerStoreUrl(mySlug);
-    const myPreviewUrl = buildRelativeStoreUrl(mySlug);
+    const myUrl = buildSellerStoreUrl(mySlug, { empresaSlug: empresa?.slug });
+    const myPreviewUrl = buildRelativeStoreUrl(mySlug, { empresaSlug: empresa?.slug });
     const waShareUrl = buildWhatsAppUrl(
       undefined,
-      `Olá! Faça seu pedido direto pela minha loja online (pagamento só na entrega): ${myUrl}`
+      `Olá! Faça seu pedido direto pela nossa loja online (${tenantStoreName}): ${myUrl}`
     );
 
     return (
@@ -256,7 +264,7 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
 
   // Submenu 3: Links dos Vendedores
   if (section === 'links') {
-    const resellerUrl = `${STOREFRONT_BASE_URL}?tipo=revenda`;
+    const resellerUrl = buildTenantStoreUrl(empresa, { revenda: true });
 
     return (
       <div className="w-full max-w-3xl space-y-3">
@@ -276,20 +284,20 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
             <div className="min-w-0">
               <p className="text-xs font-bold text-ink">Loja Consumidor Final</p>
               <p className="text-[11px] text-muted truncate font-mono-num">
-                {STOREFRONT_BASE_URL}
+                {tenantStoreUrl}
               </p>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => handleCopy(STOREFRONT_BASE_URL, 'general')}
+                onClick={() => handleCopy(tenantStoreUrl, 'general')}
                 className="h-8 px-2.5 rounded-lg bg-primary-soft text-primary text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 {copiedKey === 'general' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>Copiar</span>
               </button>
               <a
-                href="/lojavirtual"
+                href={tenantStorePath}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="h-8 w-8 rounded-lg bg-surface-2 border border-border flex items-center justify-center text-ink hover:border-primary/40"
@@ -319,7 +327,7 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
                 <span>Copiar</span>
               </button>
               <a
-                href="/lojavirtual?tipo=revenda"
+                href={`${tenantStorePath}?tipo=revenda`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="h-8 w-8 rounded-lg bg-surface-2 border border-border flex items-center justify-center text-ink hover:border-amber-400"
@@ -352,7 +360,7 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
               {sellers.map((s) => {
                 const waUrl = buildWhatsAppUrl(
                   s.telefone,
-                  `Oi ${s.nome}! Esse é o seu link exclusivo da Loja Virtual Gema:\n${s.url}`
+                  `Oi ${s.nome}! Esse é o seu link exclusivo da loja ${tenantStoreName}:\n${s.url}`
                 );
                 return (
                   <li
@@ -412,19 +420,28 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
             <span>Loja Online</span>
           </h1>
           <p className="text-xs text-muted">
-            Ative ou pause o catálogo público `/lojavirtual`, configure a chave Pix opcional e revise os itens visíveis.
+            Ative ou pause o catálogo público {tenantStorePath}, configure a chave Pix opcional e revise os itens visíveis.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDemoOpen(true)}
+            leftIcon={<Eye className="w-3.5 h-3.5" />}
+          >
+            Prévia Demonstrativa
+          </Button>
           <a
-            href="/lojavirtual"
+            href={tenantStorePath}
             target="_blank"
             rel="noopener noreferrer"
             className="h-9 px-3 rounded-xl gema-gradient text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>Abrir /lojavirtual</span>
+            <span>Abrir {tenantStorePath}</span>
           </a>
         </div>
       </div>
@@ -494,7 +511,7 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
               Consumidor Final ({catalogBreakdown.finalVisible.length})
             </h2>
             <a
-              href="/lojavirtual"
+              href={tenantStorePath}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[11px] font-bold text-primary hover:underline inline-flex items-center gap-1"
@@ -532,7 +549,7 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
               Revenda ({catalogBreakdown.revendaVisible.length})
             </h2>
             <a
-              href="/lojavirtual?tipo=revenda"
+              href={`${tenantStorePath}?tipo=revenda`}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1"
@@ -577,6 +594,21 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
           </Button>
         </div>
       )}
+
+      <StorefrontDemoPreviewModal
+        open={demoOpen}
+        onClose={() => setDemoOpen(false)}
+        storeName={empresa?.nome}
+        primaryColor={empresa?.cor_primaria || undefined}
+        secondaryColor={empresa?.cor_secundaria || undefined}
+        logoUrl={isSafePublicImageUrl(empresa?.logo_url) ? empresa!.logo_url! : ''}
+        bannerUrl={
+          isSafePublicImageUrl(empresa?.seo_imagem_url)
+            ? empresa!.seo_imagem_url!
+            : ''
+        }
+        slogan={empresa?.loja_descricao || empresa?.seo_descricao || ''}
+      />
     </div>
   );
 };

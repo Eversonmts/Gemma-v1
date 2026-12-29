@@ -1557,8 +1557,11 @@ export default function App() {
       Boolean(tenantHostname) &&
       (normalizedPath === '' || normalizedPath === '/') &&
       !hasAtendimento;
+    const pathSlugMatch = /^\/lojavirtual\/([^/?#]+)/i.exec(normalizedPath);
+    const isStorefrontPath =
+      normalizedPath === '/lojavirtual' || Boolean(pathSlugMatch);
 
-    if (normalizedPath !== '/lojavirtual' && !isSubdomainRoot) return null;
+    if (!isStorefrontPath && !isSubdomainRoot) return null;
 
     const empresaSlug = resolveUrlEmpresaSlug();
     const sellerSlug = params.get('v')?.trim() || null;
@@ -1574,7 +1577,12 @@ export default function App() {
   const publicChatRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    if (normalizedPath === '/lojavirtual') return null;
+    if (
+      normalizedPath === '/lojavirtual' ||
+      normalizedPath.startsWith('/lojavirtual/')
+    ) {
+      return null;
+    }
     const params = new URLSearchParams(window.location.search);
     const slug =
       params.get('atendimento')?.trim() || params.get('loja')?.trim() || '';
@@ -2244,7 +2252,9 @@ export default function App() {
               id: 'loja-publica',
               label: 'Ver Loja Pública',
               icon: Store,
-              href: '/lojavirtual',
+              href: activeEmpresa?.slug
+                ? `/lojavirtual/${activeEmpresa.slug}`
+                : '/lojavirtual',
               external: true,
             },
             {

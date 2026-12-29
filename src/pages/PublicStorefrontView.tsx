@@ -55,6 +55,17 @@ import {
   saveStorefrontPhone,
 } from '../lib/storefrontTracking';
 import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
+import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
+import {
+  DEFAULT_STORE_PRIMARY,
+  DEFAULT_STORE_SECONDARY,
+  formatCepMask,
+  normalizeHexColor,
+  normalizeLojaAparenciaConfig,
+  normalizeLojaCheckoutConfig,
+  normalizeLojaFreteConfig,
+  normalizeLojaModalidade,
+} from '../lib/storefrontConfig';
 import { Produto } from '../types/gema';
 
 interface PublicStorefrontViewProps {
@@ -73,10 +84,21 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   isResellerMode = false,
 }) => {
   const { empresaId, empresa } = useEmpresaAtiva();
-  const empresaSlug = (empresaSlugProp || empresa?.slug || 'sabor-caipira')
+  const empresaSlug = (empresaSlugProp || empresa?.slug || '')
     .trim()
     .toLowerCase();
-  const isSaborCaipira = empresaSlug === 'sabor-caipira';
+  const storePrimary = normalizeHexColor(empresa?.cor_primaria, DEFAULT_STORE_PRIMARY);
+  const storeSecondary = normalizeHexColor(empresa?.cor_secundaria, DEFAULT_STORE_SECONDARY);
+  const lojaModalidade = normalizeLojaModalidade(empresa?.loja_modalidade);
+  const aparencia = normalizeLojaAparenciaConfig(empresa?.loja_aparencia_config);
+  const freteConfig = normalizeLojaFreteConfig(empresa?.loja_frete_config);
+  const checkoutConfig = normalizeLojaCheckoutConfig(empresa?.loja_checkout_config);
+  const isNationalMode = lojaModalidade === 'nacional';
+  const requiresCep = isNationalMode || checkoutConfig.exigir_cep;
+  const isShippingIntegrationPending =
+    isNationalMode && freteConfig.integracao_status !== 'configurada';
+  const isPaymentIntegrationPending =
+    isNationalMode && checkoutConfig.integracao_status !== 'configurada';
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -103,6 +125,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
   // Navegação e modais
   const [activeFilter, setActiveFilter] = useState<CatalogFilter>('inicio');
+  const [searchQuery, setSearchQuery] = useState('');
   const [infoModal, setInfoModal] = useState<InfoModalKind>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
 
@@ -141,8 +164,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [endereco, setEndereco] = useState('');
   const [numero, setNumero] = useState('');
   const [bairro, setBairro] = useState('');
-  const [cidade, setCidade] = useState(isSaborCaipira ? 'Pinhais' : '');
-  const [estado, setEstado] = useState(isSaborCaipira ? 'PR' : '');
+  const [cidade, setCidade] = useState('');
+  const [estado, setEstado] = useState('');
+  const [cep, setCep] = useState('');
   const [pontoReferencia, setPontoReferencia] = useState('');
   const [observacaoCliente, setObservacaoCliente] = useState('');
   const [formaPagamento, setFormaPagamento] = useState<InformativePayment>('pix');
@@ -281,8 +305,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             endereco: basicClient?.endereco || '',
             numero: basicClient?.numero || '',
             bairro: basicClient?.bairro || '',
-            cidade: basicClient?.cidade || cidade || (isSaborCaipira ? 'Pinhais' : ''),
-            estado: basicClient?.estado || estado || (isSaborCaipira ? 'PR' : ''),
+            cidade: basicClient?.cidade || cidade || '',
+            estado: basicClient?.estado || estado || '',
             ponto_referencia: basicClient?.ponto_referencia || '',
             observacoes: basicClient?.observacoes || '',
           },
@@ -386,14 +410,18 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   }, [loading, cidade, bairro, settings.taxa_entrega_padrao, deliveryFees]);
 
   const filteredProducts = useMemo(() => {
-    if (activeFilter === 'kits') {
-      return products.filter((p) => p.tipo_produto === 'kit');
-    }
-    if (activeFilter === 'avulsos') {
-      return products.filter((p) => p.tipo_produto !== 'kit');
-    }
-    return products;
-  }, [products, activeFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      if (activeFilter === 'kits' && p.tipo_produto !== 'kit') return false;
+      if (activeFilter === 'avulsos' && p.tipo_produto === 'kit') return false;
+      if (!q) return true;
+      return (
+        String(p.nome || '').toLowerCase().includes(q) ||
+        String(p.variacao || '').toLowerCase().includes(q) ||
+        String((p as any).categoria || '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, activeFilter, searchQuery]);
 
   const selectedItems = useMemo(() => {
     return products
@@ -435,12 +463,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   }, [settings.whatsapp_contato]);
 
   const whatsappHref = useMemo(() => {
+    const storeTitle = empresa?.nome || settings.nome_loja || 'sua loja';
     const msg = encodeURIComponent(
-      'Olá! Gostaria de tirar uma dúvida sobre a Galinha Caipira.'
+      `Olá! Gostaria de tirar uma dúvida sobre os produtos de ${storeTitle}.`
     );
     if (!whatsappDigits) return null;
     return `https://wa.me/${whatsappDigits}?text=${msg}`;
-  }, [whatsappDigits]);
+  }, [whatsappDigits, empresa?.nome, settings.nome_loja]);
 
   const monogram = useMemo(() => {
     return (
@@ -500,6 +529,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setSubmitError('Informe seu nome completo.');
       return;
     }
+    if (requiresCep && cep.replace(/\D/g, '').length < 8) {
+      setSubmitError('Informe um CEP válido com 8 dígitos.');
+      return;
+    }
     if (!endereco.trim() || !bairro.trim() || !cidade.trim()) {
       setSubmitError('Preencha Rua/Logradouro, Bairro e Cidade para entregarmos seu pedido.');
       return;
@@ -520,6 +553,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setTaxaOrigem(feeRes.origem);
       setTaxaLabel(feeRes.label);
 
+      const obsWithCep = [
+        cep.trim() ? `CEP: ${cep.trim()}` : null,
+        isNationalMode ? 'Modalidade: Nacional' : null,
+        observacaoCliente.trim() || null,
+      ]
+        .filter(Boolean)
+        .join(' • ');
+
       const res = await submitPublicStorefrontOrder({
         nome,
         telefone: normalizedPhone,
@@ -529,7 +570,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         cidade,
         estado: finalUf,
         pontoReferencia,
-        observacaoCliente,
+        observacaoCliente: obsWithCep,
         formaPagamento,
         vendedorId: seller?.id || null,
         vendedorNome: seller?.nome || null,
@@ -702,7 +743,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           <>
             {/* HERO BANNER + LOGO + IDENTIDADE */}
             <header className="bg-white border-b border-[#EAE5DC]">
-              <div className="relative h-40 sm:h-48 w-full overflow-hidden bg-gradient-to-br from-[#344e2b] via-[#5a7538] to-[#8a6a3a]">
+              <div
+                className="relative h-40 sm:h-48 w-full overflow-hidden"
+                style={{
+                  background: `linear-gradient(135deg, ${storePrimary} 0%, ${storeSecondary} 100%)`,
+                }}
+              >
                 {coverImageUrl && !bannerError ? (
                   <img
                     src={coverImageUrl}
@@ -711,7 +757,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_30%_30%,#fff_0%,transparent_55%),radial-gradient(circle_at_80%_70%,#fde68a_0%,transparent_50%)]" />
+                  <div className="absolute inset-0 opacity-20 bg-[radial-gradient(circle_at_30%_30%,#fff_0%,transparent_55%)]" />
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-black/5 to-transparent" />
 
@@ -733,12 +779,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center bg-[#FAF8F5] text-[#166534]">
+                      <div
+                        className="w-full h-full flex flex-col items-center justify-center text-white"
+                        style={{ backgroundColor: storePrimary }}
+                      >
                         <span className="text-xl font-black tracking-tight leading-none">
                           {monogram}
-                        </span>
-                        <span className="text-[9px] font-bold uppercase tracking-wider text-[#8a6a3a] mt-0.5">
-                          {isSaborCaipira ? 'Colonial' : 'Loja'}
                         </span>
                       </div>
                     )}
@@ -747,16 +793,29 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
                 <div className="mt-2.5 space-y-1">
                   <h1 className="text-[22px] sm:text-2xl font-extrabold text-[#1F2421] leading-tight tracking-tight">
-                    {settings.nome_loja}
+                    {empresa?.nome || settings.nome_loja}
                   </h1>
-                  <p className="text-xs sm:text-sm text-[#5C645E] leading-snug">
-                    {settings.slogan}
-                  </p>
+                  {(empresa?.loja_descricao || aparencia.slogan || settings.slogan) && (
+                    <p className="text-xs sm:text-sm text-[#5C645E] leading-snug">
+                      {empresa?.loja_descricao || aparencia.slogan || settings.slogan}
+                    </p>
+                  )}
                 </div>
 
-                <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#DCFCE7] text-[#166534] text-xs font-bold">
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>Entrega em até 2 dias • Taxa padrão {defaultFeeFormatted}</span>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold text-[#3F3F46]">
+                  <span
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-white"
+                    style={{ backgroundColor: storePrimary }}
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isNationalMode
+                        ? 'Envio para todo o Brasil'
+                        : settings.taxa_entrega_padrao > 0
+                          ? `Entrega regional • Taxa padrão ${defaultFeeFormatted}`
+                          : 'Entrega regional'}
+                    </span>
+                  </span>
                 </div>
               </div>
 
@@ -935,6 +994,30 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 totalItemsCount > 0 ? 'pb-40' : 'pb-24'
               }`}
             >
+              {isNationalMode && (isShippingIntegrationPending || isPaymentIntegrationPending) && (
+                <StorefrontNationalNotice
+                  mode="banner"
+                  storeName={empresa?.nome || settings.nome_loja}
+                  provider={checkoutConfig.provedor}
+                  whatsappHref={whatsappHref}
+                  shippingPending={isShippingIntegrationPending}
+                  paymentPending={isPaymentIntegrationPending}
+                />
+              )}
+
+              {aparencia.mostrar_busca && products.length > 0 && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar produto no catálogo..."
+                    className="w-full h-10 pl-9 pr-3 rounded-xl bg-white border border-[#E3DDD2] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
+                  />
+                </div>
+              )}
+
               {loadError && (
                 <div className="p-3 rounded-2xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold">
                   {loadError}
@@ -942,16 +1025,38 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               )}
 
               {filteredProducts.length === 0 ? (
-                <div className="bg-white border border-[#EAE5DC] rounded-2xl p-8 text-center space-y-2 shadow-xs">
-                  <Package className="w-8 h-8 text-[#9CA3AF] mx-auto" />
-                  <p className="text-sm font-bold text-[#1F2421]">
-                    Nenhum produto disponível nesta categoria
-                  </p>
-                  <p className="text-xs text-[#5C645E]">
-                    {activeFilter !== 'inicio'
-                      ? 'Toque em "Início" para ver todos os itens disponíveis.'
-                      : 'Volte em breve para conferir a próxima remessa.'}
-                  </p>
+                <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 sm:p-10 text-center space-y-3 shadow-xs">
+                  <div
+                    className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto text-white"
+                    style={{ backgroundColor: storePrimary }}
+                  >
+                    <Package className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1.5 max-w-sm mx-auto">
+                    <p className="text-base font-extrabold text-[#1F2421]">
+                      {products.length === 0
+                        ? aparencia.mensagem_vazio_titulo
+                        : 'Nenhum produto encontrado'}
+                    </p>
+                    <p className="text-xs text-[#5C645E] leading-relaxed">
+                      {products.length === 0
+                        ? aparencia.mensagem_vazio_descricao
+                        : searchQuery.trim()
+                          ? 'Tente buscar por outro termo ou limpe o filtro.'
+                          : 'Toque em "Início" para ver todos os itens disponíveis.'}
+                    </p>
+                  </div>
+                  {whatsappHref && products.length === 0 && (
+                    <a
+                      href={whatsappHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-2 h-10 px-5 rounded-xl bg-[#25D366] text-white text-xs font-bold shadow-xs hover:opacity-95"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>Falar no WhatsApp</span>
+                    </a>
+                  )}
                 </div>
               ) : (
                 filteredProducts.map((p) => {
@@ -962,9 +1067,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   const hasPhoto = Boolean(p.imagem_url) && !productImgErrors[p.id];
                   const description =
                     p.variacao?.trim() ||
+                    String((p as any).descricao || '').trim() ||
                     (isKit
-                      ? `${kitQty} unidades selecionadas, prontas para preparo.`
-                      : 'Produto fresco colonial, direto do produtor.');
+                      ? `Conjunto com ${kitQty} unidades selecionadas.`
+                      : 'Disponível para pedido online.');
 
                   return (
                     <article
@@ -976,7 +1082,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       }`}
                     >
                       {/* Foto do produto */}
-                      <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden shrink-0 bg-gradient-to-br from-[#F3ECE0] to-[#E6DEC8] flex items-center justify-center border border-[#EAE5DC]">
+                      <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden shrink-0 bg-[#F4F4F5] flex items-center justify-center border border-[#EAE5DC]">
                         {hasPhoto ? (
                           <img
                             src={p.imagem_url!}
@@ -991,10 +1097,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="flex flex-col items-center justify-center text-[#8A6A3A]/75 gap-1">
+                          <div className="flex flex-col items-center justify-center text-[#71717A] gap-1">
                             <Package className="w-7 h-7" />
                             <span className="text-[9px] font-bold uppercase tracking-wider">
-                              {isKit ? `Kit ${kitQty}un` : 'Colonial'}
+                              {isKit ? `Kit ${kitQty}un` : 'Produto'}
                             </span>
                           </div>
                         )}
@@ -1097,7 +1203,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     </span>
                   </p>
                   <p className="text-[10px] sm:text-[11px] text-center text-white/80 leading-tight">
-                    Entrega em até 2 dias (motoboy ou Uber Moto) • Produtos {formatBRL(subtotal)} + Entrega {taxaEntrega === 0 ? 'Grátis' : formatBRL(taxaEntrega)}
+                    {isNationalMode
+                      ? `Envio nacional (frete a confirmar) • Produtos ${formatBRL(subtotal)}`
+                      : `Produtos ${formatBRL(subtotal)} + Entrega ${taxaEntrega === 0 ? 'Grátis' : formatBRL(taxaEntrega)}`}
                   </p>
 
                   <button
@@ -1158,21 +1266,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           <p className="flex items-start gap-2 leading-relaxed">
                             <Truck className="w-4 h-4 shrink-0 mt-0.5" />
                             <span>
-                              <strong>Modalidade:</strong> Entrega via motoboy ou Uber Moto, conforme a localização.
+                              <strong>Modalidade:</strong>{' '}
+                              {isNationalMode
+                                ? 'Envio nacional (transportadoras a integrar).'
+                                : 'Entrega regional.'}
                             </span>
                           </p>
                           <p className="flex items-start gap-2 leading-relaxed">
                             <Clock className="w-4 h-4 shrink-0 mt-0.5" />
-                            <span>
-                              <strong>Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
-                            </span>
+                            <span>{settings.regras_entrega}</span>
                           </p>
-                          <p className="leading-relaxed">
-                            <strong>Taxa de entrega:</strong> Taxa padrão: <strong>{defaultFeeFormatted}</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
-                          </p>
-                          <p className="leading-relaxed font-semibold">
-                            <strong>Observação:</strong> Não trabalhamos com retirada no local.
-                          </p>
+                          {!isNationalMode && settings.taxa_entrega_padrao > 0 && (
+                            <p className="leading-relaxed">
+                              <strong>Taxa padrão:</strong>{' '}
+                              <strong>{defaultFeeFormatted}</strong>
+                            </p>
+                          )}
+                          {freteConfig.permite_retirada && (
+                            <p className="leading-relaxed font-semibold">
+                              Retirada no local disponível conforme agendamento.
+                            </p>
+                          )}
                         </div>
 
                         <div className="space-y-2">
@@ -1244,19 +1358,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </div>
 
                         <div className="p-3.5 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] space-y-1.5 text-xs text-[#5C645E]">
-                          <p className="font-bold text-[#1F2421]">Entrega & Taxa</p>
-                          <p className="leading-relaxed">
-                            <strong className="text-[#1F2421]">Modalidade:</strong> Entrega via motoboy ou Uber Moto, conforme a localização.
-                          </p>
-                          <p className="leading-relaxed">
-                            <strong className="text-[#1F2421]">Prazo:</strong> Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp).
-                          </p>
-                          <p className="leading-relaxed">
-                            <strong className="text-[#1F2421]">Taxa de entrega:</strong> Taxa padrão: <strong className="text-[#1F2421]">{defaultFeeFormatted}</strong> (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega).
-                          </p>
-                          <p className="leading-relaxed font-semibold text-[#1F2421]">
-                            Não trabalhamos com retirada no local.
-                          </p>
+                          <p className="font-bold text-[#1F2421]">Entrega & Prazo</p>
+                          <p className="leading-relaxed">{settings.regras_entrega}</p>
+                          {!isNationalMode && settings.taxa_entrega_padrao > 0 && (
+                            <p className="leading-relaxed">
+                              <strong className="text-[#1F2421]">Taxa padrão:</strong>{' '}
+                              <strong className="text-[#1F2421]">{defaultFeeFormatted}</strong>
+                            </p>
+                          )}
+                          {freteConfig.permite_retirada && (
+                            <p className="leading-relaxed font-semibold text-[#1F2421]">
+                              Retirada no local disponível conforme agendamento.
+                            </p>
+                          )}
                         </div>
 
                         {whatsappHref && (
@@ -1475,6 +1589,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         />
                       </div>
 
+                      {requiresCep && (
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-bold text-[#5C645E]">
+                            CEP {requiresCep ? '*' : '(opcional)'}
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            required={requiresCep}
+                            value={cep}
+                            onChange={(e) => setCep(formatCepMask(e.target.value))}
+                            placeholder="00000-000"
+                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                          />
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-10 gap-2">
                         <div className="col-span-7 space-y-1">
                           <label className="block text-[11px] font-bold text-[#5C645E]">
@@ -1486,7 +1617,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             list="gema-store-cities"
                             value={cidade}
                             onChange={(e) => handleCidadeChange(e.target.value)}
-                            placeholder="Pinhais"
+                            placeholder="Sua cidade"
                             className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
                           />
                           <datalist id="gema-store-cities">
@@ -1609,13 +1740,24 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       )}
                     </section>
 
-                    {/* 6. Alerta obrigatório anti-abandono */}
-                    <div className="p-3.5 rounded-2xl bg-[#F4EEF8] border border-[#DFD2EA] flex items-start gap-2.5 text-xs text-[#3B184B]">
-                      <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-                      <p className="leading-relaxed">
-                        <strong>Sem pagamento antecipado!</strong> Você só paga na entrega (Dinheiro, Cartão ou Pix).
-                      </p>
-                    </div>
+                    {/* 6. Aviso honesto conforme modalidade */}
+                    {isNationalMode && (isShippingIntegrationPending || isPaymentIntegrationPending) ? (
+                      <StorefrontNationalNotice
+                        mode="checkout"
+                        storeName={empresa?.nome || settings.nome_loja}
+                        provider={checkoutConfig.provedor}
+                        whatsappHref={whatsappHref}
+                        shippingPending={isShippingIntegrationPending}
+                        paymentPending={isPaymentIntegrationPending}
+                      />
+                    ) : (
+                      <div className="p-3.5 rounded-2xl bg-[#F4EEF8] border border-[#DFD2EA] flex items-start gap-2.5 text-xs text-[#3B184B]">
+                        <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed">
+                          <strong>Sem pagamento antecipado!</strong> Você só paga na entrega (Dinheiro, Cartão ou Pix).
+                        </p>
+                      </div>
+                    )}
 
                     {submitError && (
                       <div className="p-3 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold">

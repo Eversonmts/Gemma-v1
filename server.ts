@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -75,6 +76,263 @@ async function startServer() {
 
   app.get('/api/gemini/status', (_req, res) => {
     res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+  });
+
+  const escapeHtmlServer = (raw: string): string =>
+    String(raw || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const sanitizeSlugServer = (raw?: string | null): string =>
+    String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '')
+      .replace(/^-+|-+$/g, '');
+
+  const sanitizeHexServer = (raw: unknown, fallback = '#1F513F'): string => {
+    const val = String(raw || '').trim();
+    return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val) ? val : fallback;
+  };
+
+  const isSafeHttpUrlServer = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    if (/^https?:\/\//i.test(val)) return val;
+    if (val.startsWith('/') && !val.startsWith('//')) return val;
+    return '';
+  };
+
+  const resolveRequestTenantMeta = async (req: express.Request) => {
+    const baseDomain = 'lojaky.com.br';
+    const reserved = new Set(['www', 'app', 'admin', 'api', 'mail', 'ftp', 'staging', 'dev']);
+    const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const hostOnly = rawHostHeader.split(':')[0].toLowerCase().replace(/\.+$/, '');
+    const isIgnoredHost =
+      !hostOnly ||
+      hostOnly === 'localhost' ||
+      hostOnly === '127.0.0.1' ||
+      hostOnly === baseDomain ||
+      hostOnly === `www.${baseDomain}` ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(hostOnly) ||
+      hostOnly.endsWith('.run.app') ||
+      hostOnly.endsWith('.vercel.app');
+
+    let hostSubdomain = '';
+    if (!isIgnoredHost && hostOnly.endsWith(`.${baseDomain}`)) {
+      const sub = sanitizeSlugServer(hostOnly.slice(0, -`.${baseDomain}`.length).split('.')[0]);
+      if (sub && !reserved.has(sub)) hostSubdomain = sub;
+    }
+
+    const reqPath = String(req.path || '/');
+    const pathMatch = /^\/lojavirtual\/([^/?#]+)/i.exec(reqPath);
+    const pathSlug = pathMatch?.[1]
+      ? sanitizeSlugServer(decodeURIComponent(pathMatch[1]))
+      : '';
+    const isStorefrontPath =
+      reqPath === '/lojavirtual' || reqPath.startsWith('/lojavirtual/');
+    const isTenantRoot = !isIgnoredHost && (reqPath === '/' || reqPath === '');
+
+    if (!isStorefrontPath && !isTenantRoot) return null;
+
+    const querySlug = sanitizeSlugServer(
+      String(
+        req.query?.empresa ||
+          req.query?.tenant ||
+          req.query?.store ||
+          (req.query?.loja !== 'loja' ? req.query?.loja || '' : '')
+      )
+    );
+
+    const candidates = [
+      pathSlug,
+      querySlug,
+      !isIgnoredHost ? hostOnly : '',
+      hostSubdomain,
+    ].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+
+    const supabaseUrlEnv = (
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const anonKey = (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+
+    let empresa: Record<string, any> | null = null;
+    if (supabaseUrlEnv && anonKey) {
+      for (const candidate of candidates) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const resp = await fetch(`${supabaseUrlEnv}/rest/v1/rpc/loja_empresa_publica`, {
+            method: 'POST',
+            headers: {
+              apikey: anonKey,
+              Authorization: `Bearer ${anonKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ p_slug: candidate }),
+            signal: controller.signal,
+          });
+          if (!resp.ok) continue;
+          const data = await resp.json();
+          const row = Array.isArray(data) ? data[0] : data;
+          if (row && typeof row === 'object' && row.id) {
+            empresa = row as Record<string, any>;
+            break;
+          }
+        } catch {
+          // tenta próximo candidato
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const origin = `${proto}://${rawHostHeader || `www.${baseDomain}`}`;
+    const fallbackSlug = pathSlug || querySlug || hostSubdomain;
+    const storeName =
+      String(empresa?.nome || '').trim() ||
+      (fallbackSlug ? fallbackSlug : 'Loja Online');
+    const title = String(empresa?.seo_titulo || '').trim() || storeName;
+    const description =
+      String(empresa?.seo_descricao || empresa?.loja_descricao || '').trim() ||
+      `Confira os produtos e faça seu pedido online em ${storeName}.`;
+    const themeColor = sanitizeHexServer(empresa?.cor_primaria, '#1F513F');
+
+    const ogParams = new URLSearchParams({
+      title: storeName.slice(0, 72),
+      subtitle: description.slice(0, 120),
+      color: themeColor,
+    });
+    const rawSeoImage = isSafeHttpUrlServer(empresa?.seo_imagem_url);
+    const imageUrl = rawSeoImage
+      ? rawSeoImage.startsWith('/')
+        ? `${origin}${rawSeoImage}`
+        : rawSeoImage
+      : `${origin}/api/og-placeholder.svg?${ogParams.toString()}`;
+    const rawFavicon = isSafeHttpUrlServer(empresa?.favicon_url);
+    const rawLogo = isSafeHttpUrlServer(empresa?.logo_url);
+    const faviconUrl =
+      rawFavicon ||
+      rawLogo ||
+      `${origin}/api/og-placeholder.svg?${ogParams.toString()}`;
+    const pageUrl = `${origin}${req.originalUrl || reqPath}`;
+
+    return {
+      title,
+      description,
+      imageUrl,
+      pageUrl,
+      faviconUrl,
+      themeColor,
+      storeName,
+    };
+  };
+
+  const injectMetaIntoHtml = (
+    html: string,
+    meta: NonNullable<Awaited<ReturnType<typeof resolveRequestTenantMeta>>>
+  ): string => {
+    let out = html;
+    const t = escapeHtmlServer(meta.title);
+    const d = escapeHtmlServer(meta.description);
+    const u = escapeHtmlServer(meta.pageUrl);
+    const img = escapeHtmlServer(meta.imageUrl);
+    const fav = escapeHtmlServer(meta.faviconUrl);
+    const color = escapeHtmlServer(meta.themeColor);
+    const name = escapeHtmlServer(meta.storeName);
+
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${t}</title>`);
+    out = out.replace(/<meta\s+name="description"[^>]*>/gi, '');
+    out = out.replace(/<meta\s+property="og:[^"]*"[^>]*>/gi, '');
+    out = out.replace(/<meta\s+name="twitter:[^"]*"[^>]*>/gi, '');
+    out = out.replace(/<meta\s+name="theme-color"[^>]*>/gi, '');
+    out = out.replace(/<meta\s+name="apple-mobile-web-app-title"[^>]*>/gi, '');
+    out = out.replace(/<link\s+rel="icon"[^>]*>/gi, '');
+    out = out.replace(/<link\s+rel="apple-touch-icon"[^>]*>/gi, '');
+
+    const jsonLd = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'Store',
+      name: meta.storeName,
+      description: meta.description,
+      url: meta.pageUrl,
+      image: meta.imageUrl,
+    }).replace(/</g, '\\u003c');
+
+    const tags = [
+      `<meta name="description" content="${d}" />`,
+      `<meta name="theme-color" content="${color}" />`,
+      `<meta name="apple-mobile-web-app-title" content="${name}" />`,
+      `<meta property="og:type" content="website" />`,
+      `<meta property="og:site_name" content="${name}" />`,
+      `<meta property="og:title" content="${t}" />`,
+      `<meta property="og:description" content="${d}" />`,
+      `<meta property="og:url" content="${u}" />`,
+      `<meta property="og:image" content="${img}" />`,
+      `<meta name="twitter:card" content="summary_large_image" />`,
+      `<meta name="twitter:title" content="${t}" />`,
+      `<meta name="twitter:description" content="${d}" />`,
+      `<meta name="twitter:image" content="${img}" />`,
+      `<link rel="icon" href="${fav}" />`,
+      `<link rel="apple-touch-icon" href="${fav}" />`,
+      `<script type="application/ld+json">${jsonLd}</script>`,
+    ].join('\n    ');
+
+    return out.replace('</head>', `    ${tags}\n  </head>`);
+  };
+
+  app.get('/api/og-placeholder.svg', (req, res) => {
+    const rawTitle = String(req.query?.title || 'Loja Virtual').trim().slice(0, 72);
+    const rawSubtitle = String(req.query?.subtitle || 'Catálogo online').trim().slice(0, 120);
+    const color = sanitizeHexServer(req.query?.color, '#1F513F');
+    const safeTitle = escapeHtmlServer(rawTitle);
+    const safeSubtitle = escapeHtmlServer(rawSubtitle);
+    const parts = rawTitle
+      .split(/\s+/)
+      .filter((w) => w.length > 0 && w !== '-' && w !== '•' && w !== '·');
+    const monogram = escapeHtmlServer(
+      parts
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() || '')
+        .join('') || 'LJ'
+    );
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${safeTitle}">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${color}" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)" />
+  <circle cx="1060" cy="120" r="220" fill="#ffffff" fill-opacity="0.06" />
+  <circle cx="140" cy="540" r="180" fill="#ffffff" fill-opacity="0.05" />
+  <rect x="88" y="88" width="1024" height="454" rx="36" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" />
+  <rect x="140" y="162" width="112" height="112" rx="28" fill="#ffffff" />
+  <text x="196" y="234" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="${color}">${monogram}</text>
+  <text x="140" y="366" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="56" font-weight="800" fill="#ffffff">${safeTitle}</text>
+  <text x="140" y="424" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="28" font-weight="500" fill="#e5e7eb">${safeSubtitle}</text>
+</svg>`;
+
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(svg);
   });
 
   app.post('/api/gemini/chat', chatRateLimiter, async (req, res) => {
@@ -401,22 +659,14 @@ REGRAS OBRIGATÓRIAS:
       callerRowUrl.searchParams.set('select', 'id,perfil,ativo,is_super_admin');
       callerRowUrl.searchParams.set('or', `(auth_user_id.eq.${callerId},id.eq.${callerId})`);
       callerRowUrl.searchParams.set('limit', '1');
-      let callerRowRes = await fetch(callerRowUrl.toString(), {
+      const callerRowRes = await fetch(callerRowUrl.toString(), {
         headers: adminHeaders,
       });
-      let hasSuperAdminColumn = true;
       if (!callerRowRes.ok) {
-        const errBody = await callerRowRes.text().catch(() => '');
-        if (/is_super_admin/i.test(errBody)) {
-          hasSuperAdminColumn = false;
-          callerRowUrl.searchParams.set('select', 'id,perfil,ativo');
-          callerRowRes = await fetch(callerRowUrl.toString(), {
-            headers: adminHeaders,
-          });
-        }
-      }
-      if (!callerRowRes.ok) {
-        res.status(403).json({ ok: false, error: 'Não foi possível verificar permissões do administrador.' });
+        res.status(403).json({
+          ok: false,
+          error: 'Não foi possível validar o privilégio de Superadministrador.',
+        });
         return;
       }
       const callerRows = (await callerRowRes.json()) as Array<{
@@ -425,11 +675,14 @@ REGRAS OBRIGATÓRIAS:
         is_super_admin?: boolean;
       }>;
       const callerProfile = callerRows?.[0];
-      const authorized = hasSuperAdminColumn
-        ? callerProfile?.ativo === true && callerProfile?.is_super_admin === true
-        : callerProfile?.ativo === true && callerProfile?.perfil === 'admin';
+      const authorized =
+        callerProfile?.ativo === true && callerProfile?.is_super_admin === true;
       if (!authorized) {
-        res.status(403).json({ ok: false, error: 'Apenas o super admin da plataforma pode redefinir senhas de lojistas.' });
+        res.status(403).json({
+          ok: false,
+          error:
+            'Apenas o Superadministrador da plataforma pode redefinir senhas de lojistas.',
+        });
         return;
       }
 
@@ -622,15 +875,44 @@ REGRAS OBRIGATÓRIAS:
       },
       appType: 'spa',
     });
+    // Em desenvolvimento, injeta metadados dinâmicos para rotas da loja virtual antes do SPA
+    app.get(['/lojavirtual', '/lojavirtual/:slug'], async (req, res, next) => {
+      try {
+        const meta = await resolveRequestTenantMeta(req);
+        if (!meta) return next();
+        const rawHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res
+          .status(200)
+          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .send(injectMetaIntoHtml(transformed, meta));
+      } catch {
+        next();
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { index: false }));
     app.all('/api/*', (_req, res) => {
       res.status(404).json({ error: 'Rota de API não encontrada.' });
     });
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', async (req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
+      try {
+        const meta = await resolveRequestTenantMeta(req);
+        if (meta && fs.existsSync(indexPath)) {
+          const rawHtml = fs.readFileSync(indexPath, 'utf-8');
+          res
+            .status(200)
+            .set({ 'Content-Type': 'text/html; charset=utf-8' })
+            .send(injectMetaIntoHtml(rawHtml, meta));
+          return;
+        }
+      } catch {
+        // fallback para index.html padrão
+      }
+      res.sendFile(indexPath);
     });
   }
 

@@ -85,6 +85,22 @@ function isSafeBrandingUrl(raw?: string | null): boolean {
   );
 }
 
+function setMetaContent(
+  selector: string,
+  attrName: 'name' | 'property',
+  attrValue: string,
+  content: string
+) {
+  if (typeof document === 'undefined') return;
+  let el = document.querySelector(selector) as HTMLMetaElement | null;
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attrName, attrValue);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
 function applyEmpresaBranding(emp: EmpresaAtiva) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -100,18 +116,30 @@ function applyEmpresaBranding(emp: EmpresaAtiva) {
   root.style.setProperty('--empresa-primary', primary);
   root.style.setProperty('--empresa-secondary', secondary);
 
-  if (emp.seo_titulo) {
-    document.title = emp.seo_titulo;
-  } else if (emp.nome) {
-    document.title = emp.nome;
+  const shareTitle = String(emp.seo_titulo || emp.nome || '').trim();
+  const shareDesc = String(emp.seo_descricao || emp.loja_descricao || '').trim();
+
+  if (shareTitle) {
+    document.title = shareTitle;
+    setMetaContent('meta[property="og:title"]', 'property', 'og:title', shareTitle);
+    setMetaContent('meta[name="twitter:title"]', 'name', 'twitter:title', shareTitle);
+    setMetaContent('meta[name="apple-mobile-web-app-title"]', 'name', 'apple-mobile-web-app-title', emp.nome || shareTitle);
   }
 
-  if (emp.seo_descricao) {
-    const metaDesc = document.querySelector('meta[name="description"]');
-    if (metaDesc) {
-      metaDesc.setAttribute('content', emp.seo_descricao);
-    }
+  if (shareDesc) {
+    setMetaContent('meta[name="description"]', 'name', 'description', shareDesc);
+    setMetaContent('meta[property="og:description"]', 'property', 'og:description', shareDesc);
+    setMetaContent('meta[name="twitter:description"]', 'name', 'twitter:description', shareDesc);
   }
+
+  if (isSafeBrandingUrl(emp.seo_imagem_url) && !/^data:/i.test(emp.seo_imagem_url!.trim())) {
+    const imgUrl = emp.seo_imagem_url!.trim();
+    setMetaContent('meta[property="og:image"]', 'property', 'og:image', imgUrl);
+    setMetaContent('meta[name="twitter:image"]', 'name', 'twitter:image', imgUrl);
+    setMetaContent('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary_large_image');
+  }
+
+  setMetaContent('meta[name="theme-color"]', 'name', 'theme-color', primary);
 
   const iconHref = isSafeBrandingUrl(emp.favicon_url)
     ? emp.favicon_url!.trim()
@@ -154,10 +182,22 @@ function isMissingRpcError(err: any): boolean {
 
 // Projeção estritamente pública: nunca solicita valor_mensalidade ou proximo_vencimento
 const EMPRESA_PUBLIC_SELECT_COLS =
-  'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, dominio_customizado';
+  'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, dominio_customizado, loja_descricao, loja_modalidade, loja_checkout_config, loja_frete_config, loja_aparencia_config, loja_personalizacao_ativa';
 
 const EMPRESA_PUBLIC_SELECT_COLS_LEGACY =
   'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura';
+
+function isEmpresaSchemaMismatchError(err: any): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  const code = String(err?.code || '');
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    /dominio_customizado|loja_descricao|loja_modalidade|loja_checkout_config|loja_frete_config|loja_aparencia_config|loja_personalizacao_ativa/i.test(
+      msg
+    )
+  );
+}
 
 function mapPublicEmpresaRow(raw: Record<string, any>, requestedSlug: string): EmpresaAtiva {
   const resolvedSlug = String(raw.slug || requestedSlug || DEFAULT_EMPRESA_SLUG).trim();
@@ -181,6 +221,21 @@ function mapPublicEmpresaRow(raw: Record<string, any>, requestedSlug: string): E
     valor_mensalidade: null,
     proximo_vencimento: null,
     dominio_customizado: raw.dominio_customizado ?? null,
+    loja_descricao: raw.loja_descricao ?? null,
+    loja_modalidade: raw.loja_modalidade === 'nacional' ? 'nacional' : 'regional',
+    loja_checkout_config:
+      raw.loja_checkout_config && typeof raw.loja_checkout_config === 'object'
+        ? (raw.loja_checkout_config as Record<string, any>)
+        : null,
+    loja_frete_config:
+      raw.loja_frete_config && typeof raw.loja_frete_config === 'object'
+        ? (raw.loja_frete_config as Record<string, any>)
+        : null,
+    loja_aparencia_config:
+      raw.loja_aparencia_config && typeof raw.loja_aparencia_config === 'object'
+        ? (raw.loja_aparencia_config as Record<string, any>)
+        : null,
+    loja_personalizacao_ativa: Boolean(raw.loja_personalizacao_ativa),
   };
 }
 
@@ -244,6 +299,12 @@ const EMPTY_EMPRESA_FALLBACK: EmpresaAtiva = {
   valor_mensalidade: null,
   proximo_vencimento: null,
   dominio_customizado: null,
+  loja_descricao: null,
+  loja_modalidade: 'regional',
+  loja_checkout_config: null,
+  loja_frete_config: null,
+  loja_aparencia_config: null,
+  loja_personalizacao_ativa: false,
 };
 
 function sanitizeHostFilterValue(raw?: string | null): string {
@@ -300,7 +361,7 @@ async function fetchPublicEmpresaFromRpcOrFallback(
 
   let { data, error } = await query.limit(1).maybeSingle();
 
-  if (error && /dominio_customizado/i.test(String(error.message || ''))) {
+  if (error && isEmpresaSchemaMismatchError(error)) {
     const retryLegacy = await supabase
       .from('empresas')
       .select(EMPRESA_PUBLIC_SELECT_COLS_LEGACY)
@@ -414,7 +475,7 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
         .limit(1)
         .maybeSingle();
 
-      if (fetchErr && /dominio_customizado/i.test(String(fetchErr.message || ''))) {
+      if (fetchErr && isEmpresaSchemaMismatchError(fetchErr)) {
         const retryLegacy = await supabase
           .from('empresas')
           .select(EMPRESA_PUBLIC_SELECT_COLS_LEGACY)

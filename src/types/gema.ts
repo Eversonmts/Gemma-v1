@@ -533,10 +533,85 @@ export interface ModulosAtivos {
 
 export type EmpresaStatusAssinatura = 'teste' | 'ativa' | 'atrasada' | 'bloqueada';
 
+export type EmpresaStatusOperacional =
+  | 'ativa'
+  | 'offline'
+  | 'bloqueada'
+  | 'suspensa'
+  | 'encerrada';
+
+export type EmpresaStatusFinanceiro =
+  | 'em_avaliacao'
+  | 'em_dia'
+  | 'pendente'
+  | 'inadimplente'
+  | 'cancelada';
+
+export type LojaModalidade = 'regional' | 'nacional';
+
+export type LojaPagamentoProvedor =
+  | 'nenhum'
+  | 'mercado_pago'
+  | 'asaas'
+  | 'pagarme'
+  | 'stripe'
+  | 'outro';
+
+export interface LojaCheckoutConfig {
+  provedor?: LojaPagamentoProvedor | string;
+  ambiente?: 'sandbox' | 'producao';
+  integracao_status?: 'pendente' | 'configurada';
+  metodos?: {
+    pix?: boolean;
+    cartao_credito?: boolean;
+    cartao_debito?: boolean;
+    boleto?: boolean;
+    dinheiro_entrega?: boolean;
+  };
+  exigir_cep?: boolean;
+  exigir_cpf_cnpj?: boolean;
+  permitir_pagamento_na_entrega?: boolean;
+  observacao_pagamento?: string;
+}
+
+export interface LojaFreteConfig {
+  integracao_status?: 'pendente' | 'configurada';
+  cep_origem?: string;
+  prazo_preparo_dias?: number;
+  frete_gratis_acima?: number | null;
+  transportadoras?: {
+    correios?: boolean;
+    melhor_envio?: boolean;
+    jadlog?: boolean;
+    retirada_local?: boolean;
+    motoboy_regional?: boolean;
+  };
+  regra_prazo_regional?: string;
+  permite_retirada?: boolean;
+  aviso_frete?: string;
+}
+
+export interface LojaAparenciaConfig {
+  slogan?: string;
+  banner_url?: string;
+  estilo_card?: 'editorial' | 'compacto';
+  mostrar_busca?: boolean;
+  mostrar_categorias?: boolean;
+  mostrar_rastreio_whatsapp?: boolean;
+  mensagem_vazio_titulo?: string;
+  mensagem_vazio_descricao?: string;
+  email_contato?: string;
+  instagram_url?: string;
+  endereco_exibicao?: string;
+  horario_atendimento?: string;
+}
+
 export interface EmpresaAtiva {
   id: string;
   nome: string;
   slug: string;
+  created_at?: string | null;
+  updated_at?: string | null;
   logo_url?: string | null;
   favicon_url?: string | null;
   cor_primaria?: string | null;
@@ -549,9 +624,42 @@ export interface EmpresaAtiva {
   metodos_pagamento?: Record<string, any> | null;
   modulos_ativos?: ModulosAtivos | null;
   status_assinatura?: EmpresaStatusAssinatura | string | null;
+  status_operacional?: EmpresaStatusOperacional | string | null;
+  status_financeiro?: EmpresaStatusFinanceiro | string | null;
   valor_mensalidade?: number | null;
   proximo_vencimento?: string | null;
   dominio_customizado?: string | null;
+  // Dados cadastrais e fiscais (módulo SaaS)
+  nome_fantasia?: string | null;
+  razao_social?: string | null;
+  documento?: string | null;
+  responsavel_nome?: string | null;
+  email_contato?: string | null;
+  endereco_completo?: string | null;
+  observacoes_admin?: string | null;
+  // Plano e assinatura
+  plano_nome?: string | null;
+  data_inicio?: string | null;
+  dias_avaliacao?: number | null;
+  data_fim_avaliacao?: string | null;
+  dia_vencimento?: number | null;
+  // Exclusão lógica (soft delete)
+  excluida_em?: string | null;
+  excluida_por?: string | null;
+  motivo_exclusao?: string | null;
+  // Métricas agregadas (retorno de rpc_saas_resumo_empresas)
+  total_usuarios?: number | null;
+  total_faturas_abertas?: number | null;
+  total_faturas_atrasadas?: number | null;
+  total_recebido?: number | null;
+  total_em_aberto?: number | null;
+  // Loja virtual multiempresa
+  loja_descricao?: string | null;
+  loja_modalidade?: LojaModalidade | string | null;
+  loja_checkout_config?: LojaCheckoutConfig | Record<string, any> | null;
+  loja_frete_config?: LojaFreteConfig | Record<string, any> | null;
+  loja_aparencia_config?: LojaAparenciaConfig | Record<string, any> | null;
+  loja_personalizacao_ativa?: boolean | null;
 }
 
 export type SaasFaturaStatus = 'pendente' | 'pago' | 'atrasado' | 'cancelado';
@@ -561,11 +669,59 @@ export interface SaasFatura {
   empresa_id: string;
   competencia: string;
   valor: number;
+  valor_contratado?: number | null;
+  desconto?: number | null;
+  ajuste?: number | null;
+  valor_recebido?: number | null;
   data_vencimento: string;
   data_pagamento?: string | null;
   forma_pagamento?: string | null;
+  identificador_transacao?: string | null;
+  gateway_provedor?: string | null;
+  gateway_cobranca_id?: string | null;
+  gateway_status?: string | null;
   status: SaasFaturaStatus | string;
   observacao?: string | null;
+  atualizado_em?: string | null;
+}
+
+export interface SaasAuditoriaItem {
+  id: string;
+  empresa_id?: string | null;
+  empresa_nome?: string | null;
+  admin_auth_uid?: string | null;
+  admin_equipe_id?: string | null;
+  admin_nome?: string | null;
+  admin_email?: string | null;
+  acao: string;
+  estado_anterior?: Record<string, any> | null;
+  estado_posterior?: Record<string, any> | null;
+  justificativa?: string | null;
+  detalhes?: Record<string, any> | null;
+  criado_em: string;
+}
+
+export interface SaasEmpresaEquipeItem {
+  id: string;
+  nome: string;
+  email: string;
+  perfil: TeamRole | string;
+  ativo: boolean;
+  is_super_admin?: boolean;
+  auth_user_id?: string | null;
+  trocar_senha_primeiro_acesso?: boolean;
+  created_at?: string | null;
+}
+
+export interface SaasEmpresaDependencias {
+  usuarios_equipe: number;
+  clientes: number;
+  produtos: number;
+  pedidos: number;
+  saas_faturas: number;
+  movimentacoes_financeiras: number;
+  saas_empresas_auditoria: number;
+  possui_vinculos_criticos: boolean;
 }
 
 export type CrediarioContratoStatus = 'aberto' | 'quitado' | 'cancelado';

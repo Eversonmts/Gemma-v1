@@ -23,7 +23,7 @@ import {
 } from './publicChatApi';
 import { supabase } from './supabase';
 
-export const STOREFRONT_BASE_URL = 'https://gemma-v1-nu.vercel.app/lojavirtual';
+export const STOREFRONT_BASE_URL = 'https://www.lojaky.com.br/lojavirtual';
 const STORE_SETTINGS_STORAGE_KEY = 'gema_storefront_settings_v2';
 
 export interface StorefrontSettings {
@@ -40,15 +40,15 @@ export interface StorefrontSettings {
 
 export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   loja_ativa: true,
-  nome_loja: 'GEMA - Galinha Caipira',
-  slogan: 'Sítio & Produção Colonial • Direto do Produtor',
+  nome_loja: 'Loja Online',
+  slogan: '',
   banner_url: '',
   logo_url: '',
   chave_pix: '',
   whatsapp_contato: '',
-  taxa_entrega_padrao: 15,
+  taxa_entrega_padrao: 0,
   regras_entrega:
-    'Entrega via motoboy ou Uber Moto, conforme a localização. Entrega em até 2 dias (confirmamos o melhor dia e horário pelo WhatsApp). Taxa padrão: R$ 15,00 (caso haja necessidade de alterar o valor conforme a localização, você será informado antes da entrega). Não trabalhamos com retirada no local.',
+    'Consulte prazos e valores de entrega para a sua região com nossa equipe.',
 };
 
 export interface StorefrontSellerLink {
@@ -340,24 +340,39 @@ export function getSellerStoreSlug(
 
 export function buildSellerStoreUrl(
   slug: string,
-  options?: { revenda?: boolean }
+  options?: { revenda?: boolean; empresaSlug?: string | null; origin?: string }
 ): string {
+  const empSlug = String(options?.empresaSlug || getActiveEmpresaSlug() || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  const basePath = empSlug ? `/lojavirtual/${empSlug}` : '/lojavirtual';
+  const baseOrigin =
+    options?.origin ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://www.lojaky.com.br');
   const params = new URLSearchParams();
   if (slug) params.set('v', slug);
   if (options?.revenda) params.set('tipo', 'revenda');
   const qs = params.toString();
-  return qs ? `${STOREFRONT_BASE_URL}?${qs}` : STOREFRONT_BASE_URL;
+  return `${baseOrigin}${basePath}${qs ? `?${qs}` : ''}`;
 }
 
 export function buildRelativeStoreUrl(
   slug?: string | null,
-  options?: { revenda?: boolean }
+  options?: { revenda?: boolean; empresaSlug?: string | null }
 ): string {
+  const empSlug = String(options?.empresaSlug || getActiveEmpresaSlug() || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  const basePath = empSlug ? `/lojavirtual/${empSlug}` : '/lojavirtual';
   const params = new URLSearchParams();
   if (slug) params.set('v', slug);
   if (options?.revenda) params.set('tipo', 'revenda');
   const qs = params.toString();
-  return qs ? `/lojavirtual?${qs}` : '/lojavirtual';
+  return qs ? `${basePath}?${qs}` : basePath;
 }
 
 export function normalizeProductAudience(raw?: string | null): ProductSaleAudience {
@@ -784,6 +799,14 @@ export async function fetchPublicStorefrontContext(params: {
       rpcCat.data;
 
     const local = readLocalSettings(empRow?.id || activeEmpresaId || activeSlug);
+    const empAparencia =
+      empRow?.loja_aparencia_config && typeof empRow.loja_aparencia_config === 'object'
+        ? (empRow.loja_aparencia_config as Record<string, any>)
+        : {};
+    const empFrete =
+      empRow?.loja_frete_config && typeof empRow.loja_frete_config === 'object'
+        ? (empRow.loja_frete_config as Record<string, any>)
+        : {};
     const mergedSettings: StorefrontSettings = {
       loja_ativa:
         typeof cfgRow?.loja_ativa === 'boolean'
@@ -793,23 +816,24 @@ export async function fetchPublicStorefrontContext(params: {
             : DEFAULT_STOREFRONT_SETTINGS.loja_ativa,
       nome_loja:
         String(
-          cfgRow?.nome_loja || cfgRow?.nome_atendente || empRow?.nome || local.nome_loja || ''
+          empRow?.nome || cfgRow?.nome_loja || cfgRow?.nome_atendente || local.nome_loja || ''
         ).trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
-      slogan: String(cfgRow?.slogan || local.slogan || '').trim(),
+      slogan: String(
+        empRow?.loja_descricao || empAparencia.slogan || cfgRow?.slogan || empRow?.seo_descricao || ''
+      ).trim(),
       banner_url: String(
-        empRow?.seo_imagem_url || cfgRow?.banner_url || local.banner_url || ''
+        empRow?.seo_imagem_url || empAparencia.banner_url || cfgRow?.banner_url || ''
       ).trim(),
       logo_url: String(
-        empRow?.logo_url || cfgRow?.logo_url || cfgRow?.foto_perfil_url || local.logo_url || ''
+        empRow?.logo_url || cfgRow?.logo_url || cfgRow?.foto_perfil_url || ''
       ).trim(),
       chave_pix: String(
-        cfgRow?.chave_pix ?? empRow?.chave_pix ?? local.chave_pix ?? ''
+        empRow?.chave_pix ?? cfgRow?.chave_pix ?? local.chave_pix ?? ''
       ).trim(),
       whatsapp_contato: String(
-        cfgRow?.whatsapp_contato ||
+        empRow?.whatsapp_oficial ||
+          cfgRow?.whatsapp_contato ||
           cfgRow?.telefone_contato ||
-          empRow?.whatsapp_oficial ||
-          local.whatsapp_contato ||
           ''
       ).trim(),
       taxa_entrega_padrao: Math.max(
@@ -822,8 +846,9 @@ export async function fetchPublicStorefrontContext(params: {
         ) || 0
       ),
       regras_entrega:
-        String(cfgRow?.regras_entrega || local.regras_entrega || '').trim() ||
-        DEFAULT_STOREFRONT_SETTINGS.regras_entrega,
+        String(
+          empFrete.regra_prazo_regional || cfgRow?.regras_entrega || ''
+        ).trim() || DEFAULT_STOREFRONT_SETTINGS.regras_entrega,
     };
 
     const targetSellerSlug = slugifySellerName(String(params.sellerSlug || '').trim());
