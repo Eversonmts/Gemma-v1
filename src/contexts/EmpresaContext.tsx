@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { emitSessionExpired, isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 import {
   DEFAULT_EMPRESA_SLUG,
   getActiveEmpresaSlug,
@@ -489,6 +490,11 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (fetchErr || !data) {
+        if (fetchErr && isJwtExpiredError(fetchErr)) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+          setError(SESSION_EXPIRED_MESSAGE);
+          return;
+        }
         setError(fetchErr?.message || 'Empresa vinculada ao usuário não encontrada.');
         return;
       }
@@ -499,6 +505,11 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
       setModulosAtivos(nextEmpresa.modulos_ativos || { ...EMPTY_MODULES_FALSE });
       applyEmpresaBranding(nextEmpresa);
     } catch (err: any) {
+      if (isJwtExpiredError(err)) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        setError(SESSION_EXPIRED_MESSAGE);
+        return;
+      }
       setError(err?.message || 'Erro ao carregar empresa do usuário.');
     } finally {
       setLoading(false);

@@ -38,31 +38,29 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
-  alterarSituacaoEmpresaSaas,
-  atualizarEmpresaSaasAvancado,
+  atualizarEmpresaSaas,
   buildWhatsAppAccessMessage,
   cancelarFaturaSaas,
   criarFaturaSaas,
   EmpresaOwnerAdmin,
-  excluirEmpresaLogicaSaas,
-  fetchAuditoriaEmpresaSaas,
   fetchEmpresaOwnerAdmin,
   fetchEquipeEmpresaSaas,
+  fetchSaasEmpresaEventos,
   fetchSaasFaturas,
   formatCompetenciaLabel,
   formatDateDDMMYYYY,
   generateProvisionalPassword,
+  gerenciarEmpresaSaas,
   getCurrentCompetencia,
   getEmpresaPanelUrl,
   getEmpresaStoreUrl,
   maskCpfCnpj,
   maskDateDDMMYYYY,
+  normalizeStatusAssinatura,
   parseDateDDMMYYYYToISO,
   registrarPagamentoFaturaSaas,
   resetOrSetEmpresaOwnerPassword,
-  resolveStatusFinanceiro,
   resolveStatusOperacional,
-  restaurarEmpresaSaas,
   SAAS_PLAN_PRESETS,
   updateEmpresaOwnerEmail,
   verificarDependenciasEmpresaSaas,
@@ -71,12 +69,12 @@ import { sendSellerPasswordResetEmail } from '../../lib/sellerPasswordResetApi';
 import { formatarDataBR, formatBRL, getHojeLocalISO } from '../../lib/format';
 import type {
   EmpresaAtiva,
-  EmpresaStatusFinanceiro,
-  EmpresaStatusOperacional,
+  EmpresaStatusAssinatura,
+  GerenciarEmpresaSaasAcao,
   ModulosAtivos,
-  SaasAuditoriaItem,
   SaasEmpresaDependencias,
   SaasEmpresaEquipeItem,
+  SaasEmpresaEvento,
   SaasFatura,
 } from '../../types/gema';
 import { FullScreenDetailOverlay } from '../ui/FullScreenDetailOverlay';
@@ -93,11 +91,13 @@ import {
   SaasConfirmActionModal,
 } from './SaasConfirmActionModal';
 import {
+  getAssinaturaBadge,
   getAuditoriaAcaoLabel,
   getFaturaStatusMeta,
-  getFinanceiroBadge,
+  getGerenciarAcaoLabel,
   getOperacionalBadge,
   isEmpresaSoftDeleted,
+  isFaturaVencida,
   MODULE_OPTIONS_SAAS,
 } from './saasStatusMeta';
 
@@ -110,19 +110,31 @@ export type SaasDetailTabId =
   | 'configuracoes'
   | 'historico';
 
+type FaturaFilterTab = 'todas' | 'pendentes' | 'pagas' | 'vencidas' | 'historico';
+
 const DETAIL_TABS: Array<{
   id: SaasDetailTabId;
   label: string;
   icon: React.ReactNode;
 }> = [
   { id: 'visao_geral', label: 'Visão geral', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
-  { id: 'dados', label: 'Dados cadastrais', icon: <FileText className="w-3.5 h-3.5" /> },
-  { id: 'plano', label: 'Plano e assinatura', icon: <CreditCard className="w-3.5 h-3.5" /> },
-  { id: 'pagamentos', label: 'Pagamentos', icon: <Receipt className="w-3.5 h-3.5" /> },
-  { id: 'equipe', label: 'Acessos e equipe', icon: <Users className="w-3.5 h-3.5" /> },
+  { id: 'dados', label: 'Cadastro', icon: <FileText className="w-3.5 h-3.5" /> },
+  { id: 'plano', label: 'Assinatura', icon: <CreditCard className="w-3.5 h-3.5" /> },
+  { id: 'pagamentos', label: 'Faturas e pagamentos', icon: <Receipt className="w-3.5 h-3.5" /> },
+  { id: 'equipe', label: 'Equipe', icon: <Users className="w-3.5 h-3.5" /> },
   { id: 'configuracoes', label: 'Configurações', icon: <Settings2 className="w-3.5 h-3.5" /> },
-  { id: 'historico', label: 'Histórico', icon: <History className="w-3.5 h-3.5" /> },
+  { id: 'historico', label: 'Histórico administrativo', icon: <History className="w-3.5 h-3.5" /> },
 ];
+
+function renderSituacaoValue(val: string | Record<string, any> | null | undefined): string {
+  if (val === null || val === undefined || val === '') return '—';
+  if (typeof val === 'string') return val;
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
 
 function formatDateTimeBR(iso?: string | null): string {
   if (!iso) return '—';
@@ -160,18 +172,20 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
 
   // Sub-collections
   const [faturas, setFaturas] = useState<SaasFatura[]>([]);
+  const [faturaFilterTab, setFaturaFilterTab] = useState<FaturaFilterTab>('todas');
   const [loadingFaturas, setLoadingFaturas] = useState(false);
   const [equipe, setEquipe] = useState<SaasEmpresaEquipeItem[]>([]);
   const [loadingEquipe, setLoadingEquipe] = useState(false);
   const [ownerAdmin, setOwnerAdmin] = useState<EmpresaOwnerAdmin | null>(null);
-  const [auditoria, setAuditoria] = useState<SaasAuditoriaItem[]>([]);
-  const [loadingAuditoria, setLoadingAuditoria] = useState(false);
-  const [auditoriaPending, setAuditoriaPending] = useState(false);
+  const [eventos, setEventos] = useState<SaasEmpresaEvento[]>([]);
+  const [loadingEventos, setLoadingEventos] = useState(false);
+  const [eventosMissing, setEventosMissing] = useState(false);
   const [deps, setDeps] = useState<SaasEmpresaDependencias | null>(null);
   const [loadingDeps, setLoadingDeps] = useState(false);
 
   // Dados cadastrais form
   const [editNome, setEditNome] = useState('');
+  const [editSlug, setEditSlug] = useState('');
   const [editFantasia, setEditFantasia] = useState('');
   const [editRazao, setEditRazao] = useState('');
   const [editDocumento, setEditDocumento] = useState('');
@@ -192,12 +206,25 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
   const [editDiasAvaliacao, setEditDiasAvaliacao] = useState('0');
   const [editDataFimAval, setEditDataFimAval] = useState('');
   const [editProxVencBR, setEditProxVencBR] = useState('');
-  const [editStatusOp, setEditStatusOp] = useState<EmpresaStatusOperacional>('ativa');
-  const [editStatusFin, setEditStatusFin] = useState<EmpresaStatusFinanceiro>('em_dia');
+  const [editStatusAssinatura, setEditStatusAssinatura] = useState<EmpresaStatusAssinatura>('ativa');
   const [editModulos, setEditModulos] = useState<ModulosAtivos>({});
   const [savingPlano, setSavingPlano] = useState(false);
-  const [savingSituacao, setSavingSituacao] = useState(false);
+  const [savingAssinaturaStatus, setSavingAssinaturaStatus] = useState(false);
   const [savingModulos, setSavingModulos] = useState(false);
+
+  // Identidade visual, SEO, pagamentos e loja virtual
+  const [editLogoUrl, setEditLogoUrl] = useState('');
+  const [editFaviconUrl, setEditFaviconUrl] = useState('');
+  const [editCorPrimaria, setEditCorPrimaria] = useState('#4B0BDB');
+  const [editCorSecundaria, setEditCorSecundaria] = useState('#24105F');
+  const [editSeoTitulo, setEditSeoTitulo] = useState('');
+  const [editSeoDescricao, setEditSeoDescricao] = useState('');
+  const [editSeoImagemUrl, setEditSeoImagemUrl] = useState('');
+  const [editLojaDescricao, setEditLojaDescricao] = useState('');
+  const [editLojaModalidade, setEditLojaModalidade] = useState<'regional' | 'nacional'>('regional');
+  const [editLojaPersonalizacaoAtiva, setEditLojaPersonalizacaoAtiva] = useState(false);
+  const [editMetodosPagamento, setEditMetodosPagamento] = useState<Record<string, any>>({});
+  const [savingVisualLoja, setSavingVisualLoja] = useState(false);
 
   // Acesso do administrador principal
   const [editOwnerEmail, setEditOwnerEmail] = useState('');
@@ -274,17 +301,19 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
     setLoadingEquipe(false);
   }, []);
 
-  const loadAuditoria = useCallback(async (id: string) => {
-    setLoadingAuditoria(true);
-    const res = await fetchAuditoriaEmpresaSaas(id, 120);
-    setAuditoriaPending(Boolean(res.schemaPending));
+  const loadEventos = useCallback(async (id: string) => {
+    setLoadingEventos(true);
+    const res = await fetchSaasEmpresaEventos(id, 150);
+    setEventosMissing(res.tableMissing);
     if (res.error) {
-      setDetailError(extractSupabaseError(res.error, 'Erro ao carregar auditoria'));
-      setAuditoria([]);
+      setDetailError(
+        extractSupabaseError(res.error, 'Erro ao carregar histórico administrativo')
+      );
+      setEventos([]);
     } else {
-      setAuditoria(res.data);
+      setEventos(res.data);
     }
-    setLoadingAuditoria(false);
+    setLoadingEventos(false);
   }, []);
 
   const loadDeps = useCallback(async (id: string) => {
@@ -292,7 +321,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
     const res = await verificarDependenciasEmpresaSaas(id);
     if (res.error) {
       setDeps(null);
-      toast.error(res.error.message || 'Execute a migração SQL para consultar vínculos.');
+      toast.error(res.error.message || 'Não foi possível consultar vínculos desta empresa.');
     } else {
       setDeps(res.data);
     }
@@ -302,6 +331,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
   useEffect(() => {
     if (!empresa) return;
     setActiveTab(initialTab);
+    setFaturaFilterTab('todas');
     setDetailError(null);
     setOwnerFeedback(null);
     setOwnerNewPassword('');
@@ -309,6 +339,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
     setDeps(null);
 
     setEditNome(empresa.nome || '');
+    setEditSlug(empresa.slug || '');
     setEditFantasia(empresa.nome_fantasia || '');
     setEditRazao(empresa.razao_social || '');
     setEditDocumento(maskCpfCnpj(empresa.documento || ''));
@@ -327,20 +358,34 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
     setEditDiasAvaliacao(String(Number(empresa.dias_avaliacao) || 0));
     setEditDataFimAval(empresa.data_fim_avaliacao || '');
     setEditProxVencBR(formatDateDDMMYYYY(empresa.proximo_vencimento));
-    setEditStatusOp(resolveStatusOperacional(empresa));
-    setEditStatusFin(resolveStatusFinanceiro(empresa));
+    setEditStatusAssinatura(normalizeStatusAssinatura(empresa));
     setEditModulos({ ...(empresa.modulos_ativos || {}) });
+
+    setEditLogoUrl(empresa.logo_url || '');
+    setEditFaviconUrl(empresa.favicon_url || '');
+    setEditCorPrimaria(empresa.cor_primaria || '#4B0BDB');
+    setEditCorSecundaria(empresa.cor_secundaria || '#24105F');
+    setEditSeoTitulo(empresa.seo_titulo || '');
+    setEditSeoDescricao(empresa.seo_descricao || '');
+    setEditSeoImagemUrl(empresa.seo_imagem_url || '');
+    setEditLojaDescricao(empresa.loja_descricao || '');
+    setEditLojaModalidade(empresa.loja_modalidade === 'nacional' ? 'nacional' : 'regional');
+    setEditLojaPersonalizacaoAtiva(Boolean(empresa.loja_personalizacao_ativa));
+    setEditMetodosPagamento(
+      empresa.metodos_pagamento && typeof empresa.metodos_pagamento === 'object'
+        ? { ...empresa.metodos_pagamento }
+        : {}
+    );
 
     void loadFaturas(empresa.id);
     void loadEquipe(empresa.id);
-    void loadAuditoria(empresa.id);
-  }, [empresa?.id, initialTab, loadAuditoria, loadEquipe, loadFaturas]);
+    void loadEventos(empresa.id);
+  }, [empresa?.id, initialTab, loadEventos, loadEquipe, loadFaturas]);
 
-  // Keep status badges synchronized when parent refreshes empresa
+  // Keep subscription selector synchronized when parent refreshes empresa
   useEffect(() => {
     if (!empresa) return;
-    setEditStatusOp(resolveStatusOperacional(empresa));
-    setEditStatusFin(resolveStatusFinanceiro(empresa));
+    setEditStatusAssinatura(normalizeStatusAssinatura(empresa));
   }, [empresa]);
 
   const requestCriticalAction = (
@@ -365,155 +410,266 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
 
   if (!empresa) return null;
 
+  const todayISO = getHojeLocalISO();
   const currentOp = resolveStatusOperacional(empresa);
-  const currentFin = resolveStatusFinanceiro(empresa);
+  const currentAss = normalizeStatusAssinatura(empresa);
   const opBadge = getOperacionalBadge(currentOp);
-  const finBadge = getFinanceiroBadge(currentFin);
+  const assBadge = getAssinaturaBadge(currentAss);
   const softDeleted = isEmpresaSoftDeleted(empresa);
   const storeUrl = getEmpresaStoreUrl(empresa.slug);
   const panelUrl = getEmpresaPanelUrl(empresa.slug);
 
-  const faturasAtrasadas = faturas.filter((f) => {
+  const faturasPendentes = faturas.filter((f) => {
     const st = String(f.status || '').toLowerCase();
-    return (
-      st === 'atrasado' ||
-      (st === 'pendente' && f.data_vencimento && f.data_vencimento < getHojeLocalISO())
-    );
+    return st === 'pendente' && !isFaturaVencida(f, todayISO);
   });
-  const totalRecebido = faturas
-    .filter((f) => String(f.status || '').toLowerCase() === 'pago')
-    .reduce((acc, f) => acc + (Number(f.valor_recebido ?? f.valor) || 0), 0);
+  const faturasPagas = faturas.filter(
+    (f) => String(f.status || '').toLowerCase() === 'pago'
+  );
+  const faturasVencidas = faturas.filter((f) => isFaturaVencida(f, todayISO));
+  const faturasHistoricoPag = faturas
+    .filter(
+      (f) =>
+        String(f.status || '').toLowerCase() === 'pago' ||
+        Boolean(f.data_pagamento)
+    )
+    .sort((a, b) =>
+      String(b.data_pagamento || b.data_vencimento || '').localeCompare(
+        String(a.data_pagamento || a.data_vencimento || '')
+      )
+    );
+
+  const filteredFaturas = (() => {
+    switch (faturaFilterTab) {
+      case 'pendentes':
+        return faturasPendentes;
+      case 'pagas':
+        return faturasPagas;
+      case 'vencidas':
+        return faturasVencidas;
+      case 'historico':
+        return faturasHistoricoPag;
+      default:
+        return faturas;
+    }
+  })();
+
+  const totalRecebido = faturasPagas.reduce(
+    (acc, f) => acc + (Number(f.valor_recebido ?? f.valor) || 0),
+    0
+  );
   const totalEmAberto = faturas
-    .filter((f) => ['pendente', 'atrasado'].includes(String(f.status || '').toLowerCase()))
+    .filter((f) =>
+      ['pendente', 'atrasado', 'vencido'].includes(String(f.status || '').toLowerCase())
+    )
     .reduce((acc, f) => acc + (Number(f.valor) || 0), 0);
 
-  const handleLifecycleChange = (
-    label: string,
-    targetOp: EmpresaStatusOperacional | null,
-    targetFin: EmpresaStatusFinanceiro | null,
+  /**
+   * Aciona exclusivamente a RPC oficial public.gerenciar_empresa_saas.
+   * Só exibe sucesso e atualiza a tela após receber resposta confirmada do Supabase.
+   */
+  const handleGerenciarAcao = (
+    acao: GerenciarEmpresaSaasAcao,
     opts: {
+      title: string;
       description: string;
       tone: 'danger' | 'warning' | 'primary';
       requireJustification: boolean;
+      minJustificationLength?: number;
+      requireSlugConfirm?: string;
       confirmLabel: string;
     }
   ) => {
     requestCriticalAction(
       {
-        title: label,
+        title: opts.title,
         subtitle: `${empresa.nome} (${empresa.slug})`,
         description: opts.description,
         tone: opts.tone,
         requireJustification: opts.requireJustification,
-        minJustificationLength: opts.requireJustification ? 5 : 0,
+        minJustificationLength: opts.requireJustification
+          ? opts.minJustificationLength ?? 5
+          : 0,
+        requireSlugConfirm: opts.requireSlugConfirm,
         confirmLabel: opts.confirmLabel,
       },
       async (just) => {
-        const res = await alterarSituacaoEmpresaSaas({
+        setDetailError(null);
+        const res = await gerenciarEmpresaSaas({
           empresaId: empresa.id,
-          statusOperacional: targetOp,
-          statusFinanceiro: targetFin,
-          justificativa: just,
+          acao,
+          justificativa: just || null,
         });
         if (!res.ok) {
-          setDetailError(extractSupabaseError(res.error, 'Erro ao alterar situação'));
-          toast.error(res.error?.message || 'Erro ao alterar situação.');
+          const errObj = res.error || { message: res.message || 'Operação recusada.' };
+          setDetailError(
+            extractSupabaseError(
+              errObj,
+              `Erro ao executar "${getGerenciarAcaoLabel(acao)}"`
+            )
+          );
+          toast.error(res.message || `Falha ao executar "${getGerenciarAcaoLabel(acao)}".`);
           return;
         }
-        toast.success('Situação atualizada e registrada na auditoria.');
-        await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
+        toast.success(
+          res.message || `Ação "${getGerenciarAcaoLabel(acao)}" executada com sucesso.`
+        );
+        await Promise.all([onChanged(), loadEventos(empresa.id)]);
       }
     );
   };
 
-  const handleSoftDelete = () => {
-    requestCriticalAction(
-      {
-        title: 'Excluir empresa (exclusão lógica)',
-        subtitle: `${empresa.nome} (${empresa.slug})`,
-        description:
-          'A empresa será encerrada e ocultada da listagem principal, mas TODOS os dados operacionais, pedidos, vínculos financeiros e histórico de auditoria serão preservados e poderão ser restaurados posteriormente.',
-        tone: 'danger',
-        requireJustification: true,
-        minJustificationLength: 10,
-        requireSlugConfirm: empresa.slug,
-        confirmLabel: 'Confirmar Exclusão Lógica',
-      },
-      async (just) => {
-        const res = await excluirEmpresaLogicaSaas({
-          empresaId: empresa.id,
-          justificativa: just,
-        });
-        if (!res.ok) {
-          setDetailError(extractSupabaseError(res.error, 'Erro ao excluir empresa'));
-          toast.error(res.error?.message || 'Falha na exclusão lógica.');
-          return;
-        }
-        toast.success('Empresa encerrada (exclusão lógica) com dados preservados.');
-        await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
-      }
-    );
-  };
+  const handleActionAtivar = () =>
+    handleGerenciarAcao('ativar', {
+      title: 'Ativar empresa',
+      description:
+        'A situação operacional será definida como Ativa. A situação da assinatura (financeira) não será alterada automaticamente.',
+      tone: 'primary',
+      requireJustification: false,
+      confirmLabel: 'Ativar Empresa',
+    });
 
-  const handleRestore = () => {
-    requestCriticalAction(
-      {
-        title: 'Restaurar empresa',
-        subtitle: `${empresa.nome} (${empresa.slug})`,
-        description:
-          'A empresa sairá do estado de exclusão lógica e retornará em modo Offline (seguro) para conferência antes da reativação comercial.',
-        tone: 'primary',
-        requireJustification: false,
-        confirmLabel: 'Restaurar Empresa',
-      },
-      async (just) => {
-        const res = await restaurarEmpresaSaas({
-          empresaId: empresa.id,
-          justificativa: just,
-        });
-        if (!res.ok) {
-          setDetailError(extractSupabaseError(res.error, 'Erro ao restaurar empresa'));
-          toast.error(res.error?.message || 'Falha ao restaurar empresa.');
-          return;
-        }
-        toast.success('Empresa restaurada em modo Offline.');
-        await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
-      }
-    );
-  };
+  const handleActionOffline = () =>
+    handleGerenciarAcao('offline', {
+      title: 'Deixar empresa offline',
+      description:
+        'A empresa ficará temporariamente offline sem afetar o status da assinatura nem marcar como inadimplente.',
+      tone: 'warning',
+      requireJustification: false,
+      confirmLabel: 'Deixar Offline',
+    });
+
+  const handleActionSuspender = () =>
+    handleGerenciarAcao('suspender', {
+      title: 'Suspender empresa',
+      description:
+        'A operação será suspensa preservando todos os dados. A situação da assinatura permanece independente.',
+      tone: 'warning',
+      requireJustification: true,
+      minJustificationLength: 5,
+      confirmLabel: 'Confirmar Suspensão',
+    });
+
+  const handleActionBloquear = () =>
+    handleGerenciarAcao('bloquear', {
+      title: 'Bloquear empresa',
+      description:
+        'O acesso operacional será bloqueado preservando integralmente os registros. O bloqueio não altera automaticamente status_assinatura.',
+      tone: 'danger',
+      requireJustification: true,
+      minJustificationLength: 5,
+      confirmLabel: 'Confirmar Bloqueio',
+    });
+
+  const handleActionEncerrar = () =>
+    handleGerenciarAcao('encerrar', {
+      title: 'Encerrar empresa',
+      description:
+        'A operação da empresa será encerrada administrativamente sem apagar dados, pedidos, faturas ou histórico.',
+      tone: 'danger',
+      requireJustification: true,
+      minJustificationLength: 5,
+      confirmLabel: 'Confirmar Encerramento',
+    });
+
+  const handleActionExcluirLogica = () =>
+    handleGerenciarAcao('excluir', {
+      title: 'Excluir logicamente',
+      description:
+        'A empresa será arquivada (excluída logicamente) e movida para a aba Arquivadas. Nenhum dado físico será apagado e ela poderá ser restaurada posteriormente.',
+      tone: 'danger',
+      requireJustification: true,
+      minJustificationLength: 10,
+      requireSlugConfirm: empresa.slug,
+      confirmLabel: 'Confirmar Exclusão Lógica',
+    });
+
+  const handleActionRestaurar = () =>
+    handleGerenciarAcao('restaurar', {
+      title: 'Restaurar empresa',
+      description:
+        'A empresa sairá da aba Arquivadas e retornará à listagem principal de empresas, preservando todos os dados e histórico.',
+      tone: 'primary',
+      requireJustification: false,
+      confirmLabel: 'Restaurar Empresa',
+    });
+
+  const sanitizeSlugInput = (raw: string) =>
+    raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
 
   const handleSaveDados = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanNome = editNome.trim();
+    const cleanSlug = sanitizeSlugInput(editSlug);
     const cleanDomain = editDominio
       .trim()
       .replace(/^https?:\/\//i, '')
       .replace(/\/+$/, '');
+
+    if (!cleanNome) {
+      toast.error('Informe o nome da empresa.');
+      return;
+    }
+    if (!cleanSlug) {
+      toast.error('Informe um slug válido (apenas letras minúsculas, números e hífens).');
+      return;
+    }
+
+    const patch: Partial<EmpresaAtiva> = {};
+    const addIfChanged = <K extends keyof EmpresaAtiva>(
+      key: K,
+      nextVal: EmpresaAtiva[K],
+      prevVal: unknown
+    ) => {
+      const normalizedPrev = prevVal === undefined ? null : prevVal;
+      const normalizedNext = nextVal === undefined ? null : nextVal;
+      if (normalizedNext !== normalizedPrev) {
+        patch[key] = nextVal;
+      }
+    };
+
+    addIfChanged('nome', cleanNome, empresa.nome || '');
+    addIfChanged('slug', cleanSlug, empresa.slug || '');
+    addIfChanged('nome_fantasia', editFantasia.trim() || null, empresa.nome_fantasia || null);
+    addIfChanged('razao_social', editRazao.trim() || null, empresa.razao_social || null);
+    addIfChanged(
+      'documento',
+      editDocumento.replace(/\D/g, '') || null,
+      (empresa.documento || '').replace(/\D/g, '') || null
+    );
+    addIfChanged('responsavel_nome', editResponsavel.trim() || null, empresa.responsavel_nome || null);
+    addIfChanged(
+      'email_contato',
+      editEmailContato.trim().toLowerCase() || null,
+      empresa.email_contato ? empresa.email_contato.trim().toLowerCase() : null
+    );
+    addIfChanged('whatsapp_oficial', editWhatsapp.trim() || null, empresa.whatsapp_oficial || null);
+    addIfChanged('endereco_completo', editEndereco.trim() || null, empresa.endereco_completo || null);
+    addIfChanged('dominio_customizado', cleanDomain || null, empresa.dominio_customizado || null);
+    addIfChanged('chave_pix', editChavePix.trim() || null, empresa.chave_pix || null);
+    addIfChanged('observacoes_admin', editObsAdmin.trim() || null, empresa.observacoes_admin || null);
+
+    if (Object.keys(patch).length === 0) {
+      toast('Nenhuma alteração cadastral para salvar.', { icon: 'ℹ️' });
+      return;
+    }
+
     setSavingDados(true);
     setDetailError(null);
     try {
-      const res = await atualizarEmpresaSaasAvancado({
-        empresaId: empresa.id,
-        dados: {
-          nome: editNome.trim(),
-          nome_fantasia: editFantasia.trim() || null,
-          razao_social: editRazao.trim() || null,
-          documento: editDocumento.replace(/\D/g, '') || null,
-          responsavel_nome: editResponsavel.trim() || null,
-          email_contato: editEmailContato.trim().toLowerCase() || null,
-          whatsapp_oficial: editWhatsapp.trim() || null,
-          endereco_completo: editEndereco.trim() || null,
-          dominio_customizado: cleanDomain || null,
-          chave_pix: editChavePix.trim() || null,
-          observacoes_admin: editObsAdmin.trim() || null,
-        },
-      });
+      const res = await atualizarEmpresaSaas(empresa.id, patch);
       if (!res.ok) {
         setDetailError(extractSupabaseError(res.error, 'Erro ao salvar dados cadastrais'));
         return;
       }
-      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 6000 });
+      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 7000 });
       else toast.success('Dados cadastrais salvos!');
-      await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
+      await Promise.all([onChanged(), loadEventos(empresa.id)]);
     } finally {
       setSavingDados(false);
     }
@@ -532,90 +688,155 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
       return;
     }
     const parsedDia = editDiaVenc ? Math.min(31, Math.max(1, parseInt(editDiaVenc, 10) || 10)) : null;
+    const parsedDiasAval = Math.max(0, parseInt(editDiasAvaliacao, 10) || 0);
+
+    const patch: Partial<EmpresaAtiva> = {};
+    if ((editPlano.trim() || 'Essencial') !== (empresa.plano_nome || 'Essencial')) {
+      patch.plano_nome = editPlano.trim() || 'Essencial';
+    }
+    if (mensalidade !== (Number(empresa.valor_mensalidade) || 0)) {
+      patch.valor_mensalidade = mensalidade;
+    }
+    if (parsedDia !== (empresa.dia_vencimento ?? null)) {
+      patch.dia_vencimento = parsedDia;
+    }
+    if ((editDataInicio || null) !== (empresa.data_inicio || null)) {
+      patch.data_inicio = editDataInicio || null;
+    }
+    if (parsedDiasAval !== (Number(empresa.dias_avaliacao) || 0)) {
+      patch.dias_avaliacao = parsedDiasAval;
+    }
+    if ((editDataFimAval || null) !== (empresa.data_fim_avaliacao || null)) {
+      patch.data_fim_avaliacao = editDataFimAval || null;
+    }
+    if ((parsedProxVenc || null) !== (empresa.proximo_vencimento || null)) {
+      patch.proximo_vencimento = parsedProxVenc || null;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      toast('Nenhuma alteração de assinatura para salvar.', { icon: 'ℹ️' });
+      return;
+    }
 
     setSavingPlano(true);
     setDetailError(null);
     try {
-      const res = await atualizarEmpresaSaasAvancado({
-        empresaId: empresa.id,
-        dados: {
-          plano_nome: editPlano.trim() || 'Essencial',
-          valor_mensalidade: mensalidade,
-          dia_vencimento: parsedDia,
-          data_inicio: editDataInicio || null,
-          dias_avaliacao: Math.max(0, parseInt(editDiasAvaliacao, 10) || 0),
-          data_fim_avaliacao: editDataFimAval || null,
-          proximo_vencimento: parsedProxVenc || null,
-        },
-      });
+      const res = await atualizarEmpresaSaas(empresa.id, patch);
       if (!res.ok) {
         setDetailError(extractSupabaseError(res.error, 'Erro ao salvar plano'));
         return;
       }
-      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 6000 });
+      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 7000 });
       else toast.success('Plano e assinatura atualizados!');
-      await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
+      await Promise.all([onChanged(), loadEventos(empresa.id)]);
     } finally {
       setSavingPlano(false);
     }
   };
 
-  const handleSaveSituacaoIndependente = async () => {
-    const isCritical =
-      (editStatusOp !== currentOp &&
-        ['bloqueada', 'suspensa', 'encerrada'].includes(editStatusOp)) ||
-      (editStatusFin !== currentFin && editStatusFin === 'cancelada');
-
-    if (isCritical) {
-      handleLifecycleChange(
-        'Confirmar alteração de situação',
-        editStatusOp,
-        editStatusFin,
-        {
-          description: `Você está alterando a situação de "${empresa.nome}" para Operacional: ${getOperacionalBadge(editStatusOp).label} e Financeira: ${getFinanceiroBadge(editStatusFin).label}. Todos os dados da empresa permanecem preservados.`,
-          tone: editStatusOp === 'bloqueada' || editStatusOp === 'encerrada' ? 'danger' : 'warning',
-          requireJustification: true,
-          confirmLabel: 'Confirmar Alteração',
-        }
-      );
+  const handleSaveAssinaturaStatus = async () => {
+    if (editStatusAssinatura === normalizeStatusAssinatura(empresa)) {
+      toast('A situação da assinatura já está com este valor.', { icon: 'ℹ️' });
       return;
     }
-
-    setSavingSituacao(true);
+    setSavingAssinaturaStatus(true);
+    setDetailError(null);
     try {
-      const res = await alterarSituacaoEmpresaSaas({
-        empresaId: empresa.id,
-        statusOperacional: editStatusOp,
-        statusFinanceiro: editStatusFin,
+      const res = await atualizarEmpresaSaas(empresa.id, {
+        status_assinatura: editStatusAssinatura,
       });
       if (!res.ok) {
-        setDetailError(extractSupabaseError(res.error, 'Erro ao alterar situação'));
+        setDetailError(
+          extractSupabaseError(res.error, 'Erro ao atualizar status da assinatura')
+        );
         return;
       }
-      toast.success('Situações operacional e financeira atualizadas!');
-      await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
+      toast.success('Situação da assinatura atualizada!');
+      await Promise.all([onChanged(), loadEventos(empresa.id)]);
     } finally {
-      setSavingSituacao(false);
+      setSavingAssinaturaStatus(false);
     }
   };
 
   const handleSaveModulos = async () => {
     setSavingModulos(true);
+    setDetailError(null);
     try {
-      const res = await atualizarEmpresaSaasAvancado({
-        empresaId: empresa.id,
-        dados: { modulos_ativos: editModulos },
-        justificativa: 'Atualização de módulos liberados',
+      const res = await atualizarEmpresaSaas(empresa.id, {
+        modulos_ativos: editModulos,
       });
       if (!res.ok) {
         setDetailError(extractSupabaseError(res.error, 'Erro ao salvar módulos'));
         return;
       }
-      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 6000 });
+      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 7000 });
       else toast.success('Módulos da empresa atualizados!');
-      await Promise.all([onChanged(), loadAuditoria(empresa.id)]);
+      await Promise.all([onChanged(), loadEventos(empresa.id)]);
     } finally {
       setSavingModulos(false);
+    }
+  };
+
+  const handleSaveVisualLoja = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const patch: Partial<EmpresaAtiva> = {};
+    const addStr = <K extends keyof EmpresaAtiva>(
+      key: K,
+      next: string,
+      prev?: string | null
+    ) => {
+      const cleanNext = next.trim() || null;
+      const cleanPrev = (prev || '').trim() || null;
+      if (cleanNext !== cleanPrev) {
+        patch[key] = cleanNext as EmpresaAtiva[K];
+      }
+    };
+
+    addStr('logo_url', editLogoUrl, empresa.logo_url);
+    addStr('favicon_url', editFaviconUrl, empresa.favicon_url);
+    addStr('cor_primaria', editCorPrimaria, empresa.cor_primaria);
+    addStr('cor_secundaria', editCorSecundaria, empresa.cor_secundaria);
+    addStr('seo_titulo', editSeoTitulo, empresa.seo_titulo);
+    addStr('seo_descricao', editSeoDescricao, empresa.seo_descricao);
+    addStr('seo_imagem_url', editSeoImagemUrl, empresa.seo_imagem_url);
+    addStr('loja_descricao', editLojaDescricao, empresa.loja_descricao);
+
+    const prevModalidade = empresa.loja_modalidade === 'nacional' ? 'nacional' : 'regional';
+    if (editLojaModalidade !== prevModalidade) {
+      patch.loja_modalidade = editLojaModalidade;
+    }
+    if (editLojaPersonalizacaoAtiva !== Boolean(empresa.loja_personalizacao_ativa)) {
+      patch.loja_personalizacao_ativa = editLojaPersonalizacaoAtiva;
+    }
+
+    const prevMetodos =
+      empresa.metodos_pagamento && typeof empresa.metodos_pagamento === 'object'
+        ? empresa.metodos_pagamento
+        : {};
+    if (JSON.stringify(editMetodosPagamento) !== JSON.stringify(prevMetodos)) {
+      patch.metodos_pagamento = editMetodosPagamento;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      toast('Nenhuma alteração de identidade visual ou loja para salvar.', { icon: 'ℹ️' });
+      return;
+    }
+
+    setSavingVisualLoja(true);
+    setDetailError(null);
+    try {
+      const res = await atualizarEmpresaSaas(empresa.id, patch);
+      if (!res.ok) {
+        setDetailError(
+          extractSupabaseError(res.error, 'Erro ao salvar identidade visual e configurações da loja')
+        );
+        return;
+      }
+      if (res.warning) toast(res.warning, { icon: '⚠️', duration: 7000 });
+      else toast.success('Identidade visual e configurações da loja salvas!');
+      await Promise.all([onChanged(), loadEventos(empresa.id)]);
+    } finally {
+      setSavingVisualLoja(false);
     }
   };
 
@@ -645,7 +866,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
       }
       toast.success('Cobrança gerada com sucesso!');
       setIsNewInvoiceOpen(false);
-      await Promise.all([loadFaturas(empresa.id), loadAuditoria(empresa.id), onChanged()]);
+      await Promise.all([loadFaturas(empresa.id), loadEventos(empresa.id), onChanged()]);
     } finally {
       setCreatingInvoice(false);
     }
@@ -679,7 +900,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
       }
       toast.success('Pagamento manual registrado!');
       setPayingFatura(null);
-      await Promise.all([loadFaturas(empresa.id), loadAuditoria(empresa.id), onChanged()]);
+      await Promise.all([loadFaturas(empresa.id), loadEventos(empresa.id), onChanged()]);
     } finally {
       setPayingSubmitting(false);
     }
@@ -691,7 +912,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
         title: 'Cancelar cobrança',
         subtitle: `${formatCompetenciaLabel(fat.competencia)} · ${formatBRL(fat.valor)}`,
         description:
-          'A cobrança será marcada como cancelada e permanecerá registrada no histórico financeiro. Depois disso, será possível gerar nova cobrança para a mesma competência se necessário.',
+          'A cobrança será marcada como cancelada e permanecerá registrada no histórico financeiro.',
         tone: 'warning',
         requireJustification: true,
         minJustificationLength: 5,
@@ -705,7 +926,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
           return;
         }
         toast.success('Cobrança cancelada.');
-        await Promise.all([loadFaturas(empresa.id), loadAuditoria(empresa.id), onChanged()]);
+        await Promise.all([loadFaturas(empresa.id), loadEventos(empresa.id), onChanged()]);
       }
     );
   };
@@ -820,7 +1041,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
         headerTone="gradient"
         icon={<Building2 className="w-4 h-4" />}
         title={empresa.nome}
-        subtitle={`Slug: ${empresa.slug} · Plano: ${empresa.plano_nome || 'Essencial'} · ${opBadge.label} / ${finBadge.label}`}
+        subtitle={`Slug: ${empresa.slug} · Operacional: ${opBadge.label} · Assinatura: ${assBadge.label}`}
       >
         <div className="space-y-4">
           <SupabaseErrorAlert
@@ -831,8 +1052,9 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
           {softDeleted && (
             <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <strong>Empresa excluída logicamente</strong> em{' '}
+                <strong>Empresa arquivada (exclusão lógica)</strong> em{' '}
                 {formatDateTimeBR(empresa.excluida_em)}.
+                {empresa.excluida_por && ` Por: ${empresa.excluida_por}.`}
                 {empresa.motivo_exclusao && ` Motivo: ${empresa.motivo_exclusao}`}
               </div>
               <Button
@@ -840,7 +1062,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                 variant="outline"
                 size="sm"
                 leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
-                onClick={handleRestore}
+                onClick={handleActionRestaurar}
               >
                 Restaurar
               </Button>
@@ -869,7 +1091,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
           {/* ================= 1. VISÃO GERAL ================= */}
           {activeTab === 'visao_geral' && (
             <div className="space-y-3">
-              {/* Situações independentes */}
+              {/* Situações estritamente separadas */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-4 rounded-2xl bg-surface border border-border space-y-1.5">
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
@@ -883,27 +1105,62 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                     </span>
                   </div>
                   <p className="text-[11px] text-muted">{opBadge.description}</p>
+                  {(empresa.motivo_bloqueio || empresa.justificativa_status || empresa.status_alterado_em) && (
+                    <div className="mt-2 pt-2 border-t border-border/70 text-[11px] space-y-0.5 text-muted">
+                      {empresa.motivo_bloqueio && (
+                        <p>
+                          <strong className="text-ink">Motivo do bloqueio:</strong>{' '}
+                          {empresa.motivo_bloqueio}
+                        </p>
+                      )}
+                      {empresa.justificativa_status && (
+                        <p>
+                          <strong className="text-ink">Justificativa:</strong>{' '}
+                          {empresa.justificativa_status}
+                        </p>
+                      )}
+                      {empresa.status_alterado_em && (
+                        <p>
+                          <strong className="text-ink">Alterado em:</strong>{' '}
+                          {formatDateTimeBR(empresa.status_alterado_em)}
+                          {empresa.status_alterado_por ? ` · por ${empresa.status_alterado_por}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-4 rounded-2xl bg-surface border border-border space-y-1.5">
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-                    Situação financeira (assinatura)
+                    Situação da assinatura (financeira)
                   </p>
                   <div className="flex items-center gap-2">
                     <span
-                      className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${finBadge.className}`}
+                      className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${assBadge.className}`}
                     >
-                      {finBadge.label}
+                      {assBadge.label}
                     </span>
                   </div>
-                  <p className="text-[11px] text-muted">{finBadge.description}</p>
+                  <p className="text-[11px] text-muted">{assBadge.description}</p>
+                  <div className="mt-2 pt-2 border-t border-border/70 text-[11px] space-y-0.5 text-muted">
+                    <p>
+                      <strong className="text-ink">Cadastrada em:</strong>{' '}
+                      {empresa.created_at ? formatDateTimeBR(empresa.created_at) : '—'}
+                    </p>
+                    <p>
+                      <strong className="text-ink">Próximo vencimento:</strong>{' '}
+                      {empresa.proximo_vencimento
+                        ? formatDateDDMMYYYY(empresa.proximo_vencimento)
+                        : '—'}
+                    </p>
+                  </div>
                 </div>
               </div>
 
               {/* KPIs da empresa */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="p-3 rounded-xl bg-surface border border-border">
-                  <p className="text-[10px] font-semibold uppercase text-muted">Mensalidade</p>
+                  <p className="text-[10px] font-semibold uppercase text-muted">Valor mensal</p>
                   <p className="mt-1 text-lg font-bold font-mono-num text-ink">
                     {formatBRL(Number(empresa.valor_mensalidade) || 0)}
                   </p>
@@ -921,19 +1178,28 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-surface border border-border">
-                  <p className="text-[10px] font-semibold uppercase text-muted">Equipe / Atrasos</p>
+                  <p className="text-[10px] font-semibold uppercase text-muted">Equipe / Vencidas</p>
                   <p className="mt-1 text-lg font-bold font-mono-num text-ink">
                     {equipe.length} ·{' '}
-                    <span className={faturasAtrasadas.length > 0 ? 'text-rose-600' : 'text-muted'}>
-                      {faturasAtrasadas.length}
+                    <span className={faturasVencidas.length > 0 ? 'text-rose-600' : 'text-muted'}>
+                      {faturasVencidas.length}
                     </span>
                   </p>
                 </div>
               </div>
 
-              {/* Ações administrativas rápidas */}
+              {/* Ações administrativas via public.gerenciar_empresa_saas */}
               <div className="p-4 rounded-2xl bg-surface border border-border space-y-3">
-                <p className="text-xs font-bold text-ink">Ações administrativas</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-ink">Ações administrativas</p>
+                    <p className="text-[11px] text-muted">
+                      Operações executadas diretamente no banco via{' '}
+                      <code className="font-mono">gerenciar_empresa_saas</code> sem alterar{' '}
+                      <code className="font-mono">status_assinatura</code> automaticamente.
+                    </p>
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
@@ -953,7 +1219,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                     leftIcon={<FileText className="w-3.5 h-3.5" />}
                     onClick={() => setActiveTab('dados')}
                   >
-                    Editar empresa
+                    Editar cadastro
                   </Button>
 
                   {!softDeleted && currentOp !== 'ativa' && (
@@ -968,23 +1234,9 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                           <PlayCircle className="w-3.5 h-3.5 text-emerald-600" />
                         )
                       }
-                      onClick={() =>
-                        handleLifecycleChange(
-                          currentOp === 'bloqueada' ? 'Desbloquear empresa' : 'Reativar empresa',
-                          'ativa',
-                          null,
-                          {
-                            description:
-                              'O acesso ao painel e à loja pública será restaurado imediatamente sem reconstruir ou alterar dados existentes.',
-                            tone: 'primary',
-                            requireJustification: false,
-                            confirmLabel:
-                              currentOp === 'bloqueada' ? 'Desbloquear' : 'Reativar',
-                          }
-                        )
-                      }
+                      onClick={handleActionAtivar}
                     >
-                      {currentOp === 'bloqueada' ? 'Desbloquear' : 'Reativar / Ativar'}
+                      Ativar
                     </Button>
                   )}
 
@@ -994,37 +1246,9 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                       size="sm"
                       variant="outline"
                       leftIcon={<PowerOff className="w-3.5 h-3.5 text-slate-600" />}
-                      onClick={() =>
-                        handleLifecycleChange('Colocar empresa offline', 'offline', null, {
-                          description:
-                            'A loja ficará temporariamente offline sem alterar a situação financeira (a empresa não será marcada como inadimplente).',
-                          tone: 'warning',
-                          requireJustification: false,
-                          confirmLabel: 'Colocar Offline',
-                        })
-                      }
+                      onClick={handleActionOffline}
                     >
-                      Colocar offline
-                    </Button>
-                  )}
-
-                  {!softDeleted && currentOp !== 'suspensa' && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      leftIcon={<PauseCircle className="w-3.5 h-3.5 text-amber-600" />}
-                      onClick={() =>
-                        handleLifecycleChange('Suspender empresa', 'suspensa', null, {
-                          description:
-                            'A operação será pausada e pedidos públicos bloqueados. Todos os registros permanecem preservados.',
-                          tone: 'warning',
-                          requireJustification: true,
-                          confirmLabel: 'Suspender',
-                        })
-                      }
-                    >
-                      Suspender
+                      Deixar offline
                     </Button>
                   )}
 
@@ -1034,37 +1258,33 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                       size="sm"
                       variant="outline"
                       leftIcon={<Lock className="w-3.5 h-3.5 text-rose-600" />}
-                      onClick={() =>
-                        handleLifecycleChange('Bloquear empresa', 'bloqueada', null, {
-                          description:
-                            'Acesso e checkout público serão bloqueados. Nenhum dado será apagado e o desbloqueio restaura tudo imediatamente.',
-                          tone: 'danger',
-                          requireJustification: true,
-                          confirmLabel: 'Bloquear Empresa',
-                        })
-                      }
+                      onClick={handleActionBloquear}
                     >
                       Bloquear
                     </Button>
                   )}
 
-                  {!softDeleted && currentFin !== 'cancelada' && (
+                  {!softDeleted && currentOp !== 'suspensa' && (
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      leftIcon={<Ban className="w-3.5 h-3.5 text-rose-600" />}
-                      onClick={() =>
-                        handleLifecycleChange('Cancelar assinatura', null, 'cancelada', {
-                          description:
-                            'A situação financeira será alterada para Cancelada. O histórico de cobranças e os dados permanecem intactos.',
-                          tone: 'danger',
-                          requireJustification: true,
-                          confirmLabel: 'Cancelar Assinatura',
-                        })
-                      }
+                      leftIcon={<PauseCircle className="w-3.5 h-3.5 text-amber-600" />}
+                      onClick={handleActionSuspender}
                     >
-                      Cancelar assinatura
+                      Suspender
+                    </Button>
+                  )}
+
+                  {!softDeleted && currentOp !== 'encerrada' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      leftIcon={<Ban className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300" />}
+                      onClick={handleActionEncerrar}
+                    >
+                      Encerrar
                     </Button>
                   )}
 
@@ -1074,7 +1294,7 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                       size="sm"
                       variant="outline"
                       leftIcon={<RotateCcw className="w-3.5 h-3.5 text-emerald-600" />}
-                      onClick={handleRestore}
+                      onClick={handleActionRestaurar}
                     >
                       Restaurar
                     </Button>
@@ -1084,9 +1304,9 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                       size="sm"
                       variant="danger"
                       leftIcon={<Trash2 className="w-3.5 h-3.5" />}
-                      onClick={handleSoftDelete}
+                      onClick={handleActionExcluirLogica}
                     >
-                      Excluir empresa
+                      Excluir logicamente
                     </Button>
                   )}
                 </div>
@@ -1159,6 +1379,19 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                     onChange={(e) => setEditNome(e.target.value)}
                     className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
                   />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted">Slug da loja (subdomínio) *</label>
+                  <input
+                    required
+                    type="text"
+                    value={editSlug}
+                    onChange={(e) => setEditSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
+                    className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm font-mono text-ink outline-none focus:border-primary"
+                  />
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                    Alterar o slug muda o endereço da loja pública e do painel.
+                  </p>
                 </div>
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-muted">Nome fantasia</label>
@@ -1374,66 +1607,55 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
               <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-3">
                 <div>
                   <h3 className="text-sm font-bold text-ink">
-                    Situação operacional e financeira (independentes)
+                    Situação da assinatura (independente do status operacional)
                   </h3>
                   <p className="text-[11px] text-muted">
-                    Uma empresa offline não é considerada inadimplente. Alterações críticas exigem
-                    confirmação e justificativa auditada.
+                    Este campo controla apenas a condição comercial/financeira (
+                    <code className="font-mono">status_assinatura</code>). Bloqueios, suspensões e
+                    modo offline são geridos na aba <strong>Visão geral</strong> via{' '}
+                    <code className="font-mono">gerenciar_empresa_saas</code> sem alterar este campo.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">Situação operacional</label>
+                <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                  <div className="space-y-1 flex-1 sm:max-w-xs">
+                    <label className="text-[11px] font-semibold text-muted">
+                      Situação da assinatura
+                    </label>
                     <select
-                      value={editStatusOp}
-                      onChange={(e) => setEditStatusOp(e.target.value as EmpresaStatusOperacional)}
+                      value={editStatusAssinatura}
+                      onChange={(e) =>
+                        setEditStatusAssinatura(e.target.value as EmpresaStatusAssinatura)
+                      }
                       className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
                     >
+                      <option value="teste">Em teste</option>
                       <option value="ativa">Ativa</option>
-                      <option value="offline">Offline</option>
-                      <option value="suspensa">Suspensa</option>
-                      <option value="bloqueada">Bloqueada</option>
-                      <option value="encerrada">Encerrada</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-muted">Situação financeira</label>
-                    <select
-                      value={editStatusFin}
-                      onChange={(e) => setEditStatusFin(e.target.value as EmpresaStatusFinanceiro)}
-                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-sm text-ink outline-none focus:border-primary"
-                    >
-                      <option value="em_avaliacao">Em avaliação</option>
-                      <option value="em_dia">Em dia</option>
-                      <option value="pendente">Pendente</option>
+                      <option value="atrasada">Atrasada</option>
                       <option value="inadimplente">Inadimplente</option>
                       <option value="cancelada">Cancelada</option>
                     </select>
                   </div>
-                </div>
-                <div className="flex justify-end">
                   <Button
                     type="button"
                     variant="primary"
-                    loading={savingSituacao}
-                    disabled={editStatusOp === currentOp && editStatusFin === currentFin}
-                    onClick={() => void handleSaveSituacaoIndependente()}
+                    loading={savingAssinaturaStatus}
+                    disabled={editStatusAssinatura === currentAss}
+                    onClick={() => void handleSaveAssinaturaStatus()}
                   >
-                    Aplicar Situações
+                    Salvar Assinatura
                   </Button>
                 </div>
               </div>
             </div>
           )}
 
-          {/* ================= 4. PAGAMENTOS ================= */}
+          {/* ================= 4. FATURAS E PAGAMENTOS ================= */}
           {activeTab === 'pagamentos' && (
             <div className="space-y-3">
               <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/50 text-[11px] text-blue-900 dark:text-blue-200 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  <strong>Baixa manual ativa.</strong> A estrutura de cobranças está preparada para
-                  integração futura com gateway de pagamento (campos de provedor, ID e status no banco),
-                  sem simulação de pagamentos automáticos.
+                  <strong>Dados reais de <code className="font-mono">public.saas_faturas</code>.</strong>{' '}
+                  Sem cobrança paralela: baixa manual registrada diretamente na tabela existente.
                 </span>
                 <Button
                   type="button"
@@ -1454,15 +1676,41 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                 </Button>
               </div>
 
+              {/* Sub-filtros de faturas */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'todas', label: `Todas (${faturas.length})` },
+                    { id: 'pendentes', label: `Faturas pendentes (${faturasPendentes.length})` },
+                    { id: 'pagas', label: `Faturas pagas (${faturasPagas.length})` },
+                    { id: 'vencidas', label: `Faturas vencidas (${faturasVencidas.length})` },
+                    { id: 'historico', label: `Histórico de pagamentos (${faturasHistoricoPag.length})` },
+                  ] as Array<{ id: FaturaFilterTab; label: string }>
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setFaturaFilterTab(sub.id)}
+                    className={`h-8 px-3 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                      faturaFilterTab === sub.id
+                        ? 'gema-gradient text-white border-transparent'
+                        : 'bg-surface border-border text-muted hover:text-ink hover:border-primary/40'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="rounded-2xl bg-surface border border-border overflow-hidden">
                 {loadingFaturas ? (
                   <div className="p-4 space-y-2">
                     <SkeletonBlock className="h-12 w-full rounded-lg" />
                     <SkeletonBlock className="h-12 w-full rounded-lg" />
                   </div>
-                ) : faturas.length === 0 ? (
+                ) : filteredFaturas.length === 0 ? (
                   <div className="p-6 text-center text-sm text-muted">
-                    Nenhuma cobrança registrada para esta empresa.
+                    Nenhum registro encontrado para este filtro.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -1480,16 +1728,12 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border">
-                        {faturas.map((fat) => {
+                        {filteredFaturas.map((fat) => {
                           const meta = getFaturaStatusMeta(fat.status);
                           const st = String(fat.status || '').toLowerCase();
                           const isPaid = st === 'pago';
                           const isCancelled = st === 'cancelado';
-                          const isLate =
-                            st === 'atrasado' ||
-                            (st === 'pendente' &&
-                              fat.data_vencimento &&
-                              fat.data_vencimento < getHojeLocalISO());
+                          const isLate = isFaturaVencida(fat, todayISO);
 
                           return (
                             <tr key={fat.id} className="hover:bg-surface-2/40">
@@ -1807,6 +2051,178 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                 </div>
               </div>
 
+              {/* Identidade visual, SEO, pagamentos e loja virtual */}
+              <form
+                onSubmit={(e) => void handleSaveVisualLoja(e)}
+                className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-4"
+              >
+                <div>
+                  <h3 className="text-sm font-bold text-ink">
+                    Identidade visual, SEO, pagamentos e loja virtual
+                  </h3>
+                  <p className="text-[11px] text-muted">
+                    Somente os campos alterados serão enviados para o banco de dados desta empresa.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">URL do Logo</label>
+                    <input
+                      type="text"
+                      value={editLogoUrl}
+                      onChange={(e) => setEditLogoUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">URL do Favicon</label>
+                    <input
+                      type="text"
+                      value={editFaviconUrl}
+                      onChange={(e) => setEditFaviconUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">Cor primária</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(editCorPrimaria) ? editCorPrimaria : '#4B0BDB'}
+                        onChange={(e) => setEditCorPrimaria(e.target.value)}
+                        className="h-9 w-12 rounded-lg border border-border bg-surface-2 cursor-pointer"
+                      />
+                      <input
+                        type="text"
+                        value={editCorPrimaria}
+                        onChange={(e) => setEditCorPrimaria(e.target.value)}
+                        className="flex-1 h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">Cor secundária</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(editCorSecundaria) ? editCorSecundaria : '#24105F'}
+                        onChange={(e) => setEditCorSecundaria(e.target.value)}
+                        className="h-9 w-12 rounded-lg border border-border bg-surface-2 cursor-pointer"
+                      />
+                      <input
+                        type="text"
+                        value={editCorSecundaria}
+                        onChange={(e) => setEditCorSecundaria(e.target.value)}
+                        className="flex-1 h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">Título SEO</label>
+                    <input
+                      type="text"
+                      value={editSeoTitulo}
+                      onChange={(e) => setEditSeoTitulo(e.target.value)}
+                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">URL da Imagem de Capa / SEO</label>
+                    <input
+                      type="text"
+                      value={editSeoImagemUrl}
+                      onChange={(e) => setEditSeoImagemUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-muted">Descrição SEO</label>
+                    <textarea
+                      rows={2}
+                      value={editSeoDescricao}
+                      onChange={(e) => setEditSeoDescricao(e.target.value)}
+                      className="w-full p-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink resize-none outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-muted">Descrição da loja virtual</label>
+                    <textarea
+                      rows={2}
+                      value={editLojaDescricao}
+                      onChange={(e) => setEditLojaDescricao(e.target.value)}
+                      className="w-full p-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink resize-none outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-muted">Modalidade da loja</label>
+                    <select
+                      value={editLojaModalidade}
+                      onChange={(e) =>
+                        setEditLojaModalidade(e.target.value === 'nacional' ? 'nacional' : 'regional')
+                      }
+                      className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-xs text-ink outline-none focus:border-primary"
+                    >
+                      <option value="regional">Regional (bairros / entrega local)</option>
+                      <option value="nacional">Nacional (CEP / envio)</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end">
+                    <label className="flex items-center gap-2 h-9 px-3 w-full rounded-lg bg-surface-2 border border-border cursor-pointer text-xs text-ink">
+                      <input
+                        type="checkbox"
+                        checked={editLojaPersonalizacaoAtiva}
+                        onChange={(e) => setEditLojaPersonalizacaoAtiva(e.target.checked)}
+                        className="w-4 h-4 accent-primary rounded"
+                      />
+                      <span>Personalização da loja ativa</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-[11px] font-semibold text-muted block">
+                    Métodos de pagamento habilitados
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {[
+                      { key: 'pix', label: 'PIX' },
+                      { key: 'dinheiro', label: 'Dinheiro' },
+                      { key: 'cartao_credito', label: 'Cartão Crédito' },
+                      { key: 'cartao_debito', label: 'Cartão Débito' },
+                      { key: 'crediario', label: 'Crediário / Fiado' },
+                    ].map((pm) => (
+                      <label
+                        key={pm.key}
+                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-surface-2 border border-border cursor-pointer text-xs text-ink"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={editMetodosPagamento[pm.key] !== false}
+                          onChange={(e) =>
+                            setEditMetodosPagamento((prev) => ({
+                              ...prev,
+                              [pm.key]: e.target.checked,
+                            }))
+                          }
+                          className="w-4 h-4 accent-primary rounded"
+                        />
+                        <span>{pm.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <Button type="submit" variant="gradient" loading={savingVisualLoja}>
+                    Salvar Visual e Loja
+                  </Button>
+                </div>
+              </form>
+
               {/* Governança de exclusão e verificação de dependências */}
               <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-rose-200 dark:border-rose-900/50 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1886,9 +2302,9 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                       size="sm"
                       variant="outline"
                       leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
-                      onClick={handleRestore}
+                      onClick={handleActionRestaurar}
                     >
-                      Restaurar empresa
+                      Restaurar
                     </Button>
                   ) : (
                     <Button
@@ -1896,9 +2312,9 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
                       size="sm"
                       variant="danger"
                       leftIcon={<Trash2 className="w-3.5 h-3.5" />}
-                      onClick={handleSoftDelete}
+                      onClick={handleActionExcluirLogica}
                     >
-                      Executar exclusão lógica
+                      Excluir logicamente
                     </Button>
                   )}
                 </div>
@@ -1906,67 +2322,74 @@ export const SaasCompanyDetailOverlay: React.FC<SaasCompanyDetailOverlayProps> =
             </div>
           )}
 
-          {/* ================= 7. HISTÓRICO DE ATIVIDADES ================= */}
+          {/* ================= 7. HISTÓRICO ADMINISTRATIVO (SOMENTE LEITURA) ================= */}
           {activeTab === 'historico' && (
             <div className="rounded-2xl bg-surface border border-border overflow-hidden">
-              <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Activity className="w-4 h-4 text-primary" />
                   <h3 className="text-xs font-bold text-ink">
-                    Trilha de auditoria imutável ({auditoria.length})
+                    Histórico administrativo imutável ({eventos.length})
                   </h3>
                 </div>
+                <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded bg-surface-2 border border-border text-muted">
+                  Somente leitura · public.saas_empresa_eventos
+                </span>
               </div>
-              {auditoriaPending ? (
+              {eventosMissing ? (
                 <div className="p-6 text-center text-xs text-muted">
-                  Execute <code className="font-mono">supabase_migracao_saas_gestao_empresas.sql</code>{' '}
-                  no Supabase SQL Editor para ativar a tabela imutável{' '}
-                  <code className="font-mono">saas_empresas_auditoria</code>.
+                  A tabela <code className="font-mono">public.saas_empresa_eventos</code> não foi
+                  encontrada ou não está acessível para este usuário.
                 </div>
-              ) : loadingAuditoria ? (
+              ) : loadingEventos ? (
                 <div className="p-4 space-y-2">
                   <SkeletonBlock className="h-14 w-full rounded-lg" />
                   <SkeletonBlock className="h-14 w-full rounded-lg" />
                 </div>
-              ) : auditoria.length === 0 ? (
+              ) : eventos.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted">
-                  Nenhuma atividade administrativa registrada ainda para esta empresa.
+                  Nenhum evento administrativo registrado ainda para esta empresa.
                 </div>
               ) : (
                 <div className="divide-y divide-border">
-                  {auditoria.map((item) => (
-                    <div key={item.id} className="p-3.5 space-y-1.5 text-xs">
+                  {eventos.map((item) => (
+                    <div key={item.id} className="p-3.5 space-y-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold text-ink">
                           {getAuditoriaAcaoLabel(item.acao)}
                         </span>
                         <span className="text-[11px] font-mono text-muted">
-                          {formatDateTimeBR(item.criado_em)}
+                          {formatDateTimeBR(item.data_hora)}
                         </span>
                       </div>
                       <p className="text-[11px] text-muted">
-                        Responsável: <strong className="text-ink">{item.admin_nome || 'Sistema'}</strong>
-                        {item.admin_email ? ` (${item.admin_email})` : ''}
+                        Usuário responsável:{' '}
+                        <strong className="text-ink">{item.responsavel || '—'}</strong>
+                        {item.responsavel_email &&
+                        item.responsavel_email !== item.responsavel
+                          ? ` (${item.responsavel_email})`
+                          : ''}
                       </p>
                       {item.justificativa && (
                         <p className="text-[11px] text-ink bg-surface-2 border border-border rounded-lg px-2.5 py-1.5">
                           <strong>Justificativa:</strong> {item.justificativa}
                         </p>
                       )}
-                      {(item.estado_anterior || item.estado_posterior) && (
+                      {(item.situacao_anterior !== null ||
+                        item.situacao_posterior !== null) && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] font-mono text-muted">
-                          {item.estado_anterior && (
-                            <div className="p-2 rounded bg-surface-2 border border-border/60 overflow-x-auto">
-                              <span className="font-sans font-semibold block mb-0.5">Antes</span>
-                              {JSON.stringify(item.estado_anterior)}
-                            </div>
-                          )}
-                          {item.estado_posterior && (
-                            <div className="p-2 rounded bg-surface-2 border border-border/60 overflow-x-auto">
-                              <span className="font-sans font-semibold block mb-0.5">Depois</span>
-                              {JSON.stringify(item.estado_posterior)}
-                            </div>
-                          )}
+                          <div className="p-2 rounded bg-surface-2 border border-border/60 overflow-x-auto">
+                            <span className="font-sans font-semibold block mb-0.5 text-ink/80">
+                              Situação anterior
+                            </span>
+                            {renderSituacaoValue(item.situacao_anterior)}
+                          </div>
+                          <div className="p-2 rounded bg-surface-2 border border-border/60 overflow-x-auto">
+                            <span className="font-sans font-semibold block mb-0.5 text-ink/80">
+                              Situação posterior
+                            </span>
+                            {renderSituacaoValue(item.situacao_posterior)}
+                          </div>
                         </div>
                       )}
                     </div>

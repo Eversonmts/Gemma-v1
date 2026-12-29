@@ -54,7 +54,12 @@ import {
   resolveUrlEmpresaSlug,
 } from './lib/empresaTenant';
 import { isSuperAdminUser } from './lib/permissions';
-import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
+import { ensureFreshSession, isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
+import {
+  isJwtExpiredError,
+  onSessionExpired,
+  SESSION_EXPIRED_MESSAGE,
+} from './lib/authSession';
 import { fetchAuthenticatedTeamProfile } from './lib/authProfile';
 import { ChatConversa, normalizeChatConversa } from './lib/liveChatApi';
 import {
@@ -515,12 +520,15 @@ export default function App() {
         if (!mountedRef.current) return null;
 
         if (!result.ok || !result.profile) {
+          const isExpired =
+            result.reason === 'session_expired' || isJwtExpiredError(result.error);
           await supabase.auth.signOut().catch(() => {});
           if (!mountedRef.current) return null;
           clearModalsAndSessionUser();
-          const msg =
-            result.message ||
-            'Não foi possível validar seu perfil interno na equipe. Acesso bloqueado.';
+          const msg = isExpired
+            ? SESSION_EXPIRED_MESSAGE
+            : result.message ||
+              'Não foi possível validar seu perfil interno na equipe. Acesso bloqueado.';
           setAuthErrorMsg(msg);
           setAuthSupabaseError(
             result.error ? extractSupabaseError(result.error, msg) : null
@@ -556,12 +564,20 @@ export default function App() {
         }
         return result.profile;
       } catch (err: any) {
+        const isExpired = isJwtExpiredError(err);
         await supabase.auth.signOut().catch(() => {});
         if (!mountedRef.current) return null;
         clearModalsAndSessionUser();
-        setAuthErrorMsg('Erro ao validar perfil interno na equipe. Acesso bloqueado.');
+        setAuthErrorMsg(
+          isExpired
+            ? SESSION_EXPIRED_MESSAGE
+            : 'Erro ao validar perfil interno na equipe. Acesso bloqueado.'
+        );
         setAuthSupabaseError(
-          extractSupabaseError(err, 'Erro ao consultar perfil interno')
+          extractSupabaseError(
+            err,
+            isExpired ? SESSION_EXPIRED_MESSAGE : 'Erro ao consultar perfil interno'
+          )
         );
         return null;
       }
@@ -746,16 +762,20 @@ export default function App() {
     let active = true;
     const refreshInternalProfile = async () => {
       try {
-        const { data } = await supabase.auth.getSession();
+        const sessionCheck = await ensureFreshSession({ notifyOnExpire: true });
         if (!active) return;
-        if (!data.session?.user?.id) {
-          clearModalsAndSessionUser();
+        if (!sessionCheck.ok || !sessionCheck.session?.user?.id) {
           return;
         }
         const result = await fetchAuthenticatedTeamProfile();
         if (!active) return;
         if (result.ok && result.profile) {
           setCurrentUser(result.profile);
+        } else if (result.reason === 'session_expired') {
+          await supabase.auth.signOut().catch(() => {});
+          if (!active) return;
+          clearModalsAndSessionUser();
+          setAuthErrorMsg(SESSION_EXPIRED_MESSAGE);
         } else if (result.reason === 'not_linked' || result.reason === 'inactive') {
           await supabase.auth.signOut().catch(() => {});
           if (!active) return;
@@ -775,6 +795,34 @@ export default function App() {
     currentUser?.auth_user_id,
     clearModalsAndSessionUser,
   ]);
+
+  // Listen for centralized session expiry events from PostgREST/API calls
+  useEffect(() => {
+    const unsubscribe = onSessionExpired((message) => {
+      if (!mountedRef.current) return;
+      void supabase.auth.signOut().catch(() => {});
+      clearModalsAndSessionUser();
+      setAuthErrorMsg(message || SESSION_EXPIRED_MESSAGE);
+      setAuthSupabaseError({ message: message || SESSION_EXPIRED_MESSAGE, details: null });
+      toast.error(message || SESSION_EXPIRED_MESSAGE, { id: 'gema-session-expired' });
+    });
+    return unsubscribe;
+  }, [clearModalsAndSessionUser]);
+
+  // Proactively refresh expiring JWT when the user returns to an idle tab
+  useEffect(() => {
+    if (!currentUser?.auth_user_id || !isSupabaseConfigured) return;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      void ensureFreshSession({ notifyOnExpire: true });
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [currentUser?.auth_user_id]);
 
   const handleLogout = async () => {
     routeGps.stop({ silent: true });

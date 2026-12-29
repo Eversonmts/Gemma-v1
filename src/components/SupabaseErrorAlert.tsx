@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 
 export interface SupabaseErrorState {
   message: string;
@@ -8,6 +9,12 @@ export interface SupabaseErrorState {
 
 export function extractSupabaseError(err: any, fallback = 'Erro na operação com o Supabase'): SupabaseErrorState {
   if (!err) return { message: fallback, details: null };
+  if (isJwtExpiredError(err)) {
+    return {
+      message: SESSION_EXPIRED_MESSAGE,
+      details: err.code ? `Código: ${err.code}` : err.message || null,
+    };
+  }
   return {
     message: err.message || fallback,
     details: err.details || err.hint || null,

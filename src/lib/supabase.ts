@@ -1,4 +1,11 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { createClient, Session, SupabaseClient } from '@supabase/supabase-js';
+import {
+  emitSessionExpired,
+  isJwtExpiredError,
+  isSessionExpiringSoon,
+  resetSessionExpiredDebounce,
+  SESSION_EXPIRED_MESSAGE,
+} from './authSession';
 
 const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
 export const supabaseUrl = (metaEnv.VITE_SUPABASE_URL || '').trim();
@@ -49,6 +56,7 @@ function createUnconfiguredClient(): SupabaseClient {
     auth: {
       getSession: async () => ({ data: { session: null }, error: errObj }),
       getUser: async () => ({ data: { user: null }, error: errObj }),
+      refreshSession: async () => ({ data: { session: null, user: null }, error: errObj }),
       signInWithPassword: async () => ({
         data: { user: null, session: null },
         error: errObj,
@@ -77,12 +85,197 @@ function createUnconfiguredClient(): SupabaseClient {
   } as unknown as SupabaseClient;
 }
 
+let inFlightRefreshPromise: Promise<{
+  ok: boolean;
+  expired: boolean;
+  session: Session | null;
+  error?: unknown;
+}> | null = null;
+
+function getHeaderValue(headers: HeadersInit | undefined, name: string): string {
+  if (!headers) return '';
+  if (headers instanceof Headers) return headers.get(name) || '';
+  if (Array.isArray(headers)) {
+    const found = headers.find(([k]) => k.toLowerCase() === name.toLowerCase());
+    return found ? found[1] : '';
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return String(v ?? '');
+  }
+  return '';
+}
+
+function withUpdatedAuthHeader(headersInit: HeadersInit | undefined, token: string): Headers {
+  const next = new Headers(headersInit);
+  next.set('Authorization', `Bearer ${token}`);
+  return next;
+}
+
+/**
+ * Garante uma sessão ativa e renova o JWT no máximo uma vez por rajada
+ * quando estiver expirado ou prestes a expirar (< 60s).
+ */
+export async function ensureFreshSession(options?: {
+  forceRefresh?: boolean;
+  notifyOnExpire?: boolean;
+}): Promise<{
+  ok: boolean;
+  expired: boolean;
+  session: Session | null;
+  error?: unknown;
+}> {
+  if (!isSupabaseConfigured) {
+    return { ok: false, expired: false, session: null, error: supabaseConfigError };
+  }
+
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  const force = Boolean(options?.forceRefresh);
+  const notify = options?.notifyOnExpire !== false;
+
+  const task = (async () => {
+    try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      const currentSession = sessionData?.session ?? null;
+
+      if (sessionErr) {
+        if (isJwtExpiredError(sessionErr) && notify) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        }
+        return {
+          ok: false,
+          expired: isJwtExpiredError(sessionErr),
+          session: null,
+          error: sessionErr,
+        };
+      }
+
+      if (!currentSession) {
+        return { ok: false, expired: true, session: null };
+      }
+
+      if (!force && !isSessionExpiringSoon(currentSession.expires_at, 60)) {
+        resetSessionExpiredDebounce();
+        return { ok: true, expired: false, session: currentSession };
+      }
+
+      const { data: refreshData, error: refreshErr } = await supabase.auth.refreshSession();
+      if (refreshErr || !refreshData?.session?.access_token) {
+        if (notify) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        }
+        return {
+          ok: false,
+          expired: true,
+          session: null,
+          error: refreshErr || new Error(SESSION_EXPIRED_MESSAGE),
+        };
+      }
+
+      resetSessionExpiredDebounce();
+      return { ok: true, expired: false, session: refreshData.session };
+    } catch (err) {
+      const expired = isJwtExpiredError(err);
+      if (expired && notify) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+      }
+      return { ok: false, expired, session: null, error: err };
+    }
+  })().finally(() => {
+    inFlightRefreshPromise = null;
+  });
+
+  inFlightRefreshPromise = task;
+  return task;
+}
+
+const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
+  const response = await fetch(input, init);
+  if (response.status !== 401) {
+    return response;
+  }
+
+  const url =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+
+  // Só intercepta chamadas autenticadas ao PostgREST (nunca /auth/v1/ ou anon)
+  if (!url.includes('/rest/v1/')) {
+    return response;
+  }
+
+  const authHeader =
+    getHeaderValue(init?.headers, 'authorization') ||
+    (input instanceof Request ? input.headers.get('authorization') || '' : '');
+  const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!bearer || bearer === supabaseAnonKey) {
+    return response;
+  }
+
+  let bodyText = '';
+  try {
+    bodyText = await response.clone().text();
+  } catch {
+    bodyText = '';
+  }
+
+  let isExpired = isJwtExpiredError({ status: 401, message: bodyText });
+  if (!isExpired && bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText);
+      isExpired = isJwtExpiredError({ ...parsed, status: 401 });
+    } catch {
+      // ignora texto não JSON
+    }
+  }
+
+  if (!isExpired) {
+    return response;
+  }
+
+  const refreshResult = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
+  if (!refreshResult.ok || !refreshResult.session?.access_token) {
+    emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+    return response;
+  }
+
+  const canReplayBody = !init?.body || typeof init.body === 'string';
+  if (!canReplayBody) {
+    return response;
+  }
+
+  const retryHeaders = withUpdatedAuthHeader(
+    init?.headers || (input instanceof Request ? input.headers : undefined),
+    refreshResult.session.access_token
+  );
+
+  const retryResponse = await fetch(input, {
+    ...init,
+    headers: retryHeaders,
+  });
+
+  if (retryResponse.status === 401) {
+    emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+  }
+
+  return retryResponse;
+};
+
 export const supabase: SupabaseClient = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+      },
+      global: {
+        fetch: fetchWithJwtRecovery,
       },
     })
   : createUnconfiguredClient();

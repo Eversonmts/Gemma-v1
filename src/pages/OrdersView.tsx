@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
+import { emitSessionExpired, isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
+import { getActiveEmpresaId } from '../lib/empresaTenant';
 import {
   compareOrdersByCityAndBairro,
   extractLocalISODate,
@@ -397,17 +399,28 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
     try {
       await limparDatasPedidosAtrasados();
+      const activeEmpresaId = getActiveEmpresaId();
+      let productsQuery = supabase
+        .from('produtos')
+        .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit');
+      if (activeEmpresaId) {
+        productsQuery = productsQuery.eq('empresa_id', activeEmpresaId);
+      }
+      let clientPhonesQuery = supabase.from('clientes').select('id, telefone').limit(2000);
+      if (activeEmpresaId) {
+        clientPhonesQuery = clientPhonesQuery.eq('empresa_id', activeEmpresaId);
+      }
+
       const [ordersRes, productsRes, deliveryRes, driversRes, sellersRes, clientPhonesRes] = await Promise.all([
         fetchPedidosCompletos({
+          empresaId: activeEmpresaId,
           entregadorId: isDriver && currentUser?.id ? currentUser.id : null,
           vendedorId:
             !isDriver && restrictBySeller && currentUser?.id ? currentUser.id : null,
           orderBy: 'queue',
           limit: 1500,
         }),
-        supabase
-          .from('produtos')
-          .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit'),
+        productsQuery,
         isAdmin
           ? fetchFinanceiroResultadoEntregas()
           : Promise.resolve({ ok: true, data: [] as FinanceiroResultadoEntrega[] }),
@@ -427,8 +440,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               .eq('ativo', true)
               .order('nome', { ascending: true })
           : Promise.resolve({ data: [], error: null }),
-        supabase.from('clientes').select('id, telefone').limit(2000),
+        clientPhonesQuery,
       ]);
+
+      const expiredErr =
+        (isJwtExpiredError(ordersRes.error) && ordersRes.error) ||
+        (isJwtExpiredError(productsRes.error) && productsRes.error) ||
+        (isJwtExpiredError(clientPhonesRes.error) && clientPhonesRes.error) ||
+        null;
+
+      if (expiredErr) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        setSupabaseError(extractSupabaseError(expiredErr, SESSION_EXPIRED_MESSAGE));
+        return;
+      }
 
       if (ordersRes.error) {
         setSupabaseError(extractSupabaseError(ordersRes.error));
@@ -473,6 +498,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         setSellers([]);
       }
     } catch (err: any) {
+      if (isJwtExpiredError(err)) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+      }
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar pedidos'));
     } finally {
       hasLoadedOnceRef.current = true;

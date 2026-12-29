@@ -1,10 +1,12 @@
 import { Pedido, PedidoItem } from '../types/gema';
 import { supabase } from './supabase';
+import { isJwtExpiredError } from './authSession';
 import { getActiveEmpresaId } from './empresaTenant';
 
 export interface FetchPedidosCompletosOptions {
   vendedorId?: string | null;
   entregadorId?: string | null;
+  empresaId?: string | null;
   excludeCanceled?: boolean;
   limit?: number;
   orderBy?: 'queue' | 'created_desc' | 'delivery_desc';
@@ -35,13 +37,23 @@ export async function fetchPedidosCompletos(
   const {
     vendedorId,
     entregadorId,
+    empresaId,
     excludeCanceled = false,
     limit = 1500,
     orderBy = 'queue',
   } = options;
 
-  const applyFiltersAndOrder = (q: any, sortCol: 'ordem_rota' | 'ordem_entrega' = 'ordem_rota') => {
+  const activeEmpresaId = empresaId || getActiveEmpresaId();
+
+  const applyFiltersAndOrder = (
+    q: any,
+    sortCol: 'ordem_rota' | 'ordem_entrega' = 'ordem_rota',
+    includeEmpresaFilter = false
+  ) => {
     let query = q;
+    if (includeEmpresaFilter && activeEmpresaId) {
+      query = query.eq('empresa_id', activeEmpresaId);
+    }
     if (vendedorId) query = query.eq('vendedor_id', vendedorId);
     if (entregadorId) query = query.eq('entregador_id', entregadorId);
     if (excludeCanceled) query = query.neq('status', 'cancelado');
@@ -60,8 +72,21 @@ export async function fetchPedidosCompletos(
 
   let viewRes = await applyFiltersAndOrder(
     supabase.from('vw_pedidos_completos').select('*'),
-    'ordem_rota'
+    'ordem_rota',
+    Boolean(activeEmpresaId)
   );
+  if (
+    viewRes.error &&
+    activeEmpresaId &&
+    (String(viewRes.error.code || '') === '42703' ||
+      String(viewRes.error.message || '').toLowerCase().includes('empresa_id'))
+  ) {
+    viewRes = await applyFiltersAndOrder(
+      supabase.from('vw_pedidos_completos').select('*'),
+      'ordem_rota',
+      false
+    );
+  }
   if (
     viewRes.error &&
     orderBy === 'queue' &&
@@ -69,8 +94,14 @@ export async function fetchPedidosCompletos(
   ) {
     viewRes = await applyFiltersAndOrder(
       supabase.from('vw_pedidos_completos').select('*'),
-      'ordem_entrega'
+      'ordem_entrega',
+      false
     );
+  }
+
+  // Não mascara erro de sessão expirada com fallback para outra tabela
+  if (viewRes.error && isJwtExpiredError(viewRes.error)) {
+    return { data: [], error: viewRes.error };
   }
 
   if (!viewRes.error && viewRes.data) {
@@ -191,7 +222,6 @@ export async function fetchPedidosCompletos(
     return { data: normalized, error: null };
   }
 
-  const activeEmpresaId = getActiveEmpresaId();
   let fallbackBase = supabase
     .from('pedidos')
     .select(

@@ -1,17 +1,26 @@
 import { createClient } from '@supabase/supabase-js';
 import {
+  ensureFreshSession,
   supabase,
   supabaseAnonKey,
   supabaseUrl,
 } from './supabase';
+import {
+  emitSessionExpired,
+  isJwtExpiredError,
+  SESSION_EXPIRED_MESSAGE,
+} from './authSession';
 import type {
   EmpresaAtiva,
+  EmpresaStatusAssinatura,
   EmpresaStatusFinanceiro,
   EmpresaStatusOperacional,
+  GerenciarEmpresaSaasAcao,
   ModulosAtivos,
   SaasAuditoriaItem,
   SaasEmpresaDependencias,
   SaasEmpresaEquipeItem,
+  SaasEmpresaEvento,
   SaasFatura,
 } from '../types/gema';
 
@@ -159,16 +168,19 @@ export function parseDateDDMMYYYYToISO(br: string): string | null {
 }
 
 const EMPRESAS_SELECT_SAAS_FULL =
-  'id, created_at, updated_at, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, status_operacional, status_financeiro, valor_mensalidade, proximo_vencimento, dominio_customizado, nome_fantasia, razao_social, documento, responsavel_nome, email_contato, endereco_completo, observacoes_admin, plano_nome, data_inicio, dias_avaliacao, data_fim_avaliacao, dia_vencimento, excluida_em, excluida_por, motivo_exclusao, loja_descricao, loja_modalidade, loja_checkout_config, loja_frete_config, loja_aparencia_config, loja_personalizacao_ativa';
+  'id, created_at, updated_at, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, status_operacional, status_financeiro, motivo_bloqueio, justificativa_status, status_alterado_em, status_alterado_por, valor_mensalidade, proximo_vencimento, dominio_customizado, nome_fantasia, razao_social, documento, responsavel_nome, email_contato, endereco_completo, observacoes_admin, plano_nome, data_inicio, dias_avaliacao, data_fim_avaliacao, dia_vencimento, excluida_em, excluida_por, motivo_exclusao, loja_descricao, loja_modalidade, loja_checkout_config, loja_frete_config, loja_aparencia_config, loja_personalizacao_ativa';
+
+const EMPRESAS_SELECT_WITH_LIFECYCLE =
+  'id, created_at, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, status_operacional, motivo_bloqueio, justificativa_status, status_alterado_em, status_alterado_por, valor_mensalidade, proximo_vencimento, dominio_customizado, excluida_em, excluida_por, motivo_exclusao';
 
 const EMPRESAS_SELECT_WITH_DOMAIN =
-  'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento, dominio_customizado, loja_descricao, loja_modalidade, loja_checkout_config, loja_frete_config, loja_aparencia_config, loja_personalizacao_ativa';
+  'id, created_at, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento, dominio_customizado, loja_descricao, loja_modalidade, loja_checkout_config, loja_frete_config, loja_aparencia_config, loja_personalizacao_ativa';
 
 const EMPRESAS_SELECT_LEGACY =
-  'id, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento';
+  'id, created_at, nome, slug, logo_url, favicon_url, cor_primaria, cor_secundaria, seo_titulo, seo_descricao, seo_imagem_url, whatsapp_oficial, chave_pix, metodos_pagamento, modulos_ativos, status_assinatura, valor_mensalidade, proximo_vencimento';
 
 const SAAS_SCHEMA_COLUMN_RE =
-  /status_operacional|status_financeiro|nome_fantasia|razao_social|documento|responsavel_nome|email_contato|endereco_completo|observacoes_admin|plano_nome|data_inicio|dias_avaliacao|data_fim_avaliacao|dia_vencimento|excluida_em|excluida_por|motivo_exclusao|updated_at|valor_contratado|desconto|ajuste|valor_recebido|identificador_transacao|gateway_provedor|gateway_cobranca_id|gateway_status|atualizado_em/i;
+  /status_operacional|status_financeiro|motivo_bloqueio|justificativa_status|status_alterado_em|status_alterado_por|nome_fantasia|razao_social|documento|responsavel_nome|email_contato|endereco_completo|observacoes_admin|plano_nome|data_inicio|dias_avaliacao|data_fim_avaliacao|dia_vencimento|excluida_em|excluida_por|motivo_exclusao|updated_at|valor_contratado|desconto|ajuste|valor_recebido|identificador_transacao|gateway_provedor|gateway_cobranca_id|gateway_status|atualizado_em/i;
 
 export function isSaasRpcMissingError(err: any): boolean {
   const code = String(err?.code || '');
@@ -182,6 +194,10 @@ export function isSaasRpcMissingError(err: any): boolean {
   );
 }
 
+/**
+ * Resolve estritamente a situação operacional a partir de public.empresas.status_operacional.
+ * Nunca confunde inadimplência / atraso / teste de assinatura com status operacional.
+ */
 export function resolveStatusOperacional(emp?: Partial<EmpresaAtiva> | null): EmpresaStatusOperacional {
   if (!emp) return 'ativa';
   if (emp.excluida_em) return 'encerrada';
@@ -199,9 +215,24 @@ export function resolveStatusOperacional(emp?: Partial<EmpresaAtiva> | null): Em
   return legacy === 'bloqueada' ? 'bloqueada' : 'ativa';
 }
 
+/**
+ * Normaliza estritamente a situação da assinatura (public.empresas.status_assinatura).
+ * Nunca mistura com status_operacional.
+ */
+export function normalizeStatusAssinatura(
+  emp?: Partial<EmpresaAtiva> | null
+): EmpresaStatusAssinatura {
+  const raw = String(emp?.status_assinatura || 'ativa').toLowerCase();
+  if (raw === 'teste' || raw === 'em_avaliacao') return 'teste';
+  if (raw === 'atrasada' || raw === 'atrasado') return 'atrasada';
+  if (raw === 'inadimplente') return 'inadimplente';
+  if (raw === 'cancelada' || raw === 'cancelado') return 'cancelada';
+  if (raw === 'bloqueada') return 'bloqueada';
+  return 'ativa';
+}
+
 export function resolveStatusFinanceiro(emp?: Partial<EmpresaAtiva> | null): EmpresaStatusFinanceiro {
   if (!emp) return 'em_dia';
-  if (emp.excluida_em) return 'cancelada';
   const fin = String(emp.status_financeiro || '').toLowerCase();
   if (
     fin === 'em_avaliacao' ||
@@ -212,9 +243,10 @@ export function resolveStatusFinanceiro(emp?: Partial<EmpresaAtiva> | null): Emp
   ) {
     return fin;
   }
-  const legacy = String(emp.status_assinatura || 'ativa').toLowerCase();
-  if (legacy === 'teste') return 'em_avaliacao';
-  if (legacy === 'atrasada' || legacy === 'bloqueada') return 'inadimplente';
+  const ass = normalizeStatusAssinatura(emp);
+  if (ass === 'teste') return 'em_avaliacao';
+  if (ass === 'atrasada' || ass === 'inadimplente') return 'inadimplente';
+  if (ass === 'cancelada') return 'cancelada';
   return 'em_dia';
 }
 
@@ -306,37 +338,88 @@ export async function fetchResumoSaasEmpresas(): Promise<{
   error: any | null;
   schemaPending: boolean;
 }> {
-  const rpcRes = await supabase.rpc('rpc_saas_resumo_empresas');
-  if (!rpcRes.error && Array.isArray(rpcRes.data)) {
-    return {
-      data: (rpcRes.data as any[]).map(normalizeEmpresaRow),
-      error: null,
-      schemaPending: false,
-    };
+  const result = await fetchTodasEmpresas();
+  if (result.error) {
+    return { data: [], error: result.error, schemaPending: result.lifecyclePending };
   }
 
-  if (rpcRes.error && !isSaasRpcMissingError(rpcRes.error)) {
-    return { data: [], error: rpcRes.error, schemaPending: false };
+  // Enriquecimento opcional e somente-leitura com public.saas_faturas
+  try {
+    const faturasRes = await fetchSaasFaturas();
+    if (!faturasRes.error && Array.isArray(faturasRes.data)) {
+      const todayISO = new Date().toISOString().slice(0, 10);
+      const mapOpen = new Map<string, number>();
+      const mapLate = new Map<string, number>();
+      const mapReceived = new Map<string, number>();
+      const mapOpenAmount = new Map<string, number>();
+
+      for (const f of faturasRes.data) {
+        const eid = f.empresa_id;
+        const st = String(f.status || '').toLowerCase();
+        if (st === 'pago') {
+          mapReceived.set(
+            eid,
+            (mapReceived.get(eid) || 0) + (Number(f.valor_recebido ?? f.valor) || 0)
+          );
+        } else if (st === 'pendente' || st === 'atrasado' || st === 'vencido') {
+          mapOpen.set(eid, (mapOpen.get(eid) || 0) + 1);
+          mapOpenAmount.set(eid, (mapOpenAmount.get(eid) || 0) + (Number(f.valor) || 0));
+          if (
+            st === 'atrasado' ||
+            st === 'vencido' ||
+            (st === 'pendente' && f.data_vencimento && f.data_vencimento < todayISO)
+          ) {
+            mapLate.set(eid, (mapLate.get(eid) || 0) + 1);
+          }
+        }
+      }
+
+      const enriched = result.data.map((emp) => ({
+        ...emp,
+        total_faturas_abertas: mapOpen.get(emp.id) ?? 0,
+        total_faturas_atrasadas: mapLate.get(emp.id) ?? 0,
+        total_recebido: mapReceived.get(emp.id) ?? 0,
+        total_em_aberto: mapOpenAmount.get(emp.id) ?? 0,
+      }));
+      return {
+        data: enriched,
+        error: null,
+        schemaPending: result.lifecyclePending,
+      };
+    }
+  } catch {
+    // Nunca impede a exibição das empresas se a consulta agregada de faturas falhar
   }
 
-  const fallback = await fetchTodasEmpresas();
   return {
-    data: fallback.data,
-    error: fallback.error,
-    schemaPending: true,
+    data: result.data,
+    error: null,
+    schemaPending: result.lifecyclePending,
   };
 }
 
 export async function fetchTodasEmpresas(): Promise<{
   data: EmpresaAtiva[];
   error: any | null;
+  lifecyclePending: boolean;
 }> {
+  let lifecyclePending = false;
   let { data, error } = await supabase
     .from('empresas')
     .select(EMPRESAS_SELECT_SAAS_FULL)
     .order('nome', { ascending: true });
 
   if (error && SAAS_SCHEMA_COLUMN_RE.test(String(error.message || ''))) {
+    const withLifecycle = await supabase
+      .from('empresas')
+      .select(EMPRESAS_SELECT_WITH_LIFECYCLE)
+      .order('nome', { ascending: true });
+    data = withLifecycle.data as any;
+    error = withLifecycle.error;
+  }
+
+  if (error && SAAS_SCHEMA_COLUMN_RE.test(String(error.message || ''))) {
+    lifecyclePending = true;
     const withDomain = await supabase
       .from('empresas')
       .select(EMPRESAS_SELECT_WITH_DOMAIN)
@@ -359,10 +442,11 @@ export async function fetchTodasEmpresas(): Promise<{
     error = legacy.error;
   }
 
-  if (error) return { data: [], error };
+  if (error) return { data: [], error, lifecyclePending };
   return {
     data: ((data || []) as any[]).map(normalizeEmpresaRow),
     error: null,
+    lifecyclePending,
   };
 }
 
@@ -760,169 +844,416 @@ export async function registrarPagamentoSaas(params: {
   }
 }
 
+const EMPRESA_EDITABLE_CORE_KEYS: Array<keyof EmpresaAtiva> = [
+  'nome',
+  'slug',
+  'logo_url',
+  'favicon_url',
+  'cor_primaria',
+  'cor_secundaria',
+  'seo_titulo',
+  'seo_descricao',
+  'seo_imagem_url',
+  'whatsapp_oficial',
+  'chave_pix',
+  'metodos_pagamento',
+  'modulos_ativos',
+  'status_assinatura',
+  'valor_mensalidade',
+  'proximo_vencimento',
+];
+
+const EMPRESA_EDITABLE_LOJA_KEYS: Array<keyof EmpresaAtiva> = [
+  'dominio_customizado',
+  'loja_descricao',
+  'loja_modalidade',
+  'loja_checkout_config',
+  'loja_frete_config',
+  'loja_aparencia_config',
+  'loja_personalizacao_ativa',
+];
+
+const EMPRESA_EDITABLE_OPTIONAL_SAAS_KEYS: Array<keyof EmpresaAtiva> = [
+  'nome_fantasia',
+  'razao_social',
+  'documento',
+  'responsavel_nome',
+  'email_contato',
+  'endereco_completo',
+  'observacoes_admin',
+  'plano_nome',
+  'data_inicio',
+  'dias_avaliacao',
+  'data_fim_avaliacao',
+  'dia_vencimento',
+];
+
+const ALL_EMPRESA_EDITABLE_KEYS: Array<keyof EmpresaAtiva> = [
+  ...EMPRESA_EDITABLE_CORE_KEYS,
+  ...EMPRESA_EDITABLE_LOJA_KEYS,
+  ...EMPRESA_EDITABLE_OPTIONAL_SAAS_KEYS,
+];
+
+function extractMissingColumnName(error: any): string | null {
+  if (!error) return null;
+  const code = String(error.code || '').toUpperCase();
+  const msg = String(error.message || '');
+  const details = String(error.details || '');
+  const combined = `${msg} ${details}`;
+
+  const isMissingCol =
+    code === '42703' ||
+    code === 'PGRST204' ||
+    /column .* does not exist|could not find the ['"]?\w+['"]? column/i.test(combined);
+
+  if (!isMissingCol) return null;
+
+  const pgrstMatch = /could not find the ['"]([^'"]+)['"] column/i.exec(combined);
+  if (pgrstMatch?.[1]) return pgrstMatch[1].trim();
+
+  const pgMatch = /column (?:"?empresas"?\.)?"?([a-zA-Z0-9_]+)"? does not exist/i.exec(combined);
+  if (pgMatch?.[1]) return pgMatch[1].trim();
+
+  return null;
+}
+
 export async function atualizarEmpresaSaas(
   empresaId: string,
   payload: Partial<EmpresaAtiva>
-): Promise<{ ok: boolean; error?: any; warning?: string }> {
+): Promise<{
+  ok: boolean;
+  error?: any;
+  warning?: string;
+  skippedColumns?: string[];
+  updatedKeys?: string[];
+}> {
   try {
     const clean: Record<string, any> = {};
-    const allowed: Array<keyof EmpresaAtiva> = [
-      'nome',
-      'logo_url',
-      'favicon_url',
-      'cor_primaria',
-      'cor_secundaria',
-      'seo_titulo',
-      'seo_descricao',
-      'seo_imagem_url',
-      'whatsapp_oficial',
-      'chave_pix',
-      'metodos_pagamento',
-      'modulos_ativos',
-      'status_assinatura',
-      'valor_mensalidade',
-      'proximo_vencimento',
-      'dominio_customizado',
-      'loja_descricao',
-      'loja_modalidade',
-      'loja_checkout_config',
-      'loja_frete_config',
-      'loja_aparencia_config',
-      'loja_personalizacao_ativa',
-    ];
-    for (const key of allowed) {
-      if (key in payload) {
+    for (const key of ALL_EMPRESA_EDITABLE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(payload, key) && payload[key] !== undefined) {
         clean[key] = payload[key];
       }
     }
 
-    let { error } = await supabase
-      .from('empresas')
-      .update(clean)
-      .eq('id', empresaId);
+    if (Object.keys(clean).length === 0) {
+      return { ok: true, updatedKeys: [] };
+    }
 
-    const schemaErrMatch =
-      error &&
-      /dominio_customizado|loja_descricao|loja_modalidade|loja_checkout_config|loja_frete_config|loja_aparencia_config|loja_personalizacao_ativa/i.test(
-        String(error.message || '')
-      );
-
-    if (schemaErrMatch) {
-      const {
-        dominio_customizado: _d,
-        loja_descricao: _ld,
-        loja_modalidade: _lm,
-        loja_checkout_config: _lc,
-        loja_frete_config: _lf,
-        loja_aparencia_config: _la,
-        loja_personalizacao_ativa: _lp,
-        ...withoutNewCols
-      } = clean;
-
-      if (Object.keys(withoutNewCols).length === 0) {
-        return {
-          ok: true,
-          warning:
-            'As novas colunas da Loja Virtual ainda não foram aplicadas no banco. Execute o arquivo supabase_migracao_loja_virtual_multiempresa.sql no Supabase SQL Editor.',
-        };
-      }
-
-      const retry = await supabase
-        .from('empresas')
-        .update(withoutNewCols)
-        .eq('id', empresaId);
-      if (retry.error) return { ok: false, error: retry.error };
+    // Garante sessão fresca antes de executar UPDATE administrativo
+    const sessionCheck = await ensureFreshSession({ notifyOnExpire: true });
+    if (!sessionCheck.ok) {
       return {
-        ok: true,
-        warning:
-          'Dados básicos salvos, mas execute supabase_migracao_loja_virtual_multiempresa.sql no Supabase SQL Editor para ativar os novos campos da Loja Virtual.',
+        ok: false,
+        error: sessionCheck.error || { message: SESSION_EXPIRED_MESSAGE, code: 'PGRST301' },
       };
     }
 
-    if (error) return { ok: false, error };
-    return { ok: true };
+    const pendingPatch: Record<string, any> = { ...clean };
+    const skippedOptional: string[] = [];
+    const optionalSet = new Set<string>([
+      ...EMPRESA_EDITABLE_LOJA_KEYS,
+      ...EMPRESA_EDITABLE_OPTIONAL_SAAS_KEYS,
+    ]);
+
+    let lastError: any = null;
+    for (let attempt = 0; attempt <= optionalSet.size; attempt += 1) {
+      if (Object.keys(pendingPatch).length === 0) {
+        break;
+      }
+
+      const { error } = await supabase
+        .from('empresas')
+        .update(pendingPatch)
+        .eq('id', empresaId);
+
+      if (!error) {
+        const updatedKeys = Object.keys(pendingPatch);
+        if (skippedOptional.length === 0) {
+          return { ok: true, updatedKeys };
+        }
+
+        const missingLoja = skippedOptional.filter((c) =>
+          EMPRESA_EDITABLE_LOJA_KEYS.includes(c as keyof EmpresaAtiva)
+        );
+        const missingSaas = skippedOptional.filter((c) =>
+          EMPRESA_EDITABLE_OPTIONAL_SAAS_KEYS.includes(c as keyof EmpresaAtiva)
+        );
+        const parts: string[] = [];
+        if (missingSaas.length > 0) {
+          parts.push(
+            `campos cadastrais/plano opcionais ainda ausentes no banco (${missingSaas.join(', ')}) — se desejar gravá-los, execute supabase_migracao_saas_incremental_campos_opcional.sql`
+          );
+        }
+        if (missingLoja.length > 0) {
+          parts.push(
+            `campos da Loja Virtual ainda ausentes no banco (${missingLoja.join(', ')}) — se desejar gravá-los, execute supabase_migracao_loja_virtual_multiempresa.sql`
+          );
+        }
+
+        return {
+          ok: true,
+          updatedKeys,
+          skippedColumns: skippedOptional,
+          warning: `Alterações principais salvas. Ignorados: ${parts.join('; ')}.`,
+        };
+      }
+
+      if (isJwtExpiredError(error)) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        return { ok: false, error };
+      }
+
+      const missingCol = extractMissingColumnName(error);
+      if (missingCol && optionalSet.has(missingCol) && missingCol in pendingPatch) {
+        delete pendingPatch[missingCol];
+        skippedOptional.push(missingCol);
+        lastError = error;
+        continue;
+      }
+
+      lastError = error;
+      return { ok: false, error };
+    }
+
+    if (skippedOptional.length > 0 && Object.keys(pendingPatch).length === 0) {
+      return {
+        ok: false,
+        skippedColumns: skippedOptional,
+        error:
+          lastError || {
+            message: `As colunas selecionadas ainda não existem em public.empresas: ${skippedOptional.join(', ')}.`,
+          },
+      };
+    }
+
+    return { ok: false, error: lastError || { message: 'Não foi possível salvar as alterações da empresa.' } };
   } catch (err: any) {
+    if (isJwtExpiredError(err)) {
+      emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+    }
     return { ok: false, error: err };
   }
 }
 
+/**
+ * Atualização parcial direta em public.empresas (compatível com Fases 1 e 2).
+ * Não exige mais a RPC concorrente rpc_saas_atualizar_empresa e não exibe
+ * avisos indevidos sobre supabase_migracao_saas_gestao_empresas.sql.
+ */
 export async function atualizarEmpresaSaasAvancado(params: {
   empresaId: string;
   dados: Partial<EmpresaAtiva>;
   justificativa?: string;
-}): Promise<{ ok: boolean; error?: any; warning?: string }> {
-  const rpcRes = await supabase.rpc('rpc_saas_atualizar_empresa', {
-    p_empresa_id: params.empresaId,
-    p_dados: params.dados,
-    p_justificativa: params.justificativa?.trim() || null,
-  });
+}): Promise<{
+  ok: boolean;
+  error?: any;
+  warning?: string;
+  skippedColumns?: string[];
+  updatedKeys?: string[];
+}> {
+  return atualizarEmpresaSaas(params.empresaId, params.dados);
+}
 
-  if (!rpcRes.error) {
-    return { ok: true };
+export interface GerenciarEmpresaSaasResult {
+  ok: boolean;
+  data?: any;
+  message?: string;
+  error?: any;
+}
+
+/**
+ * Chama exclusivamente a RPC administrativa oficial no banco:
+ * public.gerenciar_empresa_saas(p_empresa_id UUID, p_acao TEXT, p_justificativa TEXT) RETURNS JSONB
+ *
+ * Nunca assume sucesso antes do retorno do Supabase e interpreta estritamente o JSONB retornado.
+ */
+export async function gerenciarEmpresaSaas(params: {
+  empresaId: string;
+  acao: GerenciarEmpresaSaasAcao;
+  justificativa?: string | null;
+}): Promise<GerenciarEmpresaSaasResult> {
+  try {
+    const cleanJust = params.justificativa?.trim() || null;
+    const { data, error } = await supabase.rpc('gerenciar_empresa_saas', {
+      p_empresa_id: params.empresaId,
+      p_acao: params.acao,
+      p_justificativa: cleanJust,
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error,
+        message: error.message || 'Erro ao executar operação administrativa no banco.',
+      };
+    }
+
+    if (data && typeof data === 'object') {
+      const payload = data as Record<string, any>;
+      const explicitError =
+        payload.ok === false ||
+        payload.success === false ||
+        payload.sucesso === false ||
+        Boolean(payload.erro) ||
+        Boolean(payload.error);
+
+      if (explicitError) {
+        const msg =
+          String(
+            payload.erro ||
+              payload.error ||
+              payload.message ||
+              payload.mensagem ||
+              'A operação foi recusada pelo banco de dados.'
+          );
+        return {
+          ok: false,
+          data: payload,
+          message: msg,
+          error: { message: msg, details: payload },
+        };
+      }
+
+      const okMsg = String(
+        payload.message ||
+          payload.mensagem ||
+          payload.detalhe ||
+          'Operação concluída com sucesso.'
+      );
+      return { ok: true, data: payload, message: okMsg };
+    }
+
+    return {
+      ok: true,
+      data,
+      message: 'Operação concluída com sucesso.',
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err,
+      message: err?.message || 'Erro inesperado ao chamar gerenciar_empresa_saas.',
+    };
   }
+}
 
-  if (!isSaasRpcMissingError(rpcRes.error)) {
-    return { ok: false, error: rpcRes.error };
-  }
+function normalizeEventoRow(row: Record<string, any>): SaasEmpresaEvento {
+  const dataHora =
+    row.created_at ?? row.criado_em ?? row.data_hora ?? row.ocorrido_em ?? null;
+  const responsavel =
+    row.usuario_nome ??
+    row.responsavel_nome ??
+    row.autor_nome ??
+    row.admin_nome ??
+    row.usuario_email ??
+    row.admin_email ??
+    row.alterado_por ??
+    row.responsavel ??
+    row.usuario_id ??
+    row.admin_auth_uid ??
+    null;
+  const responsavelEmail =
+    row.usuario_email ?? row.admin_email ?? row.responsavel_email ?? null;
+  const acao = String(
+    row.acao ?? row.evento ?? row.tipo_acao ?? row.tipo ?? 'evento'
+  );
+  const justificativa = row.justificativa ?? row.motivo ?? row.observacao ?? null;
+  const situacaoAnterior =
+    row.situacao_anterior ??
+    row.status_anterior ??
+    row.estado_anterior ??
+    row.dados_anteriores ??
+    null;
+  const situacaoPosterior =
+    row.situacao_posterior ??
+    row.status_posterior ??
+    row.status_novo ??
+    row.estado_posterior ??
+    row.dados_novos ??
+    null;
 
-  const fallback = await atualizarEmpresaSaas(params.empresaId, params.dados);
-  if (!fallback.ok) return fallback;
   return {
-    ok: true,
-    warning:
-      'Execute supabase_migracao_saas_gestao_empresas.sql no Supabase SQL Editor para habilitar todos os campos cadastrais e a auditoria imutável.',
+    id: String(row.id ?? `${acao}-${dataHora ?? Math.random()}`),
+    empresa_id: String(row.empresa_id ?? ''),
+    acao,
+    data_hora: dataHora ? String(dataHora) : null,
+    responsavel: responsavel ? String(responsavel) : null,
+    responsavel_email: responsavelEmail ? String(responsavelEmail) : null,
+    justificativa: justificativa ? String(justificativa) : null,
+    situacao_anterior: situacaoAnterior,
+    situacao_posterior: situacaoPosterior,
+    raw: row,
   };
 }
 
-export async function alterarSituacaoEmpresaSaas(params: {
-  empresaId: string;
-  statusOperacional?: EmpresaStatusOperacional | null;
-  statusFinanceiro?: EmpresaStatusFinanceiro | null;
-  justificativa?: string;
-}): Promise<{ ok: boolean; error?: any }> {
-  const rpcRes = await supabase.rpc('rpc_saas_alterar_situacao_empresa', {
-    p_empresa_id: params.empresaId,
-    p_status_operacional: params.statusOperacional || null,
-    p_status_financeiro: params.statusFinanceiro || null,
-    p_justificativa: params.justificativa?.trim() || null,
-  });
-  if (rpcRes.error) {
-    if (isSaasRpcMissingError(rpcRes.error)) {
-      return {
-        ok: false,
-        error: {
-          message:
-            'A alteração independente de situação exige a execução de supabase_migracao_saas_gestao_empresas.sql no Supabase SQL Editor.',
-        },
-      };
-    }
-    return { ok: false, error: rpcRes.error };
+/**
+ * Leitura estritamente somente-leitura da tabela imutável public.saas_empresa_eventos.
+ * Não permite edição nem exclusão de registros.
+ */
+export async function fetchSaasEmpresaEventos(
+  empresaId: string,
+  limite = 100
+): Promise<{
+  data: SaasEmpresaEvento[];
+  error: any | null;
+  tableMissing: boolean;
+}> {
+  const isMissingTable = (err: any) => {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      code === '42P01' ||
+      code === 'PGRST205' ||
+      (msg.includes('relation') && msg.includes('does not exist')) ||
+      msg.includes('could not find the table')
+    );
+  };
+
+  let { data, error } = await supabase
+    .from('saas_empresa_eventos')
+    .select('*')
+    .eq('empresa_id', empresaId)
+    .order('created_at', { ascending: false })
+    .limit(limite);
+
+  if (error && /created_at/i.test(String(error.message || ''))) {
+    const byCriadoEm = await supabase
+      .from('saas_empresa_eventos')
+      .select('*')
+      .eq('empresa_id', empresaId)
+      .order('criado_em', { ascending: false })
+      .limit(limite);
+    data = byCriadoEm.data;
+    error = byCriadoEm.error;
   }
-  return { ok: true };
-}
 
-export async function excluirEmpresaLogicaSaas(params: {
-  empresaId: string;
-  justificativa: string;
-}): Promise<{ ok: boolean; error?: any }> {
-  const rpcRes = await supabase.rpc('rpc_saas_excluir_empresa_logica', {
-    p_empresa_id: params.empresaId,
-    p_justificativa: params.justificativa.trim(),
-  });
-  if (rpcRes.error) return { ok: false, error: rpcRes.error };
-  return { ok: true };
-}
+  if (error && /criado_em|column.*does not exist/i.test(String(error.message || ''))) {
+    const unordered = await supabase
+      .from('saas_empresa_eventos')
+      .select('*')
+      .eq('empresa_id', empresaId)
+      .limit(limite);
+    data = unordered.data;
+    error = unordered.error;
+  }
 
-export async function restaurarEmpresaSaas(params: {
-  empresaId: string;
-  justificativa?: string;
-}): Promise<{ ok: boolean; error?: any }> {
-  const rpcRes = await supabase.rpc('rpc_saas_restaurar_empresa', {
-    p_empresa_id: params.empresaId,
-    p_justificativa: params.justificativa?.trim() || null,
-  });
-  if (rpcRes.error) return { ok: false, error: rpcRes.error };
-  return { ok: true };
+  if (error) {
+    return {
+      data: [],
+      error: isMissingTable(error) ? null : error,
+      tableMissing: isMissingTable(error),
+    };
+  }
+
+  const normalized = ((data || []) as Record<string, any>[])
+    .map(normalizeEventoRow)
+    .sort((a, b) => {
+      const ta = a.data_hora ? new Date(a.data_hora).getTime() : 0;
+      const tb = b.data_hora ? new Date(b.data_hora).getTime() : 0;
+      return tb - ta;
+    });
+
+  return { data: normalized, error: null, tableMissing: false };
 }
 
 export async function verificarDependenciasEmpresaSaas(

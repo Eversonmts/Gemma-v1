@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
+import { emitSessionExpired, isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 import { formatBRL, getProductAvailableStock } from '../lib/format';
 import {
   ProductSaleAudience,
@@ -157,15 +158,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         selectCols !== '*' &&
         (String(error.code) === '42703' || String(error.message || '').toLowerCase().includes('column'))
       ) {
-        const retry = await supabase
+        let retryQuery = supabase
           .from('produtos')
           .select('id, created_at, nome, variacao, preco_venda, estoque_atual, ativo, tipo_produto, produto_raiz_id, quantidade_por_kit')
           .order('nome', { ascending: true });
+        if (empresaId) {
+          retryQuery = retryQuery.eq('empresa_id', empresaId);
+        }
+        const retry = await retryQuery;
         data = retry.data;
         error = retry.error;
       }
 
       if (error) {
+        if (isJwtExpiredError(error)) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        }
         setSupabaseError(extractSupabaseError(error));
         return;
       }
@@ -185,6 +193,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         setVariacoesByProduct(map);
       }
     } catch (err: any) {
+      if (isJwtExpiredError(err)) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+      }
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar produtos'));
     } finally {
       setLoading(false);

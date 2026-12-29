@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
+import { emitSessionExpired, isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 import {
   buildMapsUrl,
   buildWhatsAppUrl,
@@ -166,6 +167,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       const { data, error } = await query;
 
       if (error) {
+        if (isJwtExpiredError(error)) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        }
         setSupabaseError(extractSupabaseError(error));
         return;
       }
@@ -210,6 +214,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         }))
       );
     } catch (err: any) {
+      if (isJwtExpiredError(err)) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+      }
       setSupabaseError(extractSupabaseError(err, 'Erro ao carregar clientes'));
     } finally {
       setLoading(false);

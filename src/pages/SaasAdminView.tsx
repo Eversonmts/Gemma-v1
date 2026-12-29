@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeftRight,
   Ban,
   Building2,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   ExternalLink,
   History,
+  Loader2,
   Lock,
   MessageCircle,
   PauseCircle,
@@ -17,19 +20,23 @@ import {
   PowerOff,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { checkEhSuperAdmin } from '../lib/authProfile';
 import {
   buildWhatsAppAccessMessage,
   fetchResumoSaasEmpresas,
   formatDateDDMMYYYY,
+  gerenciarEmpresaSaas,
   getEmpresaPanelUrl,
   getEmpresaStoreUrl,
-  resolveStatusFinanceiro,
+  isSaasRpcMissingError,
+  normalizeStatusAssinatura,
   resolveStatusOperacional,
 } from '../lib/saasAdminApi';
 import { formatBRL } from '../lib/format';
@@ -53,10 +60,13 @@ import {
   SaasCreateCompanyModal,
 } from '../components/saas/SaasCreateCompanyModal';
 import {
-  getFinanceiroBadge,
+  SaasConfirmActionConfig,
+  SaasConfirmActionModal,
+} from '../components/saas/SaasConfirmActionModal';
+import {
+  getAssinaturaBadge,
   getOperacionalBadge,
   isEmpresaSoftDeleted,
-  MODULE_OPTIONS_SAAS,
 } from '../components/saas/saasStatusMeta';
 
 interface SaasAdminViewProps {
@@ -79,14 +89,21 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Server-authoritative DB super admin check via public.eh_super_admin()
+  const [authChecking, setAuthChecking] = useState(true);
+  const [dbAuthorized, setDbAuthorized] = useState(false);
+  const [authDenialReason, setAuthDenialReason] = useState<string | null>(null);
+
+  // View tab: Empresas (excluida_em IS NULL) vs Arquivadas (excluida_em IS NOT NULL)
+  const [viewTab, setViewTab] = useState<'empresas' | 'arquivadas'>('empresas');
+
   // Filters
   const [search, setSearch] = useState('');
   const [opFilter, setOpFilter] = useState<string>('todos');
-  const [finFilter, setFinFilter] = useState<string>('todos');
+  const [assFilter, setAssFilter] = useState<string>('todos');
   const [planoFilter, setPlanoFilter] = useState<string>('todos');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [showDeleted, setShowDeleted] = useState(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
   // Modals & Detail Overlay
@@ -94,6 +111,10 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [createdAccess, setCreatedAccess] = useState<CreatedAccessSummary | null>(null);
   const [selectedEmpresa, setSelectedEmpresa] = useState<EmpresaAtiva | null>(null);
   const [selectedInitialTab, setSelectedInitialTab] = useState<SaasDetailTabId>('visao_geral');
+
+  // Direct restore confirmation for Arquivadas tab
+  const [restoreTarget, setRestoreTarget] = useState<EmpresaAtiva | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const copyText = useCallback(async (key: string, text: string, label: string) => {
     try {
@@ -128,11 +149,50 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     }
   }, []);
 
+  // Verify authoritative DB authorization via public.eh_super_admin() (fail closed)
   useEffect(() => {
-    if (isSuperAdmin) {
+    let active = true;
+    const verify = async () => {
+      setAuthChecking(true);
+      setAuthDenialReason(null);
+      try {
+        const res = await checkEhSuperAdmin();
+        if (!active) return;
+        if (res.error) {
+          setDbAuthorized(false);
+          setAuthDenialReason(
+            isSaasRpcMissingError(res.error)
+              ? 'A função de autorização public.eh_super_admin() não foi encontrada no banco. Acesso bloqueado por segurança.'
+              : 'Não foi possível validar sua permissão de Superadministrador no banco. Acesso bloqueado.'
+          );
+        } else if (res.data === true) {
+          setDbAuthorized(true);
+          setAuthDenialReason(null);
+        } else {
+          setDbAuthorized(false);
+          setAuthDenialReason(
+            'A função public.eh_super_admin() confirmou que esta conta não possui privilégios de Superadministrador global.'
+          );
+        }
+      } catch {
+        if (!active) return;
+        setDbAuthorized(false);
+        setAuthDenialReason('Falha ao verificar autorização no banco. Acesso bloqueado.');
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    };
+    void verify();
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger]);
+
+  useEffect(() => {
+    if (isSuperAdmin && dbAuthorized && !authChecking) {
       void loadEmpresas();
     }
-  }, [isSuperAdmin, refreshTrigger, loadEmpresas]);
+  }, [isSuperAdmin, dbAuthorized, authChecking, refreshTrigger, loadEmpresas]);
 
   const handleSwitchTenant = async (emp: EmpresaAtiva) => {
     if (activeEmpresa?.slug === emp.slug) {
@@ -151,6 +211,34 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     }
   };
 
+  const handleConfirmDirectRestore = async (justificativa: string) => {
+    if (!restoreTarget) return;
+    setRestoring(true);
+    setError(null);
+    try {
+      const res = await gerenciarEmpresaSaas({
+        empresaId: restoreTarget.id,
+        acao: 'restaurar',
+        justificativa: justificativa || null,
+      });
+      if (!res.ok) {
+        setError(
+          extractSupabaseError(
+            res.error || { message: res.message },
+            'Erro ao restaurar empresa'
+          )
+        );
+        toast.error(res.message || 'Falha ao restaurar empresa.');
+        return;
+      }
+      toast.success(res.message || 'Empresa restaurada com sucesso.');
+      setRestoreTarget(null);
+      await loadEmpresas();
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const openDetail = (emp: EmpresaAtiva, tab: SaasDetailTabId = 'visao_geral') => {
     setSelectedInitialTab(tab);
     setSelectedEmpresa(emp);
@@ -159,43 +247,47 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const kpis = useMemo(() => {
     const activeList = empresas.filter((e) => !isEmpresaSoftDeleted(e));
     let ativas = 0;
-    let emAvaliacao = 0;
-    let suspensas = 0;
+    let emTeste = 0;
+    let offline = 0;
     let bloqueadas = 0;
+    let suspensas = 0;
     let inadimplentes = 0;
     let canceladas = 0;
-    let offline = 0;
     let mrr = 0;
     let emAberto = 0;
 
     for (const emp of activeList) {
       const op = resolveStatusOperacional(emp);
-      const fin = resolveStatusFinanceiro(emp);
+      const ass = normalizeStatusAssinatura(emp);
+
+      // Operacional (public.empresas.status_operacional)
       if (op === 'ativa') ativas += 1;
       if (op === 'offline') offline += 1;
-      if (op === 'suspensa') suspensas += 1;
       if (op === 'bloqueada') bloqueadas += 1;
-      if (fin === 'em_avaliacao') emAvaliacao += 1;
-      if (fin === 'inadimplente') inadimplentes += 1;
-      if (fin === 'cancelada') canceladas += 1;
+      if (op === 'suspensa') suspensas += 1;
 
-      if (op !== 'encerrada' && fin !== 'cancelada') {
+      // Assinatura / financeiro (public.empresas.status_assinatura)
+      if (ass === 'teste') emTeste += 1;
+      if (ass === 'atrasada' || ass === 'inadimplente') inadimplentes += 1;
+      if (ass === 'cancelada') canceladas += 1;
+
+      if (op !== 'encerrada' && ass !== 'cancelada') {
         mrr += Number(emp.valor_mensalidade) || 0;
       }
       emAberto += Number(emp.total_em_aberto) || 0;
     }
 
-    const excluidas = empresas.length - activeList.length;
+    const arquivadas = empresas.length - activeList.length;
     return {
       total: activeList.length,
-      excluidas,
+      arquivadas,
       ativas,
-      emAvaliacao,
-      suspensas,
+      emTeste,
+      offline,
       bloqueadas,
+      suspensas,
       inadimplentes,
       canceladas,
-      offline,
       mrr,
       emAberto,
     };
@@ -213,12 +305,19 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
     const q = search.trim().toLowerCase();
     return empresas.filter((emp) => {
       const isDel = isEmpresaSoftDeleted(emp);
-      if (!showDeleted && isDel) return false;
+      if (viewTab === 'empresas' && isDel) return false;
+      if (viewTab === 'arquivadas' && !isDel) return false;
 
       const op = resolveStatusOperacional(emp);
-      const fin = resolveStatusFinanceiro(emp);
+      const ass = normalizeStatusAssinatura(emp);
       if (opFilter !== 'todos' && op !== opFilter) return false;
-      if (finFilter !== 'todos' && fin !== finFilter) return false;
+      if (assFilter !== 'todos') {
+        if (assFilter === 'inadimplente') {
+          if (ass !== 'atrasada' && ass !== 'inadimplente') return false;
+        } else if (ass !== assFilter) {
+          return false;
+        }
+      }
       if (
         planoFilter !== 'todos' &&
         String(emp.plano_nome || 'Essencial').toLowerCase() !== planoFilter.toLowerCase()
@@ -226,7 +325,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         return false;
       }
 
-      const regDate = String(emp.data_inicio || emp.created_at || '').slice(0, 10);
+      const regDate = String(emp.created_at || emp.data_inicio || '').slice(0, 10);
       if (dateFrom && (!regDate || regDate < dateFrom)) return false;
       if (dateTo && (!regDate || regDate > dateTo)) return false;
 
@@ -242,19 +341,29 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         (emp.whatsapp_oficial || '').toLowerCase().includes(q)
       );
     });
-  }, [empresas, showDeleted, opFilter, finFilter, planoFilter, dateFrom, dateTo, search]);
+  }, [empresas, viewTab, opFilter, assFilter, planoFilter, dateFrom, dateTo, search]);
 
   const clearFilters = () => {
     setSearch('');
     setOpFilter('todos');
-    setFinFilter('todos');
+    setAssFilter('todos');
     setPlanoFilter('todos');
     setDateFrom('');
     setDateTo('');
-    setShowDeleted(false);
   };
 
-  if (!isSuperAdmin) {
+  if (authChecking) {
+    return (
+      <div className="w-full max-w-md mx-auto my-12 rounded-2xl border border-border bg-surface p-6 text-center space-y-2">
+        <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto" />
+        <p className="text-xs font-semibold text-muted">
+          Validando autorização de Superadministrador no banco...
+        </p>
+      </div>
+    );
+  }
+
+  if (!isSuperAdmin || !dbAuthorized) {
     return (
       <div className="w-full max-w-xl mx-auto my-8 rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/30 p-6 text-center space-y-2">
         <ShieldAlert className="w-7 h-7 text-rose-600 dark:text-rose-400 mx-auto" />
@@ -262,12 +371,24 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
           Acesso restrito ao Superadministrador
         </h2>
         <p className="text-xs text-muted">
-          O gerenciamento de empresas, planos, cobranças e auditoria SaaS é exclusivo da
-          administração geral da plataforma.
+          {authDenialReason ||
+            'O gerenciamento global de empresas, assinaturas e histórico administrativo é exclusivo do Superadministrador reconhecido pelo banco via eh_super_admin().'}
         </p>
       </div>
     );
   }
+
+  const restoreModalConfig: SaasConfirmActionConfig | null = restoreTarget
+    ? {
+        title: 'Restaurar empresa',
+        subtitle: `${restoreTarget.nome} (${restoreTarget.slug})`,
+        description:
+          'A empresa será restaurada pela função gerenciar_empresa_saas e voltará a aparecer na aba Empresas com todos os dados e histórico preservados.',
+        tone: 'primary',
+        requireJustification: false,
+        confirmLabel: 'Restaurar Empresa',
+      }
+    : null;
 
   return (
     <div className="w-full max-w-full overflow-x-hidden space-y-3">
@@ -309,23 +430,20 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <p>
-            Modo de compatibilidade ativo: execute o arquivo{' '}
-            <code className="font-mono font-semibold">
-              supabase_migracao_saas_gestao_empresas.sql
-            </code>{' '}
-            no Supabase SQL Editor para habilitar estados independentes, exclusão lógica,
-            anti-duplicidade de cobranças e trilha de auditoria imutável no banco.
+            Algumas colunas de controle de ciclo de vida ainda não foram retornadas por{' '}
+            <code className="font-mono font-semibold">public.empresas</code>. Confira as colunas
+            adicionadas e permissões de leitura do Superadministrador no Supabase.
           </p>
         </div>
       )}
 
       <SupabaseErrorAlert error={error} onDismiss={() => setError(null)} />
 
-      {/* 8 KPIs solicitados */}
+      {/* 8 KPIs solicitados (operacional vs assinatura estritamente separados) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
         <button
           type="button"
-          onClick={() => { setOpFilter('todos'); setFinFilter('todos'); }}
+          onClick={() => { setViewTab('empresas'); setOpFilter('todos'); setAssFilter('todos'); }}
           className="text-left p-2.5 rounded-xl bg-surface border border-border hover:border-primary/50 cursor-pointer transition-colors"
         >
           <p className="text-[10px] font-semibold uppercase tracking-wide text-muted truncate">Total</p>
@@ -334,7 +452,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
 
         <button
           type="button"
-          onClick={() => { setOpFilter('ativa'); setFinFilter('todos'); }}
+          onClick={() => { setViewTab('empresas'); setOpFilter('ativa'); setAssFilter('todos'); }}
           className="text-left p-2.5 rounded-xl bg-surface border border-emerald-200/70 dark:border-emerald-800/50 hover:border-emerald-400 cursor-pointer transition-colors"
         >
           <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-400 truncate">
@@ -347,33 +465,33 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
 
         <button
           type="button"
-          onClick={() => { setOpFilter('todos'); setFinFilter('em_avaliacao'); }}
+          onClick={() => { setViewTab('empresas'); setOpFilter('todos'); setAssFilter('teste'); }}
           className="text-left p-2.5 rounded-xl bg-surface border border-blue-200/70 dark:border-blue-800/50 hover:border-blue-400 cursor-pointer transition-colors"
         >
           <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-blue-700 dark:text-blue-400 truncate">
-            <Clock className="w-3 h-3 shrink-0" /> Avaliação
+            <Clock className="w-3 h-3 shrink-0" /> Em teste
           </div>
           <p className="mt-1 text-xl font-bold font-mono-num text-blue-600 dark:text-blue-400">
-            {kpis.emAvaliacao}
+            {kpis.emTeste}
           </p>
         </button>
 
         <button
           type="button"
-          onClick={() => { setOpFilter('suspensa'); setFinFilter('todos'); }}
-          className="text-left p-2.5 rounded-xl bg-surface border border-amber-200/70 dark:border-amber-800/50 hover:border-amber-400 cursor-pointer transition-colors"
+          onClick={() => { setViewTab('empresas'); setOpFilter('offline'); setAssFilter('todos'); }}
+          className="text-left p-2.5 rounded-xl bg-surface border border-slate-300/70 dark:border-slate-700 hover:border-slate-400 cursor-pointer transition-colors"
         >
-          <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-400 truncate">
-            <PauseCircle className="w-3 h-3 shrink-0" /> Suspensas
+          <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300 truncate">
+            <PowerOff className="w-3 h-3 shrink-0" /> Offline
           </div>
-          <p className="mt-1 text-xl font-bold font-mono-num text-amber-600 dark:text-amber-400">
-            {kpis.suspensas}
+          <p className="mt-1 text-xl font-bold font-mono-num text-slate-700 dark:text-slate-200">
+            {kpis.offline}
           </p>
         </button>
 
         <button
           type="button"
-          onClick={() => { setOpFilter('bloqueada'); setFinFilter('todos'); }}
+          onClick={() => { setViewTab('empresas'); setOpFilter('bloqueada'); setAssFilter('todos'); }}
           className="text-left p-2.5 rounded-xl bg-surface border border-rose-200/70 dark:border-rose-800/50 hover:border-rose-400 cursor-pointer transition-colors"
         >
           <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-400 truncate">
@@ -386,7 +504,20 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
 
         <button
           type="button"
-          onClick={() => { setOpFilter('todos'); setFinFilter('inadimplente'); }}
+          onClick={() => { setViewTab('empresas'); setOpFilter('suspensa'); setAssFilter('todos'); }}
+          className="text-left p-2.5 rounded-xl bg-surface border border-amber-200/70 dark:border-amber-800/50 hover:border-amber-400 cursor-pointer transition-colors"
+        >
+          <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-400 truncate">
+            <PauseCircle className="w-3 h-3 shrink-0" /> Suspensas
+          </div>
+          <p className="mt-1 text-xl font-bold font-mono-num text-amber-600 dark:text-amber-400">
+            {kpis.suspensas}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setViewTab('empresas'); setOpFilter('todos'); setAssFilter('inadimplente'); }}
           className="text-left p-2.5 rounded-xl bg-surface border border-rose-200/70 dark:border-rose-800/50 hover:border-rose-400 cursor-pointer transition-colors"
         >
           <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-400 truncate">
@@ -399,7 +530,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
 
         <button
           type="button"
-          onClick={() => { setOpFilter('todos'); setFinFilter('cancelada'); }}
+          onClick={() => { setViewTab('empresas'); setOpFilter('todos'); setAssFilter('cancelada'); }}
           className="text-left p-2.5 rounded-xl bg-surface border border-border hover:border-primary/50 cursor-pointer transition-colors"
         >
           <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-muted truncate">
@@ -407,26 +538,13 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
           </div>
           <p className="mt-1 text-xl font-bold font-mono-num text-ink">{kpis.canceladas}</p>
         </button>
-
-        <button
-          type="button"
-          onClick={() => { setOpFilter('offline'); setFinFilter('todos'); }}
-          className="text-left p-2.5 rounded-xl bg-surface border border-slate-300/70 dark:border-slate-700 hover:border-slate-400 cursor-pointer transition-colors"
-        >
-          <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300 truncate">
-            <PowerOff className="w-3 h-3 shrink-0" /> Offline
-          </div>
-          <p className="mt-1 text-xl font-bold font-mono-num text-slate-700 dark:text-slate-200">
-            {kpis.offline}
-          </p>
-        </button>
       </div>
 
       {/* Resumo MRR */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between">
           <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
-            MRR Estimado (ativas/não canceladas)
+            MRR Estimado (não encerradas / não canceladas)
           </span>
           <span className="text-base font-bold font-mono-num text-emerald-700 dark:text-emerald-300">
             {formatBRL(kpis.mrr)}
@@ -434,12 +552,40 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         </div>
         <div className="px-3.5 py-2.5 rounded-xl bg-surface border border-border flex items-center justify-between">
           <span className="text-[11px] font-semibold text-muted">
-            Cobranças em aberto {kpis.excluidas > 0 ? `· ${kpis.excluidas} excluída(s)` : ''}
+            Faturas em aberto (saas_faturas)
           </span>
           <span className="text-base font-bold font-mono-num text-amber-600 dark:text-amber-400">
             {formatBRL(kpis.emAberto)}
           </span>
         </div>
+      </div>
+
+      {/* Abas Empresas / Arquivadas */}
+      <div className="flex items-center gap-1.5 p-1 bg-surface border border-border rounded-xl w-fit">
+        <button
+          type="button"
+          onClick={() => setViewTab('empresas')}
+          className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            viewTab === 'empresas'
+              ? 'gema-gradient text-white'
+              : 'text-muted hover:text-ink hover:bg-surface-2'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          <span>Empresas ({kpis.total})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewTab('arquivadas')}
+          className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            viewTab === 'arquivadas'
+              ? 'gema-gradient text-white'
+              : 'text-muted hover:text-ink hover:bg-surface-2'
+          }`}
+        >
+          <Archive className="w-3.5 h-3.5" />
+          <span>Arquivadas ({kpis.arquivadas})</span>
+        </button>
       </div>
 
       {/* Busca e Filtros */}
@@ -451,17 +597,43 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por nome, fantasia, razão social, CNPJ/CPF, slug, domínio ou e-mail..."
+              placeholder="Buscar por nome, slug ou domínio personalizado..."
               className="w-full h-9 pl-8 pr-3 bg-surface-2 border border-border rounded-lg text-sm text-ink placeholder:text-muted/70 outline-none focus:border-primary"
             />
           </div>
+          <select
+            value={opFilter}
+            onChange={(e) => setOpFilter(e.target.value)}
+            aria-label="Filtrar por situação operacional"
+            className="h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink shrink-0"
+          >
+            <option value="todos">Operacional: Todas</option>
+            <option value="ativa">Ativa</option>
+            <option value="offline">Offline</option>
+            <option value="bloqueada">Bloqueada</option>
+            <option value="suspensa">Suspensa</option>
+            <option value="encerrada">Encerrada</option>
+          </select>
+          <select
+            value={assFilter}
+            onChange={(e) => setAssFilter(e.target.value)}
+            aria-label="Filtrar por situação da assinatura"
+            className="h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink shrink-0"
+          >
+            <option value="todos">Assinatura: Todas</option>
+            <option value="teste">Em teste</option>
+            <option value="ativa">Ativa</option>
+            <option value="atrasada">Atrasada</option>
+            <option value="inadimplente">Inadimplente / Atrasada</option>
+            <option value="cancelada">Cancelada</option>
+          </select>
           <button
             type="button"
             onClick={() => setShowAdvancedFilters((v) => !v)}
             className="h-9 px-3 rounded-lg border border-border bg-surface-2 text-xs font-bold text-ink inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-primary shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            Filtros
+            Mais
           </button>
           <button
             type="button"
@@ -472,42 +644,8 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
           </button>
         </div>
 
-        {(showAdvancedFilters ||
-          opFilter !== 'todos' ||
-          finFilter !== 'todos' ||
-          planoFilter !== 'todos' ||
-          dateFrom ||
-          dateTo ||
-          showDeleted) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 pt-2 border-t border-border">
-            <select
-              value={opFilter}
-              onChange={(e) => setOpFilter(e.target.value)}
-              aria-label="Filtrar por situação operacional"
-              className="h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink"
-            >
-              <option value="todos">Operacional: Todas</option>
-              <option value="ativa">Ativa</option>
-              <option value="offline">Offline</option>
-              <option value="suspensa">Suspensa</option>
-              <option value="bloqueada">Bloqueada</option>
-              <option value="encerrada">Encerrada</option>
-            </select>
-
-            <select
-              value={finFilter}
-              onChange={(e) => setFinFilter(e.target.value)}
-              aria-label="Filtrar por situação financeira"
-              className="h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-xs text-ink"
-            >
-              <option value="todos">Financeiro: Todos</option>
-              <option value="em_avaliacao">Em avaliação</option>
-              <option value="em_dia">Em dia</option>
-              <option value="pendente">Pendente</option>
-              <option value="inadimplente">Inadimplente</option>
-              <option value="cancelada">Cancelada</option>
-            </select>
-
+        {(showAdvancedFilters || planoFilter !== 'todos' || dateFrom || dateTo) && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-border">
             <select
               value={planoFilter}
               onChange={(e) => setPlanoFilter(e.target.value)}
@@ -520,32 +658,22 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
               ))}
             </select>
 
-            <div className="flex items-center gap-1.5">
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                title="Cadastrada a partir de"
-                className="flex-1 min-w-0 h-9 px-2 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink"
-              />
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                title="Cadastrada até"
-                className="flex-1 min-w-0 h-9 px-2 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink"
-              />
-            </div>
-
-            <label className="h-9 px-2.5 rounded-lg bg-surface-2 border border-border flex items-center gap-2 text-xs text-ink cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showDeleted}
-                onChange={(e) => setShowDeleted(e.target.checked)}
-                className="w-3.5 h-3.5 accent-primary"
-              />
-              <span>Mostrar excluídas ({kpis.excluidas})</span>
-            </label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              title="Cadastrada a partir de"
+              aria-label="Cadastrada a partir de"
+              className="h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink"
+            />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              title="Cadastrada até"
+              aria-label="Cadastrada até"
+              className="h-9 px-2.5 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink"
+            />
           </div>
         )}
       </div>
@@ -559,21 +687,31 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         </div>
       ) : filtered.length === 0 ? (
         <EmptyState
-          icon={<Building2 className="w-5 h-5" />}
-          title="Nenhuma empresa encontrada"
-          description='Ajuste os filtros ou clique em "Nova Empresa SaaS" para provisionar uma conta.'
+          icon={viewTab === 'arquivadas' ? <Archive className="w-5 h-5" /> : <Building2 className="w-5 h-5" />}
+          title={
+            viewTab === 'arquivadas'
+              ? 'Nenhuma empresa arquivada'
+              : 'Nenhuma empresa encontrada'
+          }
+          description={
+            viewTab === 'arquivadas'
+              ? 'Empresas excluídas logicamente aparecerão aqui com opção de restauração.'
+              : 'Ajuste os filtros ou clique em "Nova Empresa SaaS" para provisionar uma conta.'
+          }
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 pb-16">
           {filtered.map((emp) => {
             const opBadge = getOperacionalBadge(resolveStatusOperacional(emp));
-            const finBadge = getFinanceiroBadge(resolveStatusFinanceiro(emp));
+            const assBadge = getAssinaturaBadge(normalizeStatusAssinatura(emp));
             const isCurrent = activeEmpresa?.slug === emp.slug;
             const isDel = isEmpresaSoftDeleted(emp);
-            const enabledModulesCount = Object.values(emp.modulos_ativos || {}).filter(Boolean).length;
             const storeUrl = getEmpresaStoreUrl(emp.slug);
             const vencDisplay = emp.proximo_vencimento
               ? formatDateDDMMYYYY(emp.proximo_vencimento)
+              : '—';
+            const cadastroDisplay = emp.created_at
+              ? formatDateDDMMYYYY(emp.created_at)
               : '—';
 
             return (
@@ -581,7 +719,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                 key={emp.id}
                 className={`p-3.5 rounded-xl border bg-surface space-y-3 transition-colors ${
                   isDel
-                    ? 'opacity-80 border-dashed border-rose-300 dark:border-rose-800'
+                    ? 'opacity-85 border-dashed border-rose-300 dark:border-rose-800'
                     : isCurrent
                       ? 'border-primary ring-1 ring-primary/20'
                       : 'border-border hover:border-primary/40'
@@ -609,6 +747,9 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <h2 className="text-sm font-bold text-ink truncate">{emp.nome}</h2>
+                        <span className="text-[10px] font-mono text-muted px-1.5 py-0.5 rounded bg-surface-2 border border-border/60">
+                          {emp.slug}
+                        </span>
                         {isCurrent && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-soft text-primary">
                             Em Uso
@@ -616,7 +757,7 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                         )}
                         {isDel && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300">
-                            Excluída
+                            Arquivada
                           </span>
                         )}
                       </div>
@@ -654,56 +795,69 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                   <div className="flex flex-col items-end gap-1 shrink-0">
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${opBadge.className}`}
-                      title="Situação operacional"
+                      title="Situação operacional (status_operacional)"
                     >
-                      {opBadge.shortLabel}
+                      Op: {opBadge.shortLabel}
                     </span>
                     <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${finBadge.className}`}
-                      title="Situação financeira"
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${assBadge.className}`}
+                      title="Situação da assinatura (status_assinatura)"
                     >
-                      {finBadge.shortLabel}
+                      Ass: {assBadge.shortLabel}
                     </span>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-1.5 text-xs">
+                <div className="grid grid-cols-3 gap-1.5 text-xs">
                   <div className="p-2 rounded-lg bg-surface-2 border border-border/60">
-                    <p className="text-[10px] text-muted font-medium truncate">Plano</p>
-                    <p className="font-bold text-ink truncate">{emp.plano_nome || 'Essencial'}</p>
-                  </div>
-                  <div className="p-2 rounded-lg bg-surface-2 border border-border/60">
-                    <p className="text-[10px] text-muted font-medium truncate">Mensalidade</p>
+                    <p className="text-[10px] text-muted font-medium truncate">Valor mensal</p>
                     <p className="font-bold font-mono-num text-ink truncate">
                       {formatBRL(Number(emp.valor_mensalidade) || 0)}
                     </p>
                   </div>
                   <div className="p-2 rounded-lg bg-surface-2 border border-border/60">
-                    <p className="text-[10px] text-muted font-medium truncate">Venc.</p>
+                    <p className="text-[10px] text-muted font-medium truncate">Próx. vencimento</p>
                     <p className="font-bold font-mono-num text-ink truncate">{vencDisplay}</p>
                   </div>
                   <div className="p-2 rounded-lg bg-surface-2 border border-border/60">
-                    <p className="text-[10px] text-muted font-medium truncate">Módulos</p>
-                    <p className="font-bold font-mono-num text-ink truncate">
-                      {enabledModulesCount || MODULE_OPTIONS_SAAS.length} ativos
+                    <p className="text-[10px] text-muted font-medium truncate flex items-center gap-1">
+                      <Calendar className="w-2.5 h-2.5 shrink-0" /> Cadastro
                     </p>
+                    <p className="font-bold font-mono-num text-ink truncate">{cadastroDisplay}</p>
                   </div>
                 </div>
 
+                {isDel && emp.motivo_exclusao && (
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-lg px-2.5 py-1.5">
+                    <strong>Motivo do arquivamento:</strong> {emp.motivo_exclusao}
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={isCurrent || switchingSlug === emp.slug}
-                    onClick={() => void handleSwitchTenant(emp)}
-                    className={`flex-1 min-w-[90px] h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default ${
-                      isCurrent
-                        ? 'bg-primary-soft text-primary border-primary/30'
-                        : 'bg-surface-2 text-ink border-border hover:border-primary hover:text-primary'
-                    }`}
-                  >
-                    <ArrowLeftRight className="w-3.5 h-3.5" />
-                    {isCurrent ? 'Ativa' : switchingSlug === emp.slug ? '...' : 'Alternar'}
-                  </button>
+                  {isDel ? (
+                    <button
+                      type="button"
+                      onClick={() => setRestoreTarget(emp)}
+                      className="flex-1 min-w-[110px] h-8 px-2.5 rounded-lg text-xs font-bold bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/20 inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Restaurar
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isCurrent || switchingSlug === emp.slug}
+                      onClick={() => void handleSwitchTenant(emp)}
+                      className={`flex-1 min-w-[90px] h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default ${
+                        isCurrent
+                          ? 'bg-primary-soft text-primary border-primary/30'
+                          : 'bg-surface-2 text-ink border-border hover:border-primary hover:text-primary'
+                      }`}
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      {isCurrent ? 'Ativa' : switchingSlug === emp.slug ? '...' : 'Alternar'}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -720,15 +874,15 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
                     className="flex-1 min-w-[90px] h-8 px-2 rounded-lg text-xs font-bold bg-surface-2 text-ink border border-border hover:border-primary hover:text-primary inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Receipt className="w-3.5 h-3.5" />
-                    Pagam.
+                    Faturas
                   </button>
 
                   <button
                     type="button"
                     onClick={() => openDetail(emp, 'historico')}
                     className="h-8 w-8 rounded-lg bg-surface-2 text-muted border border-border hover:border-primary hover:text-primary inline-flex items-center justify-center cursor-pointer shrink-0"
-                    title="Histórico de atividades"
-                    aria-label="Histórico de atividades"
+                    title="Histórico administrativo"
+                    aria-label="Histórico administrativo"
                   >
                     <History className="w-3.5 h-3.5" />
                   </button>
@@ -841,6 +995,14 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             await refreshEmpresa();
           }
         }}
+      />
+
+      {/* Modal de confirmação para restaurar empresa direto da aba Arquivadas */}
+      <SaasConfirmActionModal
+        config={restoreModalConfig}
+        loading={restoring}
+        onClose={() => !restoring && setRestoreTarget(null)}
+        onConfirm={handleConfirmDirectRestore}
       />
     </div>
   );

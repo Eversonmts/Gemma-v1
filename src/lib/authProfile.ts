@@ -1,4 +1,5 @@
-import { supabase } from './supabase';
+import { ensureFreshSession, supabase } from './supabase';
+import { isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from './authSession';
 import { EquipePermission, TeamRole, UsuarioEquipe } from '../types/gema';
 
 export const EQUIPE_PROFILE_COLUMNS = [
@@ -32,7 +33,7 @@ export const EQUIPE_PROFILE_COLUMNS = [
 export interface ProfileLookupResult {
   ok: boolean;
   profile?: UsuarioEquipe;
-  reason?: 'unauthenticated' | 'not_linked' | 'inactive' | 'query_error';
+  reason?: 'unauthenticated' | 'session_expired' | 'not_linked' | 'inactive' | 'query_error';
   message?: string;
   error?: unknown;
 }
@@ -87,9 +88,20 @@ export function resolveTeamProfileRows(
  */
 export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResult> {
   const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
-  const authUserId = sessionData?.session?.user?.id;
+  let authUserId = sessionData?.session?.user?.id;
 
-  if (sessionErr || !authUserId) {
+  if (sessionErr && isJwtExpiredError(sessionErr)) {
+    const refreshed = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
+    if (!refreshed.ok || !refreshed.session?.user?.id) {
+      return {
+        ok: false,
+        reason: 'session_expired',
+        message: SESSION_EXPIRED_MESSAGE,
+        error: refreshed.error || sessionErr,
+      };
+    }
+    authUserId = refreshed.session.user.id;
+  } else if (sessionErr || !authUserId) {
     return {
       ok: false,
       reason: 'unauthenticated',
@@ -98,7 +110,7 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
     };
   }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('usuarios_equipe')
     .select(EQUIPE_PROFILE_COLUMNS)
     .or(`auth_user_id.eq.${authUserId},id.eq.${authUserId}`)
@@ -106,7 +118,37 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
     .limit(1)
     .maybeSingle();
 
+  if (error && isJwtExpiredError(error)) {
+    const refreshed = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
+    if (!refreshed.ok || !refreshed.session?.user?.id) {
+      return {
+        ok: false,
+        reason: 'session_expired',
+        message: SESSION_EXPIRED_MESSAGE,
+        error,
+      };
+    }
+    authUserId = refreshed.session.user.id;
+    const retry = await supabase
+      .from('usuarios_equipe')
+      .select(EQUIPE_PROFILE_COLUMNS)
+      .or(`auth_user_id.eq.${authUserId},id.eq.${authUserId}`)
+      .order('ativo', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) {
+    if (isJwtExpiredError(error)) {
+      return {
+        ok: false,
+        reason: 'session_expired',
+        message: SESSION_EXPIRED_MESSAGE,
+        error,
+      };
+    }
     return {
       ok: false,
       reason: 'query_error',
@@ -176,6 +218,17 @@ export async function checkIsAdmin(): Promise<{ data: boolean; error: unknown }>
 
 export async function checkIsSuperAdmin(): Promise<{ data: boolean; error: unknown }> {
   const { data, error } = await supabase.rpc('is_super_admin');
+  return { data: Boolean(data), error: error ?? null };
+}
+
+/**
+ * Chama a função definitiva de autorização global no banco: public.eh_super_admin().
+ */
+export async function checkEhSuperAdmin(): Promise<{
+  data: boolean;
+  error: unknown;
+}> {
+  const { data, error } = await supabase.rpc('eh_super_admin');
   return { data: Boolean(data), error: error ?? null };
 }
 

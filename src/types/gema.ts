@@ -531,7 +531,22 @@ export interface ModulosAtivos {
   [key: string]: boolean | undefined;
 }
 
-export type EmpresaStatusAssinatura = 'teste' | 'ativa' | 'atrasada' | 'bloqueada';
+export type EmpresaStatusAssinatura =
+  | 'teste'
+  | 'ativa'
+  | 'atrasada'
+  | 'inadimplente'
+  | 'bloqueada'
+  | 'cancelada';
+
+export type GerenciarEmpresaSaasAcao =
+  | 'ativar'
+  | 'offline'
+  | 'bloquear'
+  | 'suspender'
+  | 'encerrar'
+  | 'excluir'
+  | 'restaurar';
 
 export type EmpresaStatusOperacional =
   | 'ativa'
@@ -643,6 +658,11 @@ export interface EmpresaAtiva {
   dias_avaliacao?: number | null;
   data_fim_avaliacao?: string | null;
   dia_vencimento?: number | null;
+  // Controle de situação e justificativa (public.empresas)
+  motivo_bloqueio?: string | null;
+  justificativa_status?: string | null;
+  status_alterado_em?: string | null;
+  status_alterado_por?: string | null;
   // Exclusão lógica (soft delete)
   excluida_em?: string | null;
   excluida_por?: string | null;
@@ -699,6 +719,19 @@ export interface SaasAuditoriaItem {
   justificativa?: string | null;
   detalhes?: Record<string, any> | null;
   criado_em: string;
+}
+
+export interface SaasEmpresaEvento {
+  id: string;
+  empresa_id: string;
+  acao: string;
+  data_hora: string | null;
+  responsavel: string | null;
+  responsavel_email?: string | null;
+  justificativa: string | null;
+  situacao_anterior: string | Record<string, any> | null;
+  situacao_posterior: string | Record<string, any> | null;
+  raw?: Record<string, any>;
 }
 
 export interface SaasEmpresaEquipeItem {

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Building2, Eye, EyeOff, Sparkles } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
-  atualizarEmpresaSaasAvancado,
+  atualizarEmpresaSaas,
   criarEmpresaSaas,
   fetchEmpresaOwnerAdmin,
   fetchTodasEmpresas,
@@ -195,25 +195,24 @@ export const SaasCreateCompanyModal: React.FC<SaasCreateCompanyModalProps> = ({
       let authStatusMsg: string | undefined;
 
       if (createdEmp?.id) {
-        await atualizarEmpresaSaasAvancado({
-          empresaId: createdEmp.id,
-          dados: {
-            nome_fantasia: nomeFantasia.trim() || null,
-            razao_social: razaoSocial.trim() || null,
-            documento: documento.replace(/\D/g, '') || null,
-            responsavel_nome: responsavelNome.trim() || cleanDonoNome,
-            email_contato: emailContato.trim().toLowerCase() || cleanDonoEmail,
-            endereco_completo: enderecoCompleto.trim() || null,
-            dominio_customizado: cleanDomain,
-            plano_nome: planoNome.trim() || 'Essencial',
-            data_inicio: dataInicio || getHojeLocalISO(),
-            dias_avaliacao: parsedDiasTeste,
-            data_fim_avaliacao: dataFimAvaliacao,
-            dia_vencimento: parsedDiaVenc,
-            observacoes_admin: observacoesAdmin.trim() || null,
-          },
-          justificativa: 'Provisionamento inicial de nova empresa SaaS',
+        const extraPatchRes = await atualizarEmpresaSaas(createdEmp.id, {
+          nome_fantasia: nomeFantasia.trim() || null,
+          razao_social: razaoSocial.trim() || null,
+          documento: documento.replace(/\D/g, '') || null,
+          responsavel_nome: responsavelNome.trim() || cleanDonoNome,
+          email_contato: emailContato.trim().toLowerCase() || cleanDonoEmail,
+          endereco_completo: enderecoCompleto.trim() || null,
+          dominio_customizado: cleanDomain,
+          plano_nome: planoNome.trim() || 'Essencial',
+          data_inicio: dataInicio || getHojeLocalISO(),
+          dias_avaliacao: parsedDiasTeste,
+          data_fim_avaliacao: dataFimAvaliacao,
+          dia_vencimento: parsedDiaVenc,
+          observacoes_admin: observacoesAdmin.trim() || null,
         });
+        if (extraPatchRes.warning) {
+          toast(extraPatchRes.warning, { icon: '⚠️', duration: 6000 });
+        }
 
         const ownerRes = await fetchEmpresaOwnerAdmin(createdEmp.id);
         const pwdRes = await resetOrSetEmpresaOwnerPassword({
