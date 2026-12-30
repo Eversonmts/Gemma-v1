@@ -3640,6 +3640,402 @@ REGRAS OBRIGATÓRIAS:
     }
   });
 
+  // =========================================================================
+  // FASE 4 — CONSULTA SEGURA DE PEDIDO POR TELEFONE + NÚMERO DO PEDIDO
+  // Sem criação de conta, sem senha, sem SMS, sem exposição de dados internos.
+  // =========================================================================
+  const orderIdentifyLimiter = createRateLimiter('order-identify', 20);
+  const orderLookupLimiter = createRateLimiter('order-lookup', 15);
+  const orderLookupFailBuckets = new Map<string, { count: number; lockUntil: number; firstAt: number }>();
+  const ORDER_LOOKUP_MAX_FAILS = 6;
+  const ORDER_LOOKUP_WINDOW_MS = 10 * 60 * 1000;
+  const ORDER_LOOKUP_LOCK_MS = 10 * 60 * 1000;
+
+  const normalizeLookupPhone = (raw: unknown): string => {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+      return digits.slice(2);
+    }
+    return digits;
+  };
+
+  const normalizeOrderCodeServer = (raw: unknown): string =>
+    String(raw || '')
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, '')
+      .toLowerCase();
+
+  const mapPublicOrderStatus = (
+    rawStatus: unknown
+  ): { visual: 'pendente' | 'em_preparacao' | 'em_rota' | 'entregue' | 'cancelado'; label: string } => {
+    switch (String(rawStatus || '').trim().toLowerCase()) {
+      case 'pendente':
+        return { visual: 'pendente', label: 'Pendente' };
+      case 'analise':
+      case 'remarcar':
+        return { visual: 'em_preparacao', label: 'Em preparação' };
+      case 'em_rota':
+      case 'proxima':
+        return { visual: 'em_rota', label: 'Em rota' };
+      case 'entregue':
+        return { visual: 'entregue', label: 'Entregue' };
+      case 'cancelado':
+        return { visual: 'cancelado', label: 'Cancelado' };
+      default:
+        return { visual: 'pendente', label: 'Pendente' };
+    }
+  };
+
+  const getLookupFailKey = (req: express.Request, empresaSlug: string, phone: string): string => {
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim();
+    const ip = forwarded || req.socket.remoteAddress || 'unknown';
+    return `${ip}:${empresaSlug}:${phone}`;
+  };
+
+  const checkLookupLockout = (key: string): number => {
+    const now = Date.now();
+    const entry = orderLookupFailBuckets.get(key);
+    if (!entry) return 0;
+    if (entry.lockUntil > now) {
+      return Math.ceil((entry.lockUntil - now) / 1000);
+    }
+    if (now - entry.firstAt > ORDER_LOOKUP_WINDOW_MS) {
+      orderLookupFailBuckets.delete(key);
+    }
+    return 0;
+  };
+
+  const recordLookupFailure = (key: string): void => {
+    const now = Date.now();
+    const current = orderLookupFailBuckets.get(key);
+    if (!current || now - current.firstAt > ORDER_LOOKUP_WINDOW_MS) {
+      orderLookupFailBuckets.set(key, { count: 1, lockUntil: 0, firstAt: now });
+      return;
+    }
+    const nextCount = current.count + 1;
+    orderLookupFailBuckets.set(key, {
+      count: nextCount,
+      firstAt: current.firstAt,
+      lockUntil: nextCount >= ORDER_LOOKUP_MAX_FAILS ? now + ORDER_LOOKUP_LOCK_MS : 0,
+    });
+  };
+
+  const isMissingOrderLookupRpc = (text: string): boolean =>
+    /rpc_consultar_pedido_cliente|PGRST202|42883|does not exist/i.test(text || '');
+
+  const resolvePublicOrderLookupFallback = async (
+    cfg: { url: string; headers: Record<string, string> },
+    empresaSlug: string,
+    phone: string,
+    code: string
+  ): Promise<
+    | { ok: true; etapa: 'identificacao'; status: 'nao_encontrado' | 'confirmacao_necessaria'; multiplosCadastros: boolean }
+    | { ok: true; etapa: 'consulta'; encontrado: false }
+    | { ok: true; etapa: 'consulta'; encontrado: true; pedido: Record<string, unknown> }
+    | { ok: false; error: string }
+  > => {
+    const empUrl = new URL(`${cfg.url}/rest/v1/empresas`);
+    empUrl.searchParams.set('select', 'id');
+    empUrl.searchParams.set('slug', `eq.${empresaSlug}`);
+    empUrl.searchParams.set('limit', '1');
+    const empRes = await fetch(empUrl.toString(), { headers: cfg.headers });
+    if (!empRes.ok) {
+      return { ok: false, error: 'Não foi possível validar a loja agora.' };
+    }
+    const empRow = ((await empRes.json().catch(() => [])) as Array<{ id?: string }>)?.[0];
+    if (!empRow?.id) {
+      return code
+        ? { ok: true, etapa: 'consulta', encontrado: false }
+        : { ok: true, etapa: 'identificacao', status: 'nao_encontrado', multiplosCadastros: false };
+    }
+    const empresaId = String(empRow.id);
+
+    // Filtra apenas clientes da empresa atual usando os últimos 4 dígitos para reduzir tráfego,
+    // depois compara o número normalizado completo com DDD em memória (sem escolher arbitrariamente).
+    const last4 = phone.slice(-4);
+    const cliUrl = new URL(`${cfg.url}/rest/v1/clientes`);
+    cliUrl.searchParams.set('select', 'id,telefone');
+    cliUrl.searchParams.set('empresa_id', `eq.${empresaId}`);
+    cliUrl.searchParams.set('telefone', `ilike.*${last4}*`);
+    cliUrl.searchParams.set('limit', '200');
+    const cliRes = await fetch(cliUrl.toString(), { headers: cfg.headers });
+    if (!cliRes.ok) {
+      return { ok: false, error: 'Não foi possível consultar os cadastros da loja agora.' };
+    }
+    const cliRows = (await cliRes.json().catch(() => [])) as Array<{ id?: string; telefone?: string | null }>;
+    const matchedClientIds = cliRows
+      .filter((c) => c?.id && normalizeLookupPhone(c.telefone) === phone)
+      .map((c) => String(c.id));
+
+    if (!code) {
+      if (matchedClientIds.length === 0) {
+        return {
+          ok: true,
+          etapa: 'identificacao',
+          status: 'nao_encontrado',
+          multiplosCadastros: false,
+        };
+      }
+      return {
+        ok: true,
+        etapa: 'identificacao',
+        status: 'confirmacao_necessaria',
+        multiplosCadastros: matchedClientIds.length > 1,
+      };
+    }
+
+    if (matchedClientIds.length === 0) {
+      return { ok: true, etapa: 'consulta', encontrado: false };
+    }
+
+    const pedUrl = new URL(`${cfg.url}/rest/v1/pedidos`);
+    pedUrl.searchParams.set(
+      'select',
+      'id,created_at,status,data_entrega,valor_produtos,taxa_entrega,valor_total,cliente_id,empresa_id'
+    );
+    pedUrl.searchParams.set('empresa_id', `eq.${empresaId}`);
+    pedUrl.searchParams.set('cliente_id', `in.(${matchedClientIds.join(',')})`);
+    pedUrl.searchParams.set('order', 'created_at.desc');
+    pedUrl.searchParams.set('limit', '200');
+    const pedRes = await fetch(pedUrl.toString(), { headers: cfg.headers });
+    if (!pedRes.ok) {
+      return { ok: false, error: 'Não foi possível consultar os pedidos agora.' };
+    }
+    const pedRows = (await pedRes.json().catch(() => [])) as Array<Record<string, any>>;
+    const matchedOrder = pedRows.find((p) => {
+      const idStr = String(p.id || '').toLowerCase();
+      if (!idStr) return false;
+      if (String(p.empresa_id || '') !== empresaId) return false;
+      if (!matchedClientIds.includes(String(p.cliente_id || ''))) return false;
+      return idStr === code || (code.length === 8 && idStr.slice(0, 8) === code);
+    });
+
+    if (!matchedOrder) {
+      return { ok: true, etapa: 'consulta', encontrado: false };
+    }
+
+    const itensUrl = new URL(`${cfg.url}/rest/v1/pedido_itens`);
+    itensUrl.searchParams.set('select', 'produto_nome,quantidade');
+    itensUrl.searchParams.set('pedido_id', `eq.${String(matchedOrder.id)}`);
+    itensUrl.searchParams.set('limit', '100');
+    const itensRes = await fetch(itensUrl.toString(), { headers: cfg.headers });
+    const rawItens = itensRes.ok
+      ? ((await itensRes.json().catch(() => [])) as Array<{ produto_nome?: string | null; quantidade?: number | null }>)
+      : [];
+
+    const mappedStatus = mapPublicOrderStatus(matchedOrder.status);
+    return {
+      ok: true,
+      etapa: 'consulta',
+      encontrado: true,
+      pedido: {
+        numero_pedido: String(matchedOrder.id).slice(0, 8).toUpperCase(),
+        data_compra: matchedOrder.created_at || null,
+        data_prevista_entrega: matchedOrder.data_entrega || null,
+        status: String(matchedOrder.status || 'pendente'),
+        status_visual: mappedStatus.visual,
+        status_label: mappedStatus.label,
+        valor_produtos: Number(matchedOrder.valor_produtos || 0),
+        taxa_entrega: Number(matchedOrder.taxa_entrega || 0),
+        valor_total: Number(matchedOrder.valor_total || 0),
+        itens: rawItens.map((it) => ({
+          nome: String(it.produto_nome || 'Produto').trim() || 'Produto',
+          quantidade: Number(it.quantidade || 1),
+        })),
+      },
+    };
+  };
+
+  // POST /api/storefront/orders/identify — Etapa 1: localizar cliente por telefone sem expor histórico nem PII
+  app.post('/api/storefront/orders/identify', orderIdentifyLimiter, async (req, res) => {
+    const cfg = getSupabaseAdminConfig();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        error: 'Consulta de pedidos indisponível no momento neste servidor.',
+      });
+      return;
+    }
+
+    const empresaSlug = String(req.body?.empresaSlug || '')
+      .trim()
+      .toLowerCase();
+    const phone = normalizeLookupPhone(req.body?.telefone);
+    if (!empresaSlug || !/^[a-z0-9-]+$/.test(empresaSlug)) {
+      res.status(400).json({ ok: false, error: 'Loja não identificada.' });
+      return;
+    }
+    if (phone.length < 10 || phone.length > 11) {
+      res.status(400).json({ ok: false, error: 'Informe um telefone válido com DDD.' });
+      return;
+    }
+
+    try {
+      const rpcRes = await fetch(`${cfg.url}/rest/v1/rpc/rpc_consultar_pedido_cliente`, {
+        method: 'POST',
+        headers: cfg.headers,
+        body: JSON.stringify({
+          p_empresa_slug: empresaSlug,
+          p_telefone: phone,
+          p_numero_pedido: null,
+        }),
+      });
+
+      if (rpcRes.ok) {
+        const payload = (await rpcRes.json().catch(() => null)) as Record<string, any> | null;
+        if (payload?.ok) {
+          res.json({
+            ok: true,
+            status: payload.status === 'confirmacao_necessaria' ? 'confirmacao_necessaria' : 'nao_encontrado',
+            multiplosCadastros: Boolean(payload.multiplos_cadastros),
+            requiresOrderNumber: Boolean(payload.confirmacao_necessaria),
+          });
+          return;
+        }
+      } else {
+        const errText = await rpcRes.text().catch(() => '');
+        if (!isMissingOrderLookupRpc(errText)) {
+          res.status(500).json({ ok: false, error: 'Não foi possível verificar seu telefone agora.' });
+          return;
+        }
+      }
+
+      const fallback = await resolvePublicOrderLookupFallback(cfg, empresaSlug, phone, '');
+      if (fallback.ok === false) {
+        res.status(500).json({ ok: false, error: (fallback as { error: string }).error });
+        return;
+      }
+      if (fallback.etapa === 'identificacao') {
+        res.json({
+          ok: true,
+          status: fallback.status,
+          multiplosCadastros: fallback.multiplosCadastros,
+          requiresOrderNumber: fallback.status === 'confirmacao_necessaria',
+        });
+        return;
+      }
+      res.json({ ok: true, status: 'nao_encontrado', multiplosCadastros: false, requiresOrderNumber: false });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao verificar telefone.' });
+    }
+  });
+
+  // POST /api/storefront/orders/lookup — Etapa 2: validação quádrupla (telefone + pedido + cliente + empresa)
+  app.post('/api/storefront/orders/lookup', orderLookupLimiter, async (req, res) => {
+    const cfg = getSupabaseAdminConfig();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        error: 'Consulta de pedidos indisponível no momento neste servidor.',
+      });
+      return;
+    }
+
+    const empresaSlug = String(req.body?.empresaSlug || '')
+      .trim()
+      .toLowerCase();
+    const phone = normalizeLookupPhone(req.body?.telefone);
+    const code = normalizeOrderCodeServer(req.body?.numeroPedido);
+
+    if (!empresaSlug || !/^[a-z0-9-]+$/.test(empresaSlug)) {
+      res.status(400).json({ ok: false, error: 'Loja não identificada.' });
+      return;
+    }
+    if (phone.length < 10 || phone.length > 11) {
+      res.status(400).json({ ok: false, error: 'Informe um telefone válido com DDD.' });
+      return;
+    }
+    if (!/^[0-9a-f-]{8,36}$/.test(code) || (code.length !== 8 && !UUID_RE_PIN.test(code))) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe o número do pedido com 8 caracteres (ex.: #A1B2C3D4) ou o código completo.',
+      });
+      return;
+    }
+
+    const failKey = getLookupFailKey(req, empresaSlug, phone);
+    const retryAfter = checkLookupLockout(failKey);
+    if (retryAfter > 0) {
+      res.status(429).json({
+        ok: false,
+        retryAfterSeconds: retryAfter,
+        error: `Muitas tentativas inválidas. Aguarde ${Math.ceil(retryAfter / 60)} min para tentar novamente.`,
+      });
+      return;
+    }
+
+    try {
+      let lookupResult:
+        | { ok: true; encontrado: false }
+        | { ok: true; encontrado: true; pedido: Record<string, unknown> }
+        | null = null;
+
+      const rpcRes = await fetch(`${cfg.url}/rest/v1/rpc/rpc_consultar_pedido_cliente`, {
+        method: 'POST',
+        headers: cfg.headers,
+        body: JSON.stringify({
+          p_empresa_slug: empresaSlug,
+          p_telefone: phone,
+          p_numero_pedido: code,
+        }),
+      });
+
+      if (rpcRes.ok) {
+        const payload = (await rpcRes.json().catch(() => null)) as Record<string, any> | null;
+        if (payload?.ok && payload?.etapa === 'consulta') {
+          if (payload.encontrado && payload.pedido) {
+            lookupResult = { ok: true, encontrado: true, pedido: payload.pedido };
+          } else {
+            lookupResult = { ok: true, encontrado: false };
+          }
+        }
+      } else {
+        const errText = await rpcRes.text().catch(() => '');
+        if (!isMissingOrderLookupRpc(errText)) {
+          res.status(500).json({ ok: false, error: 'Não foi possível consultar o pedido agora.' });
+          return;
+        }
+      }
+
+      if (!lookupResult) {
+        const fallback = await resolvePublicOrderLookupFallback(cfg, empresaSlug, phone, code);
+        if (!fallback.ok) {
+          res.status(500).json({ ok: false, error: (fallback as { error: string }).error });
+          return;
+        }
+        if (fallback.etapa === 'consulta') {
+          lookupResult = fallback;
+        } else {
+          lookupResult = { ok: true, encontrado: false };
+        }
+      }
+
+      if (!lookupResult.encontrado) {
+        recordLookupFailure(failKey);
+        res.status(404).json({
+          ok: false,
+          encontrado: false,
+          error:
+            'Não encontramos um pedido com essa combinação de telefone e número do pedido nesta loja.',
+        });
+        return;
+      }
+
+      orderLookupFailBuckets.delete(failKey);
+      res.json({
+        ok: true,
+        encontrado: true,
+        pedido: lookupResult.pedido,
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao consultar o pedido.' });
+    }
+  });
+
+
   if (process.env.NODE_ENV !== 'production') {
     const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
