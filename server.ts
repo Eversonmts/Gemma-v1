@@ -3640,6 +3640,83 @@ REGRAS OBRIGATÓRIAS:
     }
   });
 
+  // POST /api/team/complete-first-access — Libera APENAS trocar_senha_primeiro_acesso=false para o próprio funcionário autenticado
+  app.post('/api/team/complete-first-access', teamLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {});
+    if (!auth) return;
+
+    // Rejeita tentativa explícita de alterar outro funcionário, perfil, permissões ou vínculo
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const forbiddenKeys = [
+      'id',
+      'memberId',
+      'userId',
+      'auth_user_id',
+      'perfil',
+      'cargo',
+      'empresa_id',
+      'empresaId',
+      'ativo',
+      'status_acesso',
+      'permissoes',
+      'permissoes_granulares',
+      'gerenciar_equipe',
+      'is_super_admin',
+    ];
+    const attemptedForbidden = forbiddenKeys.find((k) => k in body);
+    if (attemptedForbidden) {
+      res.status(403).json({
+        ok: false,
+        error: 'Sem permissão para alterar perfil, permissões ou vínculo.',
+      });
+      return;
+    }
+
+    try {
+      const callerId = String(auth.caller.id || '').trim();
+      if (!callerId) {
+        res.status(403).json({ ok: false, error: 'Cadastro de funcionário não identificado.' });
+        return;
+      }
+
+      const dbUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      dbUrl.searchParams.set('id', `eq.${callerId}`);
+      dbUrl.searchParams.set('auth_user_id', `eq.${auth.callerAuthId}`);
+      dbUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      const patchRes = await fetch(dbUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({ trocar_senha_primeiro_acesso: false }),
+      });
+
+      if (!patchRes.ok) {
+        const errText = await patchRes.text().catch(() => '');
+        res.status(500).json({
+          ok: false,
+          error: /Sem permiss/i.test(errText)
+            ? 'O gatilho do banco bloqueou a atualização do indicador de primeiro acesso. Aplique supabase_migracao_fase5_primeiro_acesso_senha.sql no Supabase.'
+            : 'Não foi possível atualizar o indicador de primeiro acesso no servidor.',
+        });
+        return;
+      }
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: callerId,
+        usuarioAlvoNome: String(auth.caller.nome || auth.caller.email || 'Funcionário'),
+        autorId: callerId,
+        autorNome: String(auth.caller.nome || auth.caller.email || 'Funcionário'),
+        acao: 'primeiro_acesso_senha_definida',
+        resumo: 'Funcionário concluiu a definição da senha pessoal no primeiro acesso.',
+        detalhes: {},
+      });
+
+      res.json({ ok: true, message: 'Primeiro acesso concluído com sucesso.' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao liberar primeiro acesso.' });
+    }
+  });
+
   // =========================================================================
   // FASE 4 — CONSULTA SEGURA DE PEDIDO POR TELEFONE + NÚMERO DO PEDIDO
   // Sem criação de conta, sem senha, sem SMS, sem exposição de dados internos.

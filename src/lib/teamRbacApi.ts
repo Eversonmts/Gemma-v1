@@ -271,3 +271,10 @@ export function changeSelfPasswordApi(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+export function completeFirstAccessApi(): Promise<ApiCallResult<{ message: string }>> {
+  return authedFetch<{ message: string }>('/api/team/complete-first-access', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
