@@ -11,6 +11,7 @@ import {
   MapPin,
   Package,
   Pencil,
+  Lock,
   Phone,
   Plus,
   ShieldCheck,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
+  changeCustomerPin,
   completeCustomerProfile,
   CustomerAccount,
   CustomerAddress,
@@ -30,6 +32,7 @@ import {
   getCustomerInitials,
   getPaymentMethodLabel,
   getPaymentStatusLabel,
+  isWeakClientPin,
   saveCustomerAddress,
   saveCustomerPreferences,
   setPrimaryCustomerAddress,
@@ -41,7 +44,7 @@ import {
   getTrackedOrderStatusMeta,
   inferUfFromCity,
 } from '../../lib/storefrontTracking';
-import { COMMON_CITIES, formatarDataBR, formatBRL } from '../../lib/format';
+import { cleanPhoneDigits, COMMON_CITIES, formatarDataBR, formatBRL } from '../../lib/format';
 import { formatCepMask } from '../../lib/storefrontConfig';
 import { useBodyScrollLock } from '../../lib/scrollLock';
 
@@ -89,6 +92,13 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   const [perfilEmail, setPerfilEmail] = useState(account.email || '');
   const [savingPerfil, setSavingPerfil] = useState(false);
 
+  // Alteração de PIN
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+
   // Endereços
   const [editingAddress, setEditingAddress] = useState<CustomerAddress | null>(null);
   const [showAddressForm, setShowAddressForm] = useState(false);
@@ -128,6 +138,10 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   useEffect(() => {
     setPerfilNome(account.nome || '');
     setPerfilEmail(account.email || '');
+    setCurrentPin('');
+    setNewPin('');
+    setConfirmNewPin('');
+    setPinError(null);
     setPrefPromocoes(account.pref_promocoes);
     setPrefAtualizacoes(account.pref_atualizacoes_pedido);
   }, [account]);
@@ -175,6 +189,50 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   const isPendingReview = account.status_vinculo === 'pendente_revisao';
   const initials = getCustomerInitials(account.nome);
   const formattedPhone = formatBrazilianWhatsAppMask(account.telefone);
+
+  const handleChangePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    const cur = cleanPhoneDigits(currentPin).slice(0, 6);
+    const nxt = cleanPhoneDigits(newPin).slice(0, 6);
+    const cnf = cleanPhoneDigits(confirmNewPin).slice(0, 6);
+    if (cur.length !== 6 || nxt.length !== 6) {
+      setPinError('Os PINs devem conter exatamente 6 dígitos numéricos.');
+      return;
+    }
+    if (nxt !== cnf) {
+      setPinError('A confirmação do novo PIN não confere.');
+      return;
+    }
+    if (nxt === cur) {
+      setPinError('Escolha um novo PIN diferente do atual.');
+      return;
+    }
+    if (isWeakClientPin(nxt, account.telefone)) {
+      setPinError(
+        'Escolha um PIN mais seguro (evite números repetidos, sequências como 123456 ou parte do seu telefone).'
+      );
+      return;
+    }
+    setSavingPin(true);
+    try {
+      const res = await changeCustomerPin(empresaSlug, {
+        currentPin: cur,
+        newPin: nxt,
+        confirmPin: cnf,
+      });
+      if (!res.ok) {
+        setPinError(res.error || 'Não foi possível alterar seu PIN.');
+        return;
+      }
+      setCurrentPin('');
+      setNewPin('');
+      setConfirmNewPin('');
+      toast.success('PIN alterado com sucesso! Outras sessões foram encerradas.');
+    } finally {
+      setSavingPin(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -430,7 +488,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
             <div>
               <h2 className="text-sm font-extrabold text-[#1F2421]">Dados pessoais</h2>
               <p className="text-xs text-[#5C645E]">
-                Seu telefone é confirmado por SMS e não pode ser alterado manualmente.
+                Seu telefone identifica seu acesso por PIN nesta loja e não pode ser alterado manualmente.
               </p>
             </div>
 
@@ -448,7 +506,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
 
             <div className="space-y-1">
               <label className="block text-xs font-bold text-[#1F2421]">
-                Telefone verificado
+                Telefone cadastrado
               </label>
               <div className="h-11 px-3 rounded-xl bg-[#F3F4F6] border border-[#E5E7EB] text-sm font-mono font-semibold text-[#4B5563] flex items-center gap-2">
                 <Phone className="w-4 h-4 text-[#059669] shrink-0" />
@@ -485,6 +543,96 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
               style={{ backgroundColor: primaryColor }}
             >
               {savingPerfil ? 'Salvando...' : 'Salvar alterações'}
+            </button>
+          </form>
+        )}
+
+        {activeTab === 'perfil' && (
+          <form
+            onSubmit={handleChangePin}
+            className="bg-white border border-[#EAE5DC] rounded-3xl p-5 space-y-3.5 shadow-[0_2px_10px_rgba(31,36,33,0.04)]"
+          >
+            <div className="flex items-start gap-2.5">
+              <div
+                className="w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 mt-0.5"
+                style={{ backgroundColor: primaryColor }}
+              >
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold text-[#1F2421]">Alterar PIN de acesso</h2>
+                <p className="text-xs text-[#5C645E]">
+                  Ao trocar seu PIN, outros dispositivos conectados serão desconectados.
+                </p>
+              </div>
+            </div>
+
+            {pinError && (
+              <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs leading-relaxed">
+                {pinError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-[#1F2421]">PIN atual</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="current-password"
+                  maxLength={6}
+                  required
+                  value={currentPin}
+                  onChange={(e) => {
+                    setPinError(null);
+                    setCurrentPin(cleanPhoneDigits(e.target.value).slice(0, 6));
+                  }}
+                  placeholder="••••••"
+                  className="w-full h-11 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono font-bold tracking-[0.25em] text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-[#1F2421]">Novo PIN</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="new-password"
+                  maxLength={6}
+                  required
+                  value={newPin}
+                  onChange={(e) => {
+                    setPinError(null);
+                    setNewPin(cleanPhoneDigits(e.target.value).slice(0, 6));
+                  }}
+                  placeholder="••••••"
+                  className="w-full h-11 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono font-bold tracking-[0.25em] text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-[#1F2421]">Confirmar novo PIN</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="new-password"
+                  maxLength={6}
+                  required
+                  value={confirmNewPin}
+                  onChange={(e) => {
+                    setPinError(null);
+                    setConfirmNewPin(cleanPhoneDigits(e.target.value).slice(0, 6));
+                  }}
+                  placeholder="••••••"
+                  className="w-full h-11 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono font-bold tracking-[0.25em] text-[#1F2421] outline-none focus:bg-white focus:border-[#1F2421]"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingPin || currentPin.length !== 6 || newPin.length !== 6 || confirmNewPin.length !== 6}
+              className="w-full sm:w-auto h-10 px-5 rounded-xl border border-[#DDD6C9] bg-white hover:bg-[#FAF8F5] text-xs font-extrabold text-[#1F2421] cursor-pointer disabled:opacity-50"
+            >
+              {savingPin ? 'Atualizando PIN...' : 'Salvar novo PIN'}
             </button>
           </form>
         )}

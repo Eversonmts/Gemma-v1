@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -834,6 +835,1293 @@ REGRAS OBRIGATÓRIAS:
         error: 'Erro interno ao atualizar senha do lojista.',
       });
     }
+  });
+
+
+  // ============================================================================
+  // AUTENTICAÇÃO "MINHA CONTA" DO CLIENTE — TELEFONE + PIN (SEM SMS)
+  // Isolamento multiempresa por empresa_id, hash scrypt com salt único,
+  // sessão opaca Bearer (apenas SHA-256 no banco) e proteção anti-força bruta.
+  // ============================================================================
+  const customerLoginLimiter = createRateLimiter('customer-login', 20);
+  const customerRegisterLimiter = createRateLimiter('customer-register', 10);
+  const customerPinChangeLimiter = createRateLimiter('customer-pin-change', 10);
+  const customerAccountLimiter = createRateLimiter('customer-account', 60);
+
+  const PIN_SCRYPT_N = 16384;
+  const PIN_SCRYPT_R = 8;
+  const PIN_SCRYPT_P = 1;
+  const PIN_SCRYPT_KEYLEN = 64;
+  const CUSTOMER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const PIN_RE = /^\d{6}$/;
+  const UUID_RE_PIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const EMAIL_RE_PIN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  // Hash dummy pré-computado em memória para uniformizar tempo de resposta quando a conta não existe
+  const DUMMY_PIN_HASH = (() => {
+    const salt = crypto.randomBytes(16);
+    const derived = crypto.scryptSync('000000', salt, PIN_SCRYPT_KEYLEN, {
+      N: PIN_SCRYPT_N,
+      r: PIN_SCRYPT_R,
+      p: PIN_SCRYPT_P,
+    });
+    return ['scrypt', PIN_SCRYPT_N, PIN_SCRYPT_R, PIN_SCRYPT_P, salt.toString('base64url'), derived.toString('base64url')].join('$');
+  })();
+
+  const hashCustomerPin = (pin: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const salt = crypto.randomBytes(16);
+      crypto.scrypt(
+        pin,
+        salt,
+        PIN_SCRYPT_KEYLEN,
+        { N: PIN_SCRYPT_N, r: PIN_SCRYPT_R, p: PIN_SCRYPT_P },
+        (err, derived) => {
+          if (err) return reject(err);
+          resolve(
+            ['scrypt', PIN_SCRYPT_N, PIN_SCRYPT_R, PIN_SCRYPT_P, salt.toString('base64url'), derived.toString('base64url')].join('$')
+          );
+        }
+      );
+    });
+
+  const verifyCustomerPin = (pin: string, storedHash: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      try {
+        const parts = String(storedHash || '').split('$');
+        if (parts.length !== 6 || parts[0] !== 'scrypt') {
+          resolve(false);
+          return;
+        }
+        const n = Number(parts[1]);
+        const r = Number(parts[2]);
+        const p = Number(parts[3]);
+        const salt = Buffer.from(parts[4], 'base64url');
+        const expected = Buffer.from(parts[5], 'base64url');
+        if (
+          !Number.isFinite(n) ||
+          !Number.isFinite(r) ||
+          !Number.isFinite(p) ||
+          salt.length < 8 ||
+          expected.length < 16
+        ) {
+          resolve(false);
+          return;
+        }
+        crypto.scrypt(pin, salt, expected.length, { N: n, r, p }, (err, derived) => {
+          if (err || derived.length !== expected.length) {
+            resolve(false);
+            return;
+          }
+          resolve(crypto.timingSafeEqual(derived, expected));
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+
+  const isWeakCustomerPin = (pin: string, phoneDigits: string): boolean => {
+    if (!PIN_RE.test(pin)) return true;
+    if (/^(\d)\1{5}$/.test(pin)) return true;
+    const asc = '012345678901234';
+    const desc = '987654321098765';
+    if (asc.includes(pin) || desc.includes(pin)) return true;
+    const phone = String(phoneDigits || '').replace(/\D/g, '');
+    if (phone.length >= 6 && (phone.endsWith(pin) || phone.startsWith(pin))) return true;
+    return false;
+  };
+
+  const normalizeBrPhoneServer = (raw: string | null | undefined): string => {
+    let digits = String(raw || '').replace(/\D/g, '');
+    if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+      digits = digits.slice(2);
+    }
+    return digits.slice(0, 11);
+  };
+
+  const brPhoneKeyServer = (raw: string | null | undefined): string => {
+    const norm = normalizeBrPhoneServer(raw);
+    if (norm.length === 11 && norm[2] === '9') {
+      return norm.slice(0, 2) + norm.slice(3);
+    }
+    return norm;
+  };
+
+  const sha256Hex = (value: string): string =>
+    crypto.createHash('sha256').update(value).digest('hex');
+
+  const getClientIpHash = (req: express.Request): string => {
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim();
+    const rawIp = forwarded || req.socket.remoteAddress || 'unknown';
+    return sha256Hex(`lojaki-ip:${rawIp}`).slice(0, 32);
+  };
+
+  const computeLockoutMinutes = (failedAttempts: number): number => {
+    if (failedAttempts >= 12) return 24 * 60;
+    if (failedAttempts >= 8) return 60;
+    if (failedAttempts >= 5) return 15;
+    return 0;
+  };
+
+  const formatWaitLabel = (seconds: number): string => {
+    const mins = Math.max(1, Math.ceil(seconds / 60));
+    if (mins >= 60) {
+      const hrs = Math.ceil(mins / 60);
+      return hrs === 1 ? '1 hora' : `${hrs} horas`;
+    }
+    return mins === 1 ? '1 minuto' : `${mins} minutos`;
+  };
+
+  const getSupabaseAdminConfig = () => {
+    const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+      .trim()
+      .replace(/\/+$/, '');
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (!url || !serviceRoleKey) return null;
+    return {
+      url,
+      serviceRoleKey,
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        'Content-Type': 'application/json',
+      },
+    };
+  };
+
+  const isMissingPinMigrationText = (text: string): boolean =>
+    /cliente_pin_credenciais|cliente_auth_sessoes|cliente_auth_tentativas|cliente_pin_checar_telefone|cliente_pin_conta_obter|auth_metodo|PGRST205|PGRST202|42P01|42883/i.test(
+      text
+    );
+
+  const sendPinMigrationOrError = (res: express.Response, errText: string, fallback: string) => {
+    if (isMissingPinMigrationText(errText)) {
+      res.status(503).json({
+        ok: false,
+        missingMigration: true,
+        error:
+          'Estrutura de autenticação por PIN ainda não aplicada no banco. Execute supabase_migracao_fase2_minha_conta_pin.sql no Supabase SQL Editor.',
+      });
+      return;
+    }
+    res.status(500).json({ ok: false, error: fallback });
+  };
+
+  const resolveActiveEmpresaServer = async (
+    cfg: { url: string; headers: Record<string, string> },
+    rawSlug: unknown
+  ): Promise<{ id: string; slug: string; nome: string } | null> => {
+    const slug = sanitizeSlugServer(String(rawSlug || ''));
+    if (!slug) return null;
+    const empUrl = new URL(`${cfg.url}/rest/v1/empresas`);
+    empUrl.searchParams.set('select', 'id,slug,nome');
+    empUrl.searchParams.set('slug', `eq.${slug}`);
+    empUrl.searchParams.set('excluida_em', 'is.null');
+    empUrl.searchParams.set('limit', '1');
+    const r = await fetch(empUrl.toString(), { headers: cfg.headers });
+    if (!r.ok) return null;
+    const rows = (await r.json()) as Array<{ id?: string; slug?: string; nome?: string }>;
+    const row = rows?.[0];
+    if (!row?.id || !UUID_RE_PIN.test(row.id)) return null;
+    return { id: row.id, slug: String(row.slug || slug), nome: String(row.nome || slug) };
+  };
+
+  const callServiceRpc = async (
+    cfg: { url: string; headers: Record<string, string> },
+    fnName: string,
+    body: Record<string, unknown>
+  ): Promise<{ ok: boolean; status: number; data?: any; errText?: string }> => {
+    const r = await fetch(`${cfg.url}/rest/v1/rpc/${fnName}`, {
+      method: 'POST',
+      headers: cfg.headers,
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      const errText = await r.text().catch(() => '');
+      return { ok: false, status: r.status, errText };
+    }
+    const data = await r.json().catch(() => null);
+    return { ok: true, status: r.status, data };
+  };
+
+  const parseRpcErrorMessage = (errText: string, fallback: string): string => {
+    try {
+      const parsed = JSON.parse(errText);
+      const msg = String(parsed?.message || '').trim();
+      if (msg && msg.length <= 220) return msg;
+    } catch {
+      // ignora erro não JSON
+    }
+    return fallback;
+  };
+
+  const recordAuthAttempt = async (
+    cfg: { url: string; headers: Record<string, string> },
+    entry: {
+      empresaId: string;
+      telefoneChave: string | null;
+      ipHash: string;
+      acao: 'login' | 'register' | 'pin_change';
+      sucesso: boolean;
+      motivo?: string | null;
+    }
+  ) => {
+    try {
+      await fetch(`${cfg.url}/rest/v1/cliente_auth_tentativas`, {
+        method: 'POST',
+        headers: { ...cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          empresa_id: entry.empresaId,
+          telefone_chave: entry.telefoneChave,
+          ip_hash: entry.ipHash,
+          acao: entry.acao,
+          sucesso: entry.sucesso,
+          motivo: entry.motivo || null,
+        }),
+      });
+    } catch {
+      // não interrompe o fluxo caso o log falhe pontualmente
+    }
+  };
+
+  const countRecentAuthAttempts = async (
+    cfg: { url: string; headers: Record<string, string> },
+    params: {
+      acao: 'login' | 'register' | 'pin_change';
+      windowMinutes: number;
+      ipHash?: string;
+      empresaId?: string;
+      telefoneChave?: string;
+      onlyFailed?: boolean;
+    }
+  ): Promise<number> => {
+    const sinceIso = new Date(Date.now() - params.windowMinutes * 60_000).toISOString();
+    const u = new URL(`${cfg.url}/rest/v1/cliente_auth_tentativas`);
+    u.searchParams.set('select', 'id');
+    u.searchParams.set('acao', `eq.${params.acao}`);
+    u.searchParams.set('created_at', `gte.${sinceIso}`);
+    if (params.onlyFailed) u.searchParams.set('sucesso', 'eq.false');
+    if (params.ipHash) u.searchParams.set('ip_hash', `eq.${params.ipHash}`);
+    if (params.empresaId) u.searchParams.set('empresa_id', `eq.${params.empresaId}`);
+    if (params.telefoneChave) u.searchParams.set('telefone_chave', `eq.${params.telefoneChave}`);
+    u.searchParams.set('limit', '50');
+    const r = await fetch(u.toString(), { headers: cfg.headers });
+    if (!r.ok) return 0;
+    const rows = (await r.json().catch(() => [])) as Array<unknown>;
+    return Array.isArray(rows) ? rows.length : 0;
+  };
+
+  const createCustomerSession = async (
+    cfg: { url: string; headers: Record<string, string> },
+    empresaId: string,
+    contaId: string,
+    req: express.Request
+  ): Promise<{ token: string; expiresAt: string } | null> => {
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_TTL_MS).toISOString();
+    const ua = String(req.headers['user-agent'] || '').slice(0, 240) || null;
+    const r = await fetch(`${cfg.url}/rest/v1/cliente_auth_sessoes`, {
+      method: 'POST',
+      headers: { ...cfg.headers, Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        empresa_id: empresaId,
+        conta_id: contaId,
+        token_hash: tokenHash,
+        ip_hash: getClientIpHash(req),
+        user_agent: ua,
+        expires_at: expiresAt,
+      }),
+    });
+    if (!r.ok) return null;
+    return { token: rawToken, expiresAt };
+  };
+
+  const authenticateCustomerBearer = async (
+    req: express.Request,
+    res: express.Response,
+    rawEmpresaSlug: unknown
+  ): Promise<{
+    cfg: { url: string; serviceRoleKey: string; headers: Record<string, string> };
+    empresaId: string;
+    contaId: string;
+    sessionId: string;
+    tokenHash: string;
+  } | null> => {
+    const cfg = getSupabaseAdminConfig();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'Serviço de autenticação indisponível: configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no servidor.',
+      });
+      return null;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!rawToken || rawToken.length < 32 || rawToken.length > 256) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sessão não autenticada. Entre com telefone e PIN.',
+      });
+      return null;
+    }
+
+    const empresa = await resolveActiveEmpresaServer(cfg, rawEmpresaSlug);
+    if (!empresa) {
+      res.status(404).json({ ok: false, error: 'Loja não encontrada.' });
+      return null;
+    }
+
+    const tokenHash = sha256Hex(rawToken);
+    const sUrl = new URL(`${cfg.url}/rest/v1/cliente_auth_sessoes`);
+    sUrl.searchParams.set('select', 'id,empresa_id,conta_id,expires_at,revoked_at');
+    sUrl.searchParams.set('token_hash', `eq.${tokenHash}`);
+    sUrl.searchParams.set('limit', '1');
+    const sRes = await fetch(sUrl.toString(), { headers: cfg.headers });
+    if (!sRes.ok) {
+      const errText = await sRes.text().catch(() => '');
+      sendPinMigrationOrError(res, errText, 'Não foi possível validar sua sessão agora.');
+      return null;
+    }
+    const rows = (await sRes.json().catch(() => [])) as Array<{
+      id: string;
+      empresa_id: string;
+      conta_id: string;
+      expires_at: string;
+      revoked_at: string | null;
+    }>;
+    const sess = rows?.[0];
+    if (
+      !sess ||
+      sess.revoked_at ||
+      !sess.expires_at ||
+      Date.parse(sess.expires_at) <= Date.now() ||
+      sess.empresa_id !== empresa.id
+    ) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sua sessão expirou. Entre novamente com seu telefone e PIN.',
+      });
+      return null;
+    }
+
+    // Atualiza last_seen_at de forma leve (sem bloquear resposta em caso de falha)
+    const touchUrl = new URL(`${cfg.url}/rest/v1/cliente_auth_sessoes`);
+    touchUrl.searchParams.set('id', `eq.${sess.id}`);
+    void fetch(touchUrl.toString(), {
+      method: 'PATCH',
+      headers: { ...cfg.headers, Prefer: 'return=minimal' },
+      body: JSON.stringify({ last_seen_at: new Date().toISOString() }),
+    }).catch(() => {});
+
+    return {
+      cfg,
+      empresaId: empresa.id,
+      contaId: sess.conta_id,
+      sessionId: sess.id,
+      tokenHash,
+    };
+  };
+
+  // POST /api/customer-auth/login — Autenticação real por Telefone + PIN de 6 dígitos (sem SMS)
+  app.post('/api/customer-auth/login', customerLoginLimiter, async (req, res) => {
+    const cfg = getSupabaseAdminConfig();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'Serviço de autenticação indisponível: configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no servidor.',
+      });
+      return;
+    }
+
+    const { empresaSlug, phone, pin } = req.body ?? {};
+    const normPhone = normalizeBrPhoneServer(phone);
+    const phoneKey = brPhoneKeyServer(normPhone);
+    const cleanPin = String(pin || '').trim();
+
+    if (normPhone.length < 10) {
+      res.status(400).json({ ok: false, error: 'Informe um número de telefone válido com DDD.' });
+      return;
+    }
+    if (!PIN_RE.test(cleanPin)) {
+      res.status(400).json({ ok: false, error: 'O PIN deve conter exatamente 6 dígitos numéricos.' });
+      return;
+    }
+
+    try {
+      const empresa = await resolveActiveEmpresaServer(cfg, empresaSlug);
+      if (!empresa) {
+        res.status(404).json({ ok: false, error: 'Loja não encontrada.' });
+        return;
+      }
+
+      const ipHash = getClientIpHash(req);
+      const recentIpFails = await countRecentAuthAttempts(cfg, {
+        acao: 'login',
+        windowMinutes: 15,
+        ipHash,
+        onlyFailed: true,
+      });
+      if (recentIpFails >= 15) {
+        res.status(429).json({
+          ok: false,
+          retryAfterSeconds: 15 * 60,
+          error: 'Muitas tentativas inválidas. Aguarde 15 minutos antes de tentar novamente.',
+        });
+        return;
+      }
+
+      const credUrl = new URL(`${cfg.url}/rest/v1/cliente_pin_credenciais`);
+      credUrl.searchParams.set(
+        'select',
+        'id,empresa_id,conta_id,pin_hash,tentativas_falhas,bloqueado_ate,ativo'
+      );
+      credUrl.searchParams.set('empresa_id', `eq.${empresa.id}`);
+      credUrl.searchParams.set('telefone_chave', `eq.${phoneKey}`);
+      credUrl.searchParams.set('limit', '1');
+
+      const credRes = await fetch(credUrl.toString(), { headers: cfg.headers });
+      if (!credRes.ok) {
+        const errText = await credRes.text().catch(() => '');
+        sendPinMigrationOrError(res, errText, 'Não foi possível validar suas credenciais agora.');
+        return;
+      }
+      const creds = (await credRes.json().catch(() => [])) as Array<{
+        id: string;
+        empresa_id: string;
+        conta_id: string;
+        pin_hash: string;
+        tentativas_falhas: number;
+        bloqueado_ate: string | null;
+        ativo: boolean;
+      }>;
+      const cred = creds?.[0];
+
+      if (!cred || !cred.ativo) {
+        await verifyCustomerPin(cleanPin, DUMMY_PIN_HASH);
+        await recordAuthAttempt(cfg, {
+          empresaId: empresa.id,
+          telefoneChave: phoneKey,
+          ipHash,
+          acao: 'login',
+          sucesso: false,
+          motivo: 'credencial_inexistente',
+        });
+        res.status(401).json({ ok: false, error: 'Telefone ou PIN inválido.' });
+        return;
+      }
+
+      // Bloqueio progressivo persistente no banco contra força bruta
+      if (cred.bloqueado_ate) {
+        const remainingMs = Date.parse(cred.bloqueado_ate) - Date.now();
+        if (remainingMs > 0) {
+          const retryAfterSeconds = Math.ceil(remainingMs / 1000);
+          res.status(429).json({
+            ok: false,
+            locked: true,
+            retryAfterSeconds,
+            error: `Acesso temporariamente bloqueado por excesso de tentativas. Tente novamente em ${formatWaitLabel(retryAfterSeconds)}.`,
+          });
+          return;
+        }
+      }
+
+      const pinOk = await verifyCustomerPin(cleanPin, cred.pin_hash);
+      if (!pinOk) {
+        const nextFails = (Number(cred.tentativas_falhas) || 0) + 1;
+        const lockMinutes = computeLockoutMinutes(nextFails);
+        const lockUntil =
+          lockMinutes > 0 ? new Date(Date.now() + lockMinutes * 60_000).toISOString() : null;
+
+        const patchUrl = new URL(`${cfg.url}/rest/v1/cliente_pin_credenciais`);
+        patchUrl.searchParams.set('id', `eq.${cred.id}`);
+        patchUrl.searchParams.set('empresa_id', `eq.${empresa.id}`);
+        await fetch(patchUrl.toString(), {
+          method: 'PATCH',
+          headers: { ...cfg.headers, Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            tentativas_falhas: nextFails,
+            bloqueado_ate: lockUntil,
+            ultimo_erro_em: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+        });
+
+        await recordAuthAttempt(cfg, {
+          empresaId: empresa.id,
+          telefoneChave: phoneKey,
+          ipHash,
+          acao: 'login',
+          sucesso: false,
+          motivo: lockMinutes > 0 ? 'pin_invalido_bloqueado' : 'pin_invalido',
+        });
+
+        if (lockMinutes > 0) {
+          const retryAfterSeconds = lockMinutes * 60;
+          res.status(429).json({
+            ok: false,
+            locked: true,
+            retryAfterSeconds,
+            error: `PIN incorreto. Por segurança, seu acesso foi bloqueado por ${formatWaitLabel(retryAfterSeconds)}.`,
+          });
+          return;
+        }
+
+        const remainingBeforeLock = Math.max(0, 5 - nextFails);
+        const hint =
+          remainingBeforeLock > 0 && remainingBeforeLock <= 2
+            ? ` (${remainingBeforeLock} ${remainingBeforeLock === 1 ? 'tentativa restante' : 'tentativas restantes'} antes do bloqueio temporário.)`
+            : '';
+        res.status(401).json({ ok: false, error: `Telefone ou PIN inválido.${hint}` });
+        return;
+      }
+
+      // Login válido: zera contador de falhas e atualiza pin_verificado_em
+      const nowIso = new Date().toISOString();
+      const resetCredUrl = new URL(`${cfg.url}/rest/v1/cliente_pin_credenciais`);
+      resetCredUrl.searchParams.set('id', `eq.${cred.id}`);
+      resetCredUrl.searchParams.set('empresa_id', `eq.${empresa.id}`);
+      await fetch(resetCredUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          tentativas_falhas: 0,
+          bloqueado_ate: null,
+          ultimo_login_em: nowIso,
+          updated_at: nowIso,
+        }),
+      });
+
+      const contaPatchUrl = new URL(`${cfg.url}/rest/v1/cliente_contas`);
+      contaPatchUrl.searchParams.set('id', `eq.${cred.conta_id}`);
+      contaPatchUrl.searchParams.set('empresa_id', `eq.${empresa.id}`);
+      await fetch(contaPatchUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({ pin_verificado_em: nowIso, updated_at: nowIso }),
+      });
+
+      const accountRes = await callServiceRpc(cfg, 'cliente_pin_conta_obter', {
+        p_empresa_id: empresa.id,
+        p_conta_id: cred.conta_id,
+      });
+      if (!accountRes.ok || !accountRes.data) {
+        sendPinMigrationOrError(
+          res,
+          accountRes.errText || '',
+          'Não foi possível carregar sua conta agora.'
+        );
+        return;
+      }
+
+      const session = await createCustomerSession(cfg, empresa.id, cred.conta_id, req);
+      if (!session) {
+        res.status(500).json({ ok: false, error: 'Não foi possível iniciar sua sessão agora.' });
+        return;
+      }
+
+      await recordAuthAttempt(cfg, {
+        empresaId: empresa.id,
+        telefoneChave: phoneKey,
+        ipHash,
+        acao: 'login',
+        sucesso: true,
+      });
+
+      res.json({
+        ok: true,
+        token: session.token,
+        expiresAt: session.expiresAt,
+        account: accountRes.data,
+      });
+    } catch (err: any) {
+      console.error('[customer-auth/login]', err?.message || err);
+      res.status(500).json({ ok: false, error: 'Erro interno ao realizar login.' });
+    }
+  });
+
+  // POST /api/customer-auth/register — Primeiro acesso com Telefone + PIN (sem SMS, sem sequestro de histórico)
+  app.post('/api/customer-auth/register', customerRegisterLimiter, async (req, res) => {
+    const cfg = getSupabaseAdminConfig();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'Serviço de cadastro indisponível: configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no servidor.',
+      });
+      return;
+    }
+
+    const { empresaSlug, phone, pin, confirmPin, nome, email } = req.body ?? {};
+    const normPhone = normalizeBrPhoneServer(phone);
+    const phoneKey = brPhoneKeyServer(normPhone);
+    const cleanPin = String(pin || '').trim();
+    const cleanConfirmPin = String(confirmPin ?? pin ?? '').trim();
+    const cleanName = String(nome || '').trim().slice(0, 120);
+    const cleanEmail = email ? String(email).trim().toLowerCase().slice(0, 180) : null;
+
+    if (normPhone.length < 10) {
+      res.status(400).json({ ok: false, error: 'Informe um número de telefone válido com DDD.' });
+      return;
+    }
+    if (cleanName.length < 2) {
+      res.status(400).json({ ok: false, error: 'Informe seu nome completo para criar o acesso.' });
+      return;
+    }
+    if (cleanEmail && !EMAIL_RE_PIN.test(cleanEmail)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe um e-mail válido ou deixe o campo em branco.',
+      });
+      return;
+    }
+    if (!PIN_RE.test(cleanPin)) {
+      res.status(400).json({ ok: false, error: 'O PIN deve conter exatamente 6 dígitos numéricos.' });
+      return;
+    }
+    if (cleanPin !== cleanConfirmPin) {
+      res.status(400).json({ ok: false, error: 'A confirmação do PIN não confere.' });
+      return;
+    }
+    if (isWeakCustomerPin(cleanPin, normPhone)) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Escolha um PIN mais seguro (evite números repetidos, sequências como 123456 ou parte do seu telefone).',
+      });
+      return;
+    }
+
+    let createdAuthUserId: string | null = null;
+    let createdClienteId: string | null = null;
+    let createdContaId: string | null = null;
+
+    const cleanupOnFailure = async () => {
+      try {
+        if (createdContaId) {
+          const delConta = new URL(`${cfg.url}/rest/v1/cliente_contas`);
+          delConta.searchParams.set('id', `eq.${createdContaId}`);
+          await fetch(delConta.toString(), { method: 'DELETE', headers: cfg.headers });
+        }
+        if (createdClienteId) {
+          const delCliente = new URL(`${cfg.url}/rest/v1/clientes`);
+          delCliente.searchParams.set('id', `eq.${createdClienteId}`);
+          await fetch(delCliente.toString(), { method: 'DELETE', headers: cfg.headers });
+        }
+        if (createdAuthUserId) {
+          await fetch(`${cfg.url}/auth/v1/admin/users/${createdAuthUserId}`, {
+            method: 'DELETE',
+            headers: cfg.headers,
+          });
+        }
+      } catch {
+        // evita mascarar erro original
+      }
+    };
+
+    try {
+      const empresa = await resolveActiveEmpresaServer(cfg, empresaSlug);
+      if (!empresa) {
+        res.status(404).json({ ok: false, error: 'Loja não encontrada.' });
+        return;
+      }
+
+      const ipHash = getClientIpHash(req);
+      const recentIpRegs = await countRecentAuthAttempts(cfg, {
+        acao: 'register',
+        windowMinutes: 60,
+        ipHash,
+      });
+      if (recentIpRegs >= 6) {
+        res.status(429).json({
+          ok: false,
+          retryAfterSeconds: 60 * 60,
+          error: 'Muitas tentativas de cadastro neste dispositivo. Aguarde antes de tentar novamente.',
+        });
+        return;
+      }
+
+      const recentPhoneRegs = await countRecentAuthAttempts(cfg, {
+        acao: 'register',
+        windowMinutes: 60,
+        empresaId: empresa.id,
+        telefoneChave: phoneKey,
+      });
+      if (recentPhoneRegs >= 4) {
+        res.status(429).json({
+          ok: false,
+          retryAfterSeconds: 60 * 60,
+          error: 'Limite de tentativas atingido para este telefone. Tente novamente mais tarde.',
+        });
+        return;
+      }
+
+      const checkRes = await callServiceRpc(cfg, 'cliente_pin_checar_telefone', {
+        p_empresa_id: empresa.id,
+        p_telefone: normPhone,
+      });
+      if (!checkRes.ok || !checkRes.data) {
+        sendPinMigrationOrError(
+          res,
+          checkRes.errText || '',
+          'Não foi possível verificar os dados para cadastro agora.'
+        );
+        return;
+      }
+
+      const temContaExistente = Boolean(checkRes.data.tem_conta_existente);
+      const qtdClientesLegados = Math.max(0, Number(checkRes.data.qtd_clientes_legados) || 0);
+
+      // Protege contas existentes (legado_sms ou pin_local) — nunca sobrescreve nem assume
+      if (temContaExistente) {
+        await recordAuthAttempt(cfg, {
+          empresaId: empresa.id,
+          telefoneChave: phoneKey,
+          ipHash,
+          acao: 'register',
+          sucesso: false,
+          motivo: 'conta_existente',
+        });
+        res.status(409).json({
+          ok: false,
+          error:
+            'Não foi possível criar um novo acesso para este telefone. Se você já possui conta, entre com seu PIN ou fale com a loja para validar seu vínculo.',
+        });
+        return;
+      }
+
+      // Cria identidade técnica no auth.users (preserva FK/RLS sem SMS e sem senha derivada do PIN)
+      const internalEmail = `pin-${crypto.randomUUID()}@pin.lojaki.internal`;
+      const discardedRandomPassword = crypto.randomBytes(32).toString('base64url');
+      const authRes = await fetch(`${cfg.url}/auth/v1/admin/users`, {
+        method: 'POST',
+        headers: cfg.headers,
+        body: JSON.stringify({
+          email: internalEmail,
+          password: discardedRandomPassword,
+          email_confirm: true,
+          user_metadata: {
+            lojaki_customer_pin: true,
+            empresa_id: empresa.id,
+          },
+        }),
+      });
+      if (!authRes.ok) {
+        res.status(500).json({ ok: false, error: 'Não foi possível criar seu acesso agora.' });
+        return;
+      }
+      const createdAuth = (await authRes.json()) as { id?: string };
+      if (!createdAuth?.id || !UUID_RE_PIN.test(createdAuth.id)) {
+        res.status(500).json({ ok: false, error: 'Falha ao registrar identidade de acesso.' });
+        return;
+      }
+      createdAuthUserId = createdAuth.id;
+
+      // Regra anti-sequestro: se já existir >= 1 cliente na loja com esse telefone,
+      // NÃO vincula automaticamente e NÃO expõe nenhum histórico até revisão administrativa.
+      const isPendingReview = qtdClientesLegados >= 1;
+      if (!isPendingReview) {
+        const clienteRes = await fetch(`${cfg.url}/rest/v1/clientes`, {
+          method: 'POST',
+          headers: { ...cfg.headers, Prefer: 'return=representation' },
+          body: JSON.stringify({
+            empresa_id: empresa.id,
+            nome: cleanName,
+            telefone: normPhone,
+            tipo_cliente: 'final',
+            taxa_entrega_padrao: 0,
+            saldo_devedor: 0,
+          }),
+        });
+        if (!clienteRes.ok) {
+          await cleanupOnFailure();
+          res.status(500).json({ ok: false, error: 'Não foi possível finalizar seu cadastro agora.' });
+          return;
+        }
+        const clienteRows = (await clienteRes.json().catch(() => [])) as Array<{ id?: string }>;
+        createdClienteId = clienteRows?.[0]?.id || null;
+        if (!createdClienteId) {
+          await cleanupOnFailure();
+          res.status(500).json({ ok: false, error: 'Não foi possível finalizar seu cadastro agora.' });
+          return;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const contaRes = await fetch(`${cfg.url}/rest/v1/cliente_contas`, {
+        method: 'POST',
+        headers: { ...cfg.headers, Prefer: 'return=representation' },
+        body: JSON.stringify({
+          empresa_id: empresa.id,
+          auth_user_id: createdAuthUserId,
+          cliente_id: isPendingReview ? null : createdClienteId,
+          telefone_normalizado: normPhone,
+          nome: cleanName,
+          email: cleanEmail,
+          status_vinculo: isPendingReview ? 'pendente_revisao' : 'vinculado',
+          origem_vinculo: isPendingReview ? 'aguardando_revisao' : 'novo_cadastro',
+          revisao_motivo: isPendingReview
+            ? qtdClientesLegados === 1
+              ? 'telefone_ja_cadastrado'
+              : 'multiplos_cadastros_mesmo_telefone'
+            : null,
+          qtd_correspondencias: isPendingReview ? qtdClientesLegados : 1,
+          vinculado_em: isPendingReview ? null : nowIso,
+          vinculado_por: isPendingReview ? null : createdAuthUserId,
+          auth_metodo: 'pin_local',
+          pin_verificado_em: nowIso,
+          pref_promocoes: false,
+          pref_promocoes_em: null,
+          pref_atualizacoes_pedido: false,
+          pref_atualizacoes_pedido_em: null,
+        }),
+      });
+      if (!contaRes.ok) {
+        const errText = await contaRes.text().catch(() => '');
+        await cleanupOnFailure();
+        sendPinMigrationOrError(res, errText, 'Não foi possível criar sua conta agora.');
+        return;
+      }
+      const contaRows = (await contaRes.json().catch(() => [])) as Array<{ id?: string }>;
+      createdContaId = contaRows?.[0]?.id || null;
+      if (!createdContaId) {
+        await cleanupOnFailure();
+        res.status(500).json({ ok: false, error: 'Não foi possível criar sua conta agora.' });
+        return;
+      }
+
+      const pinHash = await hashCustomerPin(cleanPin);
+      const credInsertRes = await fetch(`${cfg.url}/rest/v1/cliente_pin_credenciais`, {
+        method: 'POST',
+        headers: { ...cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          empresa_id: empresa.id,
+          conta_id: createdContaId,
+          telefone_normalizado: normPhone,
+          telefone_chave: phoneKey,
+          pin_hash: pinHash,
+          pin_algoritmo: 'scrypt',
+          pin_definido_em: nowIso,
+          pin_atualizado_em: nowIso,
+          tentativas_falhas: 0,
+          ativo: true,
+        }),
+      });
+      if (!credInsertRes.ok) {
+        const errText = await credInsertRes.text().catch(() => '');
+        await cleanupOnFailure();
+        if (/23505|duplicate key/i.test(errText)) {
+          res.status(409).json({
+            ok: false,
+            error: 'Já existe um acesso cadastrado para este telefone nesta loja.',
+          });
+          return;
+        }
+        sendPinMigrationOrError(res, errText, 'Não foi possível salvar seu PIN de acesso.');
+        return;
+      }
+
+      const accountRes = await callServiceRpc(cfg, 'cliente_pin_conta_obter', {
+        p_empresa_id: empresa.id,
+        p_conta_id: createdContaId,
+      });
+      if (!accountRes.ok || !accountRes.data) {
+        await cleanupOnFailure();
+        res.status(500).json({
+          ok: false,
+          error: 'Conta criada, mas não foi possível carregá-la agora.',
+        });
+        return;
+      }
+
+      const session = await createCustomerSession(cfg, empresa.id, createdContaId, req);
+      if (!session) {
+        res.status(500).json({
+          ok: false,
+          error: 'Conta criada, mas não foi possível iniciar sua sessão.',
+        });
+        return;
+      }
+
+      await recordAuthAttempt(cfg, {
+        empresaId: empresa.id,
+        telefoneChave: phoneKey,
+        ipHash,
+        acao: 'register',
+        sucesso: true,
+        motivo: isPendingReview ? 'pendente_revisao' : 'novo_cadastro',
+      });
+
+      res.status(201).json({
+        ok: true,
+        token: session.token,
+        expiresAt: session.expiresAt,
+        account: accountRes.data,
+      });
+    } catch (err: any) {
+      await cleanupOnFailure();
+      console.error('[customer-auth/register]', err?.message || err);
+      res.status(500).json({ ok: false, error: 'Erro interno ao criar sua conta.' });
+    }
+  });
+
+  // POST /api/customer-auth/logout — Revoga sessão atual no banco
+  app.post('/api/customer-auth/logout', customerAccountLimiter, async (req, res) => {
+    const cfg = getSupabaseAdminConfig();
+    const authHeader = String(req.headers.authorization || '');
+    const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (cfg && rawToken && rawToken.length >= 32) {
+      try {
+        const tokenHash = sha256Hex(rawToken);
+        const revokeUrl = new URL(`${cfg.url}/rest/v1/cliente_auth_sessoes`);
+        revokeUrl.searchParams.set('token_hash', `eq.${tokenHash}`);
+        await fetch(revokeUrl.toString(), {
+          method: 'PATCH',
+          headers: { ...cfg.headers, Prefer: 'return=minimal' },
+          body: JSON.stringify({ revoked_at: new Date().toISOString() }),
+        });
+      } catch {
+        // ignora falha transitória de logout
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  // POST /api/customer-auth/change-pin — Troca autenticada de PIN (revoga demais sessões)
+  app.post('/api/customer-auth/change-pin', customerPinChangeLimiter, async (req, res) => {
+    const { empresaSlug, currentPin, newPin, confirmPin } = req.body ?? {};
+    const auth = await authenticateCustomerBearer(req, res, empresaSlug);
+    if (!auth) return;
+
+    const cleanCurrent = String(currentPin || '').trim();
+    const cleanNew = String(newPin || '').trim();
+    const cleanConfirm = String(confirmPin ?? newPin ?? '').trim();
+
+    if (!PIN_RE.test(cleanCurrent) || !PIN_RE.test(cleanNew)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Os PINs devem conter exatamente 6 dígitos numéricos.',
+      });
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      res.status(400).json({ ok: false, error: 'A confirmação do novo PIN não confere.' });
+      return;
+    }
+    if (cleanNew === cleanCurrent) {
+      res.status(400).json({ ok: false, error: 'Escolha um novo PIN diferente do atual.' });
+      return;
+    }
+
+    try {
+      const credUrl = new URL(`${auth.cfg.url}/rest/v1/cliente_pin_credenciais`);
+      credUrl.searchParams.set(
+        'select',
+        'id,telefone_normalizado,telefone_chave,pin_hash,tentativas_falhas,bloqueado_ate'
+      );
+      credUrl.searchParams.set('empresa_id', `eq.${auth.empresaId}`);
+      credUrl.searchParams.set('conta_id', `eq.${auth.contaId}`);
+      credUrl.searchParams.set('limit', '1');
+      const credRes = await fetch(credUrl.toString(), { headers: auth.cfg.headers });
+      if (!credRes.ok) {
+        const errText = await credRes.text().catch(() => '');
+        sendPinMigrationOrError(res, errText, 'Não foi possível verificar seu PIN atual.');
+        return;
+      }
+      const cred = (
+        (await credRes.json().catch(() => [])) as Array<{
+          id: string;
+          telefone_normalizado: string;
+          telefone_chave: string;
+          pin_hash: string;
+          tentativas_falhas: number;
+          bloqueado_ate: string | null;
+        }>
+      )?.[0];
+      if (!cred) {
+        res.status(404).json({ ok: false, error: 'Credencial não encontrada.' });
+        return;
+      }
+
+      if (cred.bloqueado_ate && Date.parse(cred.bloqueado_ate) > Date.now()) {
+        const retryAfterSeconds = Math.ceil((Date.parse(cred.bloqueado_ate) - Date.now()) / 1000);
+        res.status(429).json({
+          ok: false,
+          locked: true,
+          retryAfterSeconds,
+          error: `Operação bloqueada temporariamente. Tente novamente em ${formatWaitLabel(retryAfterSeconds)}.`,
+        });
+        return;
+      }
+
+      if (isWeakCustomerPin(cleanNew, cred.telefone_normalizado)) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Escolha um PIN mais seguro (evite números repetidos, sequências como 123456 ou parte do seu telefone).',
+        });
+        return;
+      }
+
+      const ipHash = getClientIpHash(req);
+      const validCurrent = await verifyCustomerPin(cleanCurrent, cred.pin_hash);
+      if (!validCurrent) {
+        const nextFails = (Number(cred.tentativas_falhas) || 0) + 1;
+        const lockMinutes = computeLockoutMinutes(nextFails);
+        const lockUntil =
+          lockMinutes > 0 ? new Date(Date.now() + lockMinutes * 60_000).toISOString() : null;
+        const patchUrl = new URL(`${auth.cfg.url}/rest/v1/cliente_pin_credenciais`);
+        patchUrl.searchParams.set('id', `eq.${cred.id}`);
+        patchUrl.searchParams.set('empresa_id', `eq.${auth.empresaId}`);
+        await fetch(patchUrl.toString(), {
+          method: 'PATCH',
+          headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            tentativas_falhas: nextFails,
+            bloqueado_ate: lockUntil,
+            ultimo_erro_em: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }),
+        });
+        await recordAuthAttempt(auth.cfg, {
+          empresaId: auth.empresaId,
+          telefoneChave: cred.telefone_chave,
+          ipHash,
+          acao: 'pin_change',
+          sucesso: false,
+          motivo: 'pin_atual_invalido',
+        });
+        res.status(lockMinutes > 0 ? 429 : 401).json({
+          ok: false,
+          error:
+            lockMinutes > 0
+              ? `PIN atual incorreto. Acesso bloqueado por ${formatWaitLabel(lockMinutes * 60)}.`
+              : 'PIN atual incorreto.',
+        });
+        return;
+      }
+
+      const newHash = await hashCustomerPin(cleanNew);
+      const nowIso = new Date().toISOString();
+      const updUrl = new URL(`${auth.cfg.url}/rest/v1/cliente_pin_credenciais`);
+      updUrl.searchParams.set('id', `eq.${cred.id}`);
+      updUrl.searchParams.set('empresa_id', `eq.${auth.empresaId}`);
+      const updRes = await fetch(updUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          pin_hash: newHash,
+          pin_algoritmo: 'scrypt',
+          pin_atualizado_em: nowIso,
+          tentativas_falhas: 0,
+          bloqueado_ate: null,
+          updated_at: nowIso,
+        }),
+      });
+      if (!updRes.ok) {
+        res.status(500).json({ ok: false, error: 'Não foi possível atualizar seu PIN agora.' });
+        return;
+      }
+
+      // Revoga todas as outras sessões ativas do cliente
+      const revokeOthers = new URL(`${auth.cfg.url}/rest/v1/cliente_auth_sessoes`);
+      revokeOthers.searchParams.set('conta_id', `eq.${auth.contaId}`);
+      revokeOthers.searchParams.set('empresa_id', `eq.${auth.empresaId}`);
+      revokeOthers.searchParams.set('id', `neq.${auth.sessionId}`);
+      revokeOthers.searchParams.set('revoked_at', 'is.null');
+      void fetch(revokeOthers.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({ revoked_at: nowIso }),
+      }).catch(() => {});
+
+      await recordAuthAttempt(auth.cfg, {
+        empresaId: auth.empresaId,
+        telefoneChave: cred.telefone_chave,
+        ipHash,
+        acao: 'pin_change',
+        sucesso: true,
+      });
+
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error('[customer-auth/change-pin]', err?.message || err);
+      res.status(500).json({ ok: false, error: 'Erro interno ao alterar o PIN.' });
+    }
+  });
+
+  // GET /api/customer-account
+  app.get('/api/customer-account', customerAccountLimiter, async (req, res) => {
+    const auth = await authenticateCustomerBearer(req, res, req.query.empresaSlug);
+    if (!auth) return;
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_conta_obter', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+    });
+    if (!rpc.ok || !rpc.data) {
+      sendPinMigrationOrError(res, rpc.errText || '', 'Não foi possível carregar sua conta agora.');
+      return;
+    }
+    res.json({ ok: true, data: rpc.data });
+  });
+
+  // PUT /api/customer-account/profile
+  app.put('/api/customer-account/profile', customerAccountLimiter, async (req, res) => {
+    const { empresaSlug, nome, email } = req.body ?? {};
+    const auth = await authenticateCustomerBearer(req, res, empresaSlug);
+    if (!auth) return;
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_atualizar_perfil', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+      p_nome: String(nome || '').trim().slice(0, 120),
+      p_email: email ? String(email).trim().slice(0, 180) : null,
+    });
+    if (!rpc.ok || !rpc.data) {
+      const msg = parseRpcErrorMessage(rpc.errText || '', 'Não foi possível salvar seus dados.');
+      res.status(rpc.status === 400 ? 400 : 500).json({
+        ok: false,
+        missingMigration: isMissingPinMigrationText(rpc.errText || ''),
+        error: msg,
+      });
+      return;
+    }
+    res.json({ ok: true, data: rpc.data });
+  });
+
+  // POST /api/customer-account/addresses
+  app.post('/api/customer-account/addresses', customerAccountLimiter, async (req, res) => {
+    const body = req.body ?? {};
+    const auth = await authenticateCustomerBearer(req, res, body.empresaSlug);
+    if (!auth) return;
+    if (body.id && !UUID_RE_PIN.test(String(body.id))) {
+      res.status(400).json({ ok: false, error: 'Identificador de endereço inválido.' });
+      return;
+    }
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_salvar_endereco', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+      p_endereco_id: body.id || null,
+      p_apelido: body.apelido ? String(body.apelido).trim().slice(0, 40) : null,
+      p_cep: body.cep ? String(body.cep).trim().slice(0, 12) : null,
+      p_endereco: String(body.endereco || '').trim().slice(0, 180),
+      p_numero: String(body.numero || '').trim().slice(0, 40),
+      p_complemento: body.complemento ? String(body.complemento).trim().slice(0, 120) : null,
+      p_bairro: String(body.bairro || '').trim().slice(0, 120),
+      p_cidade: String(body.cidade || '').trim().slice(0, 120),
+      p_estado: body.estado ? String(body.estado).trim().toUpperCase().slice(0, 2) : null,
+      p_ponto_referencia: body.ponto_referencia
+        ? String(body.ponto_referencia).trim().slice(0, 180)
+        : null,
+      p_observacoes: body.observacoes ? String(body.observacoes).trim().slice(0, 280) : null,
+      p_principal: Boolean(body.principal),
+    });
+    if (!rpc.ok || !rpc.data) {
+      res.status(rpc.status === 400 ? 400 : 500).json({
+        ok: false,
+        missingMigration: isMissingPinMigrationText(rpc.errText || ''),
+        error: parseRpcErrorMessage(rpc.errText || '', 'Não foi possível salvar o endereço.'),
+      });
+      return;
+    }
+    res.json({ ok: true, data: rpc.data });
+  });
+
+  // POST /api/customer-account/addresses/:id/primary
+  app.post('/api/customer-account/addresses/:id/primary', customerAccountLimiter, async (req, res) => {
+    const auth = await authenticateCustomerBearer(req, res, req.body?.empresaSlug);
+    if (!auth) return;
+    const enderecoId = String(req.params.id || '');
+    if (!UUID_RE_PIN.test(enderecoId)) {
+      res.status(400).json({ ok: false, error: 'Identificador de endereço inválido.' });
+      return;
+    }
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_definir_endereco_principal', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+      p_endereco_id: enderecoId,
+    });
+    if (!rpc.ok || !rpc.data) {
+      res.status(rpc.status === 400 ? 400 : 500).json({
+        ok: false,
+        missingMigration: isMissingPinMigrationText(rpc.errText || ''),
+        error: parseRpcErrorMessage(
+          rpc.errText || '',
+          'Não foi possível definir o endereço principal.'
+        ),
+      });
+      return;
+    }
+    res.json({ ok: true, data: rpc.data });
+  });
+
+  // DELETE /api/customer-account/addresses/:id
+  app.delete('/api/customer-account/addresses/:id', customerAccountLimiter, async (req, res) => {
+    const auth = await authenticateCustomerBearer(req, res, req.query.empresaSlug);
+    if (!auth) return;
+    const enderecoId = String(req.params.id || '');
+    if (!UUID_RE_PIN.test(enderecoId)) {
+      res.status(400).json({ ok: false, error: 'Identificador de endereço inválido.' });
+      return;
+    }
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_remover_endereco', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+      p_endereco_id: enderecoId,
+    });
+    if (!rpc.ok || !rpc.data) {
+      res.status(rpc.status === 400 ? 400 : 500).json({
+        ok: false,
+        missingMigration: isMissingPinMigrationText(rpc.errText || ''),
+        error: parseRpcErrorMessage(rpc.errText || '', 'Não foi possível remover o endereço.'),
+      });
+      return;
+    }
+    res.json({ ok: true, data: rpc.data });
+  });
+
+  // PUT /api/customer-account/preferences
+  app.put('/api/customer-account/preferences', customerAccountLimiter, async (req, res) => {
+    const { empresaSlug, prefPromocoes, prefAtualizacoesPedido } = req.body ?? {};
+    const auth = await authenticateCustomerBearer(req, res, empresaSlug);
+    if (!auth) return;
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_salvar_preferencias', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+      p_pref_promocoes: Boolean(prefPromocoes),
+      p_pref_atualizacoes_pedido: Boolean(prefAtualizacoesPedido),
+    });
+    if (!rpc.ok || !rpc.data) {
+      res.status(500).json({
+        ok: false,
+        missingMigration: isMissingPinMigrationText(rpc.errText || ''),
+        error: parseRpcErrorMessage(
+          rpc.errText || '',
+          'Não foi possível salvar suas preferências.'
+        ),
+      });
+      return;
+    }
+    res.json({ ok: true, data: rpc.data });
+  });
+
+  // GET /api/customer-account/orders
+  app.get('/api/customer-account/orders', customerAccountLimiter, async (req, res) => {
+    const auth = await authenticateCustomerBearer(req, res, req.query.empresaSlug);
+    if (!auth) return;
+    const rpc = await callServiceRpc(auth.cfg, 'cliente_pin_meus_pedidos', {
+      p_empresa_id: auth.empresaId,
+      p_conta_id: auth.contaId,
+    });
+    if (!rpc.ok) {
+      sendPinMigrationOrError(res, rpc.errText || '', 'Não foi possível carregar seus pedidos.');
+      return;
+    }
+    res.json({ ok: true, data: Array.isArray(rpc.data) ? rpc.data : [] });
   });
 
   if (process.env.NODE_ENV !== 'production') {

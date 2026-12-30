@@ -1,9 +1,12 @@
-import { Session } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabaseCustomer } from './supabase';
 import { cleanPhoneDigits } from './format';
 import { normalizeBrazilianWhatsApp } from './storefrontTracking';
 
 export type CustomerLinkStatus = 'vinculado' | 'pendente_revisao' | 'novo';
+
+export interface CustomerSessionInfo {
+  empresaSlug: string;
+  expiresAt: string;
+}
 
 export interface CustomerAddress {
   id: string;
@@ -81,35 +84,65 @@ export interface CustomerApiResult<T> {
   data?: T;
   error?: string;
   missingMigration?: boolean;
-  providerNotConfigured?: boolean;
+  locked?: boolean;
+  retryAfterSeconds?: number;
 }
 
-/**
- * Converte telefone brasileiro para formato internacional E.164 (+55DDDNXXXXXXXX).
- * Retorna string vazia se inválido.
- */
-export function toBrazilE164(raw: string | null | undefined): string {
-  const digits = normalizeBrazilianWhatsApp(raw);
-  if (digits.length < 10) return '';
-  return `+55${digits}`;
+// Sessão mantida exclusivamente em memória (nunca em localStorage/sessionStorage).
+let memoryToken: string | null = null;
+let memoryEmpresaSlug: string | null = null;
+let memoryExpiresAt: string | null = null;
+
+type SessionListener = (session: CustomerSessionInfo | null) => void;
+const sessionListeners = new Set<SessionListener>();
+
+function emitSessionChange(): void {
+  const info = getCurrentSessionInfo();
+  for (const listener of sessionListeners) {
+    try {
+      listener(info);
+    } catch {
+      // ignora erro de listener isolado
+    }
+  }
 }
 
-export function isPhoneProviderUnavailableError(err: any): boolean {
-  const msg = String(err?.message || '').toLowerCase();
-  const code = String(err?.code || '').toLowerCase();
-  return (
-    code === 'phone_provider_disabled' ||
-    code === 'sms_send_failed' ||
-    msg.includes('phone logins are disabled') ||
-    msg.includes('unsupported phone provider') ||
-    msg.includes('sms provider') ||
-    msg.includes('twilio') ||
-    msg.includes('vonage') ||
-    msg.includes('messagebird') ||
-    msg.includes('textlocal') ||
-    msg.includes('phone signups are disabled') ||
-    msg.includes('phone provider')
-  );
+function getCurrentSessionInfo(): CustomerSessionInfo | null {
+  if (!memoryToken || !memoryEmpresaSlug || !memoryExpiresAt) return null;
+  if (Date.parse(memoryExpiresAt) <= Date.now()) {
+    clearMemorySession(false);
+    return null;
+  }
+  return { empresaSlug: memoryEmpresaSlug, expiresAt: memoryExpiresAt };
+}
+
+function setMemorySession(token: string, empresaSlug: string, expiresAt: string): void {
+  memoryToken = token;
+  memoryEmpresaSlug = empresaSlug.trim().toLowerCase();
+  memoryExpiresAt = expiresAt;
+  emitSessionChange();
+}
+
+function clearMemorySession(notify = true): void {
+  const hadSession = Boolean(memoryToken || memoryEmpresaSlug);
+  memoryToken = null;
+  memoryEmpresaSlug = null;
+  memoryExpiresAt = null;
+  if (notify && hadSession) emitSessionChange();
+}
+
+export function isWeakClientPin(pin: string, rawPhone: string): boolean {
+  const cleanPin = cleanPhoneDigits(pin);
+  if (!/^\d{6}$/.test(cleanPin)) return true;
+  if (/^(\d)\1{5}$/.test(cleanPin)) return true;
+  const asc = '012345678901234';
+  const desc = '987654321098765';
+  if (asc.includes(cleanPin) || desc.includes(cleanPin)) return true;
+  const phone = normalizeBrazilianWhatsApp(rawPhone);
+  if (phone.length >= 6 && (phone.endsWith(cleanPin) || phone.startsWith(cleanPin))) {
+    return true;
+  }
+  return false;
 }
 
 export function isMissingCustomerMigrationError(err: any): boolean {
@@ -122,17 +155,8 @@ export function isMissingCustomerMigrationError(err: any): boolean {
     code === 'PGRST205' ||
     (msg.includes('function') && msg.includes('does not exist')) ||
     msg.includes('could not find the function') ||
-    msg.includes('relation') && msg.includes('does not exist')
+    (msg.includes('relation') && msg.includes('does not exist'))
   );
-}
-
-function getSafeRpcErrorMessage(err: any, fallback: string): string {
-  if (isMissingCustomerMigrationError(err)) {
-    return 'A estrutura da área Minha Conta ainda não foi aplicada no banco de dados. Execute supabase_migracao_fase1_minha_conta_cliente.sql no Supabase SQL Editor.';
-  }
-  const msg = String(err?.message || '').trim();
-  if (!msg) return fallback;
-  return msg;
 }
 
 function normalizeAddress(raw: any): CustomerAddress {
@@ -166,13 +190,14 @@ function normalizeAccount(raw: any): CustomerAccount | null {
   return {
     id: String(raw.id),
     empresa_id: String(raw.empresa_id || ''),
-    cliente_id: raw.cliente_id ? String(raw.cliente_id) : null,
+    cliente_id: status === 'vinculado' && raw.cliente_id ? String(raw.cliente_id) : null,
     telefone: normalizeBrazilianWhatsApp(raw.telefone || ''),
     nome: raw.nome ? String(raw.nome) : null,
     email: raw.email ? String(raw.email) : null,
     avatar_url: raw.avatar_url ? String(raw.avatar_url) : null,
     status_vinculo: status,
-    qtd_correspondencias: Math.max(0, Number(raw.qtd_correspondencias) || 0),
+    qtd_correspondencias:
+      status === 'vinculado' ? Math.max(0, Number(raw.qtd_correspondencias) || 0) : 0,
     pref_promocoes: Boolean(raw.pref_promocoes),
     pref_promocoes_em: raw.pref_promocoes_em ? String(raw.pref_promocoes_em) : null,
     pref_atualizacoes_pedido:
@@ -213,132 +238,264 @@ function normalizeOrder(raw: any): CustomerOrder | null {
   };
 }
 
-export async function getCustomerSession(): Promise<Session | null> {
-  if (!isSupabaseConfigured) return null;
+async function apiRequest<T>(
+  url: string,
+  options: RequestInit & { empresaSlug?: string; requiresAuth?: boolean } = {}
+): Promise<CustomerApiResult<T> & { status?: number; raw?: any }> {
+  const { empresaSlug, requiresAuth = false, headers, ...rest } = options;
+  const reqHeaders = new Headers(headers);
+  if (rest.body && !reqHeaders.has('Content-Type')) {
+    reqHeaders.set('Content-Type', 'application/json');
+  }
+
+  if (requiresAuth) {
+    const cleanSlug = String(empresaSlug || '').trim().toLowerCase();
+    const session = getCurrentSessionInfo();
+    if (!session || !memoryToken || (cleanSlug && session.empresaSlug !== cleanSlug)) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Entre com seu telefone e PIN para acessar sua conta.',
+      };
+    }
+    reqHeaders.set('Authorization', `Bearer ${memoryToken}`);
+  }
+
   try {
-    const { data, error } = await supabaseCustomer.auth.getSession();
-    if (error || !data?.session) return null;
-    return data.session;
+    const res = await fetch(url, { ...rest, headers: reqHeaders });
+    const payload = await res.json().catch(() => null);
+    if (!res.ok || !payload?.ok) {
+      if (res.status === 401 && requiresAuth) {
+        clearMemorySession(true);
+      }
+      return {
+        ok: false,
+        status: res.status,
+        missingMigration: Boolean(payload?.missingMigration),
+        locked: Boolean(payload?.locked),
+        retryAfterSeconds:
+          typeof payload?.retryAfterSeconds === 'number' ? payload.retryAfterSeconds : undefined,
+        error:
+          String(payload?.error || '').trim() ||
+          'Não foi possível concluir a solicitação agora.',
+        raw: payload,
+      };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      data: payload.data as T,
+      raw: payload,
+    };
   } catch {
-    return null;
+    return {
+      ok: false,
+      error: 'Falha de conexão com o servidor. Verifique sua internet e tente novamente.',
+    };
   }
 }
 
-export function onCustomerAuthStateChange(
-  callback: (session: Session | null) => void
-): () => void {
-  if (!isSupabaseConfigured) return () => {};
-  const {
-    data: { subscription },
-  } = supabaseCustomer.auth.onAuthStateChange((_event, session) => {
-    callback(session ?? null);
-  });
+export async function getCustomerSession(
+  empresaSlug?: string
+): Promise<CustomerSessionInfo | null> {
+  const info = getCurrentSessionInfo();
+  if (!info) return null;
+  if (empresaSlug && info.empresaSlug !== empresaSlug.trim().toLowerCase()) {
+    return null;
+  }
+  return info;
+}
+
+export function onCustomerAuthStateChange(callback: SessionListener): () => void {
+  sessionListeners.add(callback);
   return () => {
-    subscription.unsubscribe();
+    sessionListeners.delete(callback);
   };
 }
 
 /**
- * Solicita código SMS real via Supabase Phone Auth.
- * NÃO revela se o número está cadastrado na loja e NÃO simula envio.
+ * Autenticação real do cliente por Telefone + PIN de 6 dígitos (sem SMS).
+ * Verificação de hash scrypt e bloqueio anti-força bruta acontecem exclusivamente no servidor.
  */
-export async function sendCustomerPhoneOtp(
-  rawPhone: string
-): Promise<CustomerApiResult<{ e164: string }>> {
-  if (!isSupabaseConfigured) {
-    return {
-      ok: false,
-      error: 'Serviço de autenticação indisponível no momento.',
-    };
+export async function loginCustomerWithPin(
+  empresaSlug: string,
+  rawPhone: string,
+  rawPin: string
+): Promise<CustomerApiResult<CustomerAccount>> {
+  const slug = empresaSlug.trim().toLowerCase();
+  const phone = normalizeBrazilianWhatsApp(rawPhone);
+  const pin = cleanPhoneDigits(rawPin);
+
+  if (!slug) {
+    return { ok: false, error: 'Loja não identificada.' };
+  }
+  if (phone.length < 10) {
+    return { ok: false, error: 'Informe um número de telefone válido com DDD.' };
+  }
+  if (!/^\d{6}$/.test(pin)) {
+    return { ok: false, error: 'Informe seu PIN de 6 dígitos numéricos.' };
   }
 
-  const e164 = toBrazilE164(rawPhone);
-  if (!e164) {
-    return {
-      ok: false,
-      error: 'Informe um número de telefone válido com DDD.',
-    };
-  }
-
-  const { error } = await supabaseCustomer.auth.signInWithOtp({
-    phone: e164,
-    options: {
-      shouldCreateUser: true,
-    },
+  const res = await apiRequest<CustomerAccount>('/api/customer-auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ empresaSlug: slug, phone, pin }),
   });
 
-  if (error) {
-    if (isPhoneProviderUnavailableError(error)) {
-      return {
-        ok: false,
-        providerNotConfigured: true,
-        error:
-          'O envio de SMS ainda não está ativado neste servidor. Ative o provedor Phone (Twilio, MessageBird ou Vonage) em Supabase Dashboard → Authentication → Providers → Phone.',
-      };
-    }
-
-    const msg = String(error.message || '').toLowerCase();
-    if (msg.includes('rate limit') || msg.includes('too many') || error.status === 429) {
-      return {
-        ok: false,
-        error: 'Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.',
-      };
-    }
-
+  if (!res.ok) {
     return {
       ok: false,
-      error: 'Não foi possível enviar o código agora. Verifique o número e tente novamente.',
+      error: res.error,
+      missingMigration: res.missingMigration,
+      locked: res.locked,
+      retryAfterSeconds: res.retryAfterSeconds,
     };
   }
 
-  return { ok: true, data: { e164 } };
+  const token = String(res.raw?.token || '').trim();
+  const expiresAt = String(res.raw?.expiresAt || '').trim();
+  const account = normalizeAccount(res.raw?.account);
+  if (!token || !expiresAt || !account) {
+    return { ok: false, error: 'Resposta inválida ao autenticar sua conta.' };
+  }
+
+  setMemorySession(token, slug, expiresAt);
+  return { ok: true, data: account };
 }
 
 /**
- * Valida código OTP SMS real no Supabase Auth.
+ * Primeiro acesso com cadastro de PIN de 6 dígitos (sem SMS).
+ * Se o telefone já possuir cliente na loja, o vínculo NÃO é assumido automaticamente
+ * (fica como pendente_revisao até confirmação pela loja).
  */
-export async function verifyCustomerPhoneOtp(
-  rawPhone: string,
-  rawToken: string
-): Promise<CustomerApiResult<Session>> {
-  const e164 = toBrazilE164(rawPhone);
-  const token = cleanPhoneDigits(rawToken);
-  if (!e164) {
-    return { ok: false, error: 'Número de telefone inválido.' };
+export async function registerCustomerWithPin(
+  empresaSlug: string,
+  input: {
+    phone: string;
+    pin: string;
+    confirmPin: string;
+    nome: string;
+    email?: string | null;
   }
-  if (token.length < 4 || token.length > 8) {
-    return { ok: false, error: 'Digite o código numérico recebido por SMS.' };
+): Promise<CustomerApiResult<CustomerAccount>> {
+  const slug = empresaSlug.trim().toLowerCase();
+  const phone = normalizeBrazilianWhatsApp(input.phone);
+  const pin = cleanPhoneDigits(input.pin);
+  const confirmPin = cleanPhoneDigits(input.confirmPin);
+  const nome = String(input.nome || '').trim();
+  const email = input.email ? String(input.email).trim() : null;
+
+  if (!slug) {
+    return { ok: false, error: 'Loja não identificada.' };
   }
-
-  const { data, error } = await supabaseCustomer.auth.verifyOtp({
-    phone: e164,
-    token,
-    type: 'sms',
-  });
-
-  if (error || !data?.session) {
-    if (isPhoneProviderUnavailableError(error)) {
-      return {
-        ok: false,
-        providerNotConfigured: true,
-        error:
-          'O provedor de SMS não está configurado no Supabase. Não é possível validar códigos enquanto o envio de SMS estiver desativado.',
-      };
-    }
+  if (phone.length < 10) {
+    return { ok: false, error: 'Informe um número de telefone válido com DDD.' };
+  }
+  if (nome.length < 2) {
+    return { ok: false, error: 'Informe seu nome completo para criar o acesso.' };
+  }
+  if (!/^\d{6}$/.test(pin)) {
+    return { ok: false, error: 'O PIN deve conter exatamente 6 dígitos numéricos.' };
+  }
+  if (pin !== confirmPin) {
+    return { ok: false, error: 'A confirmação do PIN não confere.' };
+  }
+  if (isWeakClientPin(pin, phone)) {
     return {
       ok: false,
-      error: 'Código inválido ou expirado. Confira os dígitos ou solicite um novo código.',
+      error:
+        'Escolha um PIN mais seguro (evite números repetidos, sequências como 123456 ou parte do seu telefone).',
     };
   }
 
-  return { ok: true, data: data.session };
+  const res = await apiRequest<CustomerAccount>('/api/customer-auth/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      empresaSlug: slug,
+      phone,
+      pin,
+      confirmPin,
+      nome,
+      email,
+    }),
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error,
+      missingMigration: res.missingMigration,
+      locked: res.locked,
+      retryAfterSeconds: res.retryAfterSeconds,
+    };
+  }
+
+  const token = String(res.raw?.token || '').trim();
+  const expiresAt = String(res.raw?.expiresAt || '').trim();
+  const account = normalizeAccount(res.raw?.account);
+  if (!token || !expiresAt || !account) {
+    return { ok: false, error: 'Resposta inválida ao criar sua conta.' };
+  }
+
+  setMemorySession(token, slug, expiresAt);
+  return { ok: true, data: account };
+}
+
+/**
+ * Alteração autenticada do PIN (revoga todas as outras sessões ativas do cliente).
+ */
+export async function changeCustomerPin(
+  empresaSlug: string,
+  input: { currentPin: string; newPin: string; confirmPin: string }
+): Promise<CustomerApiResult<true>> {
+  const slug = empresaSlug.trim().toLowerCase();
+  const currentPin = cleanPhoneDigits(input.currentPin);
+  const newPin = cleanPhoneDigits(input.newPin);
+  const confirmPin = cleanPhoneDigits(input.confirmPin);
+
+  if (!/^\d{6}$/.test(currentPin) || !/^\d{6}$/.test(newPin)) {
+    return { ok: false, error: 'Os PINs devem conter exatamente 6 dígitos numéricos.' };
+  }
+  if (newPin !== confirmPin) {
+    return { ok: false, error: 'A confirmação do novo PIN não confere.' };
+  }
+
+  const res = await apiRequest<unknown>('/api/customer-auth/change-pin', {
+    method: 'POST',
+    empresaSlug: slug,
+    requiresAuth: true,
+    body: JSON.stringify({
+      empresaSlug: slug,
+      currentPin,
+      newPin,
+      confirmPin,
+    }),
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error,
+      missingMigration: res.missingMigration,
+      locked: res.locked,
+      retryAfterSeconds: res.retryAfterSeconds,
+    };
+  }
+
+  return { ok: true, data: true };
 }
 
 export async function signOutCustomerAccount(): Promise<void> {
-  try {
-    await supabaseCustomer.auth.signOut();
-  } catch {
-    // ignora erro de signOut local
+  const token = memoryToken;
+  clearMemorySession(true);
+  if (token) {
+    try {
+      await fetch('/api/customer-auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // ignora erro de logout remoto após limpar sessão em memória
+    }
   }
 }
 
@@ -346,20 +503,16 @@ export async function fetchCustomerAccount(
   empresaSlug: string
 ): Promise<CustomerApiResult<CustomerAccount>> {
   const slug = empresaSlug.trim().toLowerCase();
-  if (!slug) {
-    return { ok: false, error: 'Loja não identificada.' };
+  if (!slug) return { ok: false, error: 'Loja não identificada.' };
+
+  const res = await apiRequest<any>(
+    `/api/customer-account?empresaSlug=${encodeURIComponent(slug)}`,
+    { method: 'GET', empresaSlug: slug, requiresAuth: true }
+  );
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const { data, error } = await supabaseCustomer.rpc('cliente_minha_conta_obter', {
-    p_empresa_slug: slug,
-  });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível carregar sua conta agora.'),
-    };
-  }
-  const account = normalizeAccount(data);
+  const account = normalizeAccount(res.data);
   if (!account) {
     return { ok: false, error: 'Resposta inválida ao carregar sua conta.' };
   }
@@ -372,19 +525,20 @@ export async function completeCustomerProfile(
   email?: string | null
 ): Promise<CustomerApiResult<CustomerAccount>> {
   const slug = empresaSlug.trim().toLowerCase();
-  const { data, error } = await supabaseCustomer.rpc('cliente_atualizar_perfil', {
-    p_empresa_slug: slug,
-    p_nome: nome.trim(),
-    p_email: email?.trim() || null,
+  const res = await apiRequest<any>('/api/customer-account/profile', {
+    method: 'PUT',
+    empresaSlug: slug,
+    requiresAuth: true,
+    body: JSON.stringify({
+      empresaSlug: slug,
+      nome: nome.trim(),
+      email: email?.trim() || null,
+    }),
   });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível salvar seus dados.'),
-    };
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const account = normalizeAccount(data);
+  const account = normalizeAccount(res.data);
   if (!account) {
     return { ok: false, error: 'Não foi possível atualizar seu perfil.' };
   }
@@ -396,29 +550,30 @@ export async function saveCustomerAddress(
   input: SaveCustomerAddressInput
 ): Promise<CustomerApiResult<CustomerAccount>> {
   const slug = empresaSlug.trim().toLowerCase();
-  const { data, error } = await supabaseCustomer.rpc('cliente_salvar_endereco', {
-    p_empresa_slug: slug,
-    p_endereco_id: input.id || null,
-    p_apelido: input.apelido?.trim() || null,
-    p_cep: input.cep?.trim() || null,
-    p_endereco: input.endereco.trim(),
-    p_numero: input.numero.trim(),
-    p_complemento: input.complemento?.trim() || null,
-    p_bairro: input.bairro.trim(),
-    p_cidade: input.cidade.trim(),
-    p_estado: input.estado?.trim().toUpperCase().slice(0, 2) || null,
-    p_ponto_referencia: input.ponto_referencia?.trim() || null,
-    p_observacoes: input.observacoes?.trim() || null,
-    p_principal: Boolean(input.principal),
+  const res = await apiRequest<any>('/api/customer-account/addresses', {
+    method: 'POST',
+    empresaSlug: slug,
+    requiresAuth: true,
+    body: JSON.stringify({
+      empresaSlug: slug,
+      id: input.id || null,
+      apelido: input.apelido?.trim() || null,
+      cep: input.cep?.trim() || null,
+      endereco: input.endereco.trim(),
+      numero: input.numero.trim(),
+      complemento: input.complemento?.trim() || null,
+      bairro: input.bairro.trim(),
+      cidade: input.cidade.trim(),
+      estado: input.estado?.trim().toUpperCase().slice(0, 2) || null,
+      ponto_referencia: input.ponto_referencia?.trim() || null,
+      observacoes: input.observacoes?.trim() || null,
+      principal: Boolean(input.principal),
+    }),
   });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível salvar o endereço.'),
-    };
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const account = normalizeAccount(data);
+  const account = normalizeAccount(res.data);
   if (!account) {
     return { ok: false, error: 'Não foi possível atualizar seus endereços.' };
   }
@@ -429,18 +584,20 @@ export async function setPrimaryCustomerAddress(
   empresaSlug: string,
   enderecoId: string
 ): Promise<CustomerApiResult<CustomerAccount>> {
-  const { data, error } = await supabaseCustomer.rpc('cliente_definir_endereco_principal', {
-    p_empresa_slug: empresaSlug.trim().toLowerCase(),
-    p_endereco_id: enderecoId,
-  });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível definir o endereço principal.'),
-    };
+  const slug = empresaSlug.trim().toLowerCase();
+  const res = await apiRequest<any>(
+    `/api/customer-account/addresses/${encodeURIComponent(enderecoId)}/primary`,
+    {
+      method: 'POST',
+      empresaSlug: slug,
+      requiresAuth: true,
+      body: JSON.stringify({ empresaSlug: slug }),
+    }
+  );
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const account = normalizeAccount(data);
+  const account = normalizeAccount(res.data);
   if (!account) return { ok: false, error: 'Resposta inválida ao atualizar endereços.' };
   return { ok: true, data: account };
 }
@@ -449,18 +606,19 @@ export async function deleteCustomerAddress(
   empresaSlug: string,
   enderecoId: string
 ): Promise<CustomerApiResult<CustomerAccount>> {
-  const { data, error } = await supabaseCustomer.rpc('cliente_remover_endereco', {
-    p_empresa_slug: empresaSlug.trim().toLowerCase(),
-    p_endereco_id: enderecoId,
-  });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível remover o endereço.'),
-    };
+  const slug = empresaSlug.trim().toLowerCase();
+  const res = await apiRequest<any>(
+    `/api/customer-account/addresses/${encodeURIComponent(enderecoId)}?empresaSlug=${encodeURIComponent(slug)}`,
+    {
+      method: 'DELETE',
+      empresaSlug: slug,
+      requiresAuth: true,
+    }
+  );
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const account = normalizeAccount(data);
+  const account = normalizeAccount(res.data);
   if (!account) return { ok: false, error: 'Resposta inválida ao remover endereço.' };
   return { ok: true, data: account };
 }
@@ -470,19 +628,21 @@ export async function saveCustomerPreferences(
   prefPromocoes: boolean,
   prefAtualizacoesPedido: boolean
 ): Promise<CustomerApiResult<CustomerAccount>> {
-  const { data, error } = await supabaseCustomer.rpc('cliente_salvar_preferencias', {
-    p_empresa_slug: empresaSlug.trim().toLowerCase(),
-    p_pref_promocoes: prefPromocoes,
-    p_pref_atualizacoes_pedido: prefAtualizacoesPedido,
+  const slug = empresaSlug.trim().toLowerCase();
+  const res = await apiRequest<any>('/api/customer-account/preferences', {
+    method: 'PUT',
+    empresaSlug: slug,
+    requiresAuth: true,
+    body: JSON.stringify({
+      empresaSlug: slug,
+      prefPromocoes,
+      prefAtualizacoesPedido,
+    }),
   });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível salvar suas preferências.'),
-    };
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const account = normalizeAccount(data);
+  const account = normalizeAccount(res.data);
   if (!account) return { ok: false, error: 'Resposta inválida ao salvar preferências.' };
   return { ok: true, data: account };
 }
@@ -490,18 +650,16 @@ export async function saveCustomerPreferences(
 export async function fetchCustomerOrders(
   empresaSlug: string
 ): Promise<CustomerApiResult<CustomerOrder[]>> {
-  const { data, error } = await supabaseCustomer.rpc('cliente_meus_pedidos', {
-    p_empresa_slug: empresaSlug.trim().toLowerCase(),
-  });
-  if (error) {
-    return {
-      ok: false,
-      missingMigration: isMissingCustomerMigrationError(error),
-      error: getSafeRpcErrorMessage(error, 'Não foi possível carregar seus pedidos.'),
-    };
+  const slug = empresaSlug.trim().toLowerCase();
+  const res = await apiRequest<any[]>(
+    `/api/customer-account/orders?empresaSlug=${encodeURIComponent(slug)}`,
+    { method: 'GET', empresaSlug: slug, requiresAuth: true }
+  );
+  if (!res.ok) {
+    return { ok: false, missingMigration: res.missingMigration, error: res.error };
   }
-  const orders = Array.isArray(data)
-    ? data.map(normalizeOrder).filter((o): o is CustomerOrder => Boolean(o))
+  const orders = Array.isArray(res.data)
+    ? res.data.map(normalizeOrder).filter((o): o is CustomerOrder => Boolean(o))
     : [];
   return { ok: true, data: orders };
 }

@@ -127,7 +127,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [deliveryFees, setDeliveryFees] = useState<TaxaEntregaBairro[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
 
-  // Identificação & Rastreio / Área Minha Conta (autenticada por SMS OTP)
+  // Identificação & Rastreio / Área Minha Conta (autenticada por Telefone + PIN, sem SMS)
   const [lookupPhoneInput, setLookupPhoneInput] = useState('');
   const [identifiedClient, setIdentifiedClient] =
     useState<IdentifiedStorefrontClient | null>(null);
@@ -284,13 +284,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     });
   };
 
-  // Restaura somente sessão autenticada do cliente (Supabase Phone Auth isolado).
-  // Não carrega PII de terceiros via localStorage antes da validação OTP.
+  // Restaura somente sessão autenticada em memória (Telefone + PIN) da loja atual.
+  // Não carrega PII nem histórico antes da autenticação segura no servidor.
   useEffect(() => {
     let active = true;
     const loadAuthenticatedCustomer = async () => {
       if (!empresaSlug) return;
-      const session = await getCustomerSession();
+      const session = await getCustomerSession(empresaSlug);
       if (!active || !session) return;
       const res = await fetchCustomerAccount(empresaSlug);
       if (!active || !res.ok || !res.data) return;
@@ -300,7 +300,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
     const unsubscribe = onCustomerAuthStateChange((session) => {
       if (!active) return;
-      if (!session) {
+      if (!session || session.empresaSlug !== empresaSlug.trim().toLowerCase()) {
         setCustomerAccount(null);
         return;
       }
@@ -825,7 +825,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 </div>
               )}
 
-              {/* Barra compacta da área Minha Conta (sem expor dados antes de validação OTP) */}
+              {/* Barra compacta da área Minha Conta (sem expor dados antes da autenticação por PIN) */}
               <div className="px-4 py-3 bg-[#FAF8F5] border-t border-[#EAE5DC]">
                 {customerAccount ? (
                   <div className="p-3 rounded-2xl bg-white border border-[#E3DDD2] space-y-2.5 shadow-[0_1px_6px_rgba(31,36,33,0.03)]">
@@ -855,7 +855,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </span>
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#065F46]">
                               <ShieldCheck className="w-3 h-3" />
-                              Verificado
+                              Acesso PIN
                             </span>
                           </p>
                         </div>
@@ -1855,7 +1855,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         }}
       />
 
-      {/* Modal de autenticação por telefone (SMS OTP real via Supabase Phone Auth) */}
+      {/* Modal de autenticação por Telefone + PIN (sem SMS) */}
       <CustomerPhoneAuthModal
         open={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
