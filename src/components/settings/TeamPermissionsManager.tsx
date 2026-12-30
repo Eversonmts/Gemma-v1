@@ -87,6 +87,8 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
   const [loading, setLoading] = useState(true);
   const [loadingAudit, setLoadingAudit] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [overviewWarning, setOverviewWarning] = useState<string | null>(null);
+  const [auditWarning, setAuditWarning] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
   // Tela dedicada de edição de permissões
@@ -130,9 +132,12 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setErrorBanner(null);
+    setOverviewWarning(null);
     const res = await fetchTeamOverview(empresaId);
     if (!res.ok || !res.data) {
-      setErrorBanner(res.error || 'Não foi possível carregar os dados da equipe.');
+      const msg = res.error || 'Não foi possível carregar os dados da equipe.';
+      console.error('[Equipe] Erro ao carregar funcionários:', msg);
+      setErrorBanner(msg);
       setLoading(false);
       return;
     }
@@ -142,16 +147,26 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
     } else {
       setRoleTemplates(DEFAULT_ROLE_TEMPLATES);
     }
+    if (res.warning) {
+      setOverviewWarning(res.warning);
+    }
     setLoading(false);
   }, [empresaId]);
 
   const loadAudit = useCallback(async () => {
     setLoadingAudit(true);
+    setAuditWarning(null);
     const res = await fetchTeamAuditApi(empresaId, 120);
     if (res.ok && res.data) {
       setAuditLogs(res.data);
+      if (res.warning) {
+        console.warn('[Equipe] Aviso na auditoria:', res.warning);
+        setAuditWarning(res.warning);
+      }
     } else if (res.error) {
-      setErrorBanner(res.error);
+      console.error('[Equipe] Erro ao carregar auditoria:', res.error);
+      setAuditLogs([]);
+      setAuditWarning(res.error);
     }
     setLoadingAudit(false);
   }, [empresaId]);
@@ -540,6 +555,13 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
         </div>
       )}
 
+      {!errorBanner && overviewWarning && (
+        <div className="px-3.5 py-2.5 rounded-2xl border border-border bg-surface-2 text-muted text-xs flex items-start gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <span>{overviewWarning}</span>
+        </div>
+      )}
+
       {/* SUB-ABA: FUNCIONÁRIOS */}
       {subTab === 'funcionarios' && (
         <div className="space-y-3">
@@ -670,6 +692,12 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
       {/* SUB-ABA: AUDITORIA */}
       {subTab === 'auditoria' && (
         <div className="space-y-2.5">
+          {auditWarning && (
+            <div className="px-3.5 py-2.5 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{auditWarning}</span>
+            </div>
+          )}
           {loadingAudit ? (
             <GemaCard className="p-6 text-center text-xs text-muted">
               Carregando histórico de auditoria...

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -90,6 +90,47 @@ export const PasswordResetView: React.FC<PasswordResetViewProps> = ({
   const [sendingRecovery, setSendingRecovery] = useState(false);
   const [recoverySent, setRecoverySent] = useState(false);
   const [recoveryRequestError, setRecoveryRequestError] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState(mode === 'form');
+  const [hasValidSession, setHasValidSession] = useState(mode !== 'form');
+
+  useEffect(() => {
+    if (mode !== 'form') {
+      setCheckingSession(false);
+      setHasValidSession(false);
+      return;
+    }
+    let active = true;
+    const verifySession = async () => {
+      if (!isSupabaseConfigured) {
+        if (!active) return;
+        setCheckingSession(false);
+        setHasValidSession(false);
+        onBackToLogin();
+        return;
+      }
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (!active) return;
+        if (error || !data?.session?.access_token) {
+          setCheckingSession(false);
+          setHasValidSession(false);
+          onBackToLogin();
+          return;
+        }
+        setHasValidSession(true);
+        setCheckingSession(false);
+      } catch {
+        if (!active) return;
+        setCheckingSession(false);
+        setHasValidSession(false);
+        onBackToLogin();
+      }
+    };
+    void verifySession();
+    return () => {
+      active = false;
+    };
+  }, [mode, onBackToLogin]);
 
   const isLinkErrorView = mode === 'link_error' || sessionExpiredDuringReset;
 
@@ -119,9 +160,10 @@ export const PasswordResetView: React.FC<PasswordResetViewProps> = ({
     setSupabaseError(null);
 
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      if (!sessionData?.session) {
-        setSessionExpiredDuringReset(true);
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !sessionData?.session?.access_token) {
+        await supabase.auth.signOut().catch(() => {});
+        onBackToLogin();
         return;
       }
 
@@ -131,11 +173,17 @@ export const PasswordResetView: React.FC<PasswordResetViewProps> = ({
 
       if (error) {
         const friendly = mapUpdatePasswordError(error);
+        const msgLower = (error.message || '').toLowerCase();
+        if (msgLower.includes('auth session missing') || msgLower.includes('session_not_found')) {
+          await supabase.auth.signOut().catch(() => {});
+          onBackToLogin();
+          return;
+        }
         if (
           friendly &&
-          (error.message?.toLowerCase().includes('session') ||
-            error.message?.toLowerCase().includes('expired') ||
-            error.message?.toLowerCase().includes('invalid token'))
+          (msgLower.includes('session') ||
+            msgLower.includes('expired') ||
+            msgLower.includes('invalid token'))
         ) {
           setSessionExpiredDuringReset(true);
           return;
@@ -213,6 +261,10 @@ export const PasswordResetView: React.FC<PasswordResetViewProps> = ({
       setSendingRecovery(false);
     }
   };
+
+  if (mode === 'form' && !completed && (checkingSession || !hasValidSession)) {
+    return null;
+  }
 
   return (
     <div className="min-h-screen bg-canvas text-ink relative flex items-center justify-center p-4 overflow-hidden">

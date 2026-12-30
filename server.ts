@@ -2408,15 +2408,78 @@ REGRAS OBRIGATÓRIAS:
       return null;
     }
 
-    const anonKey = getSupabaseAnonKeyServer() || cfg.serviceRoleKey;
-    const userRes = await fetch(`${cfg.url}/auth/v1/user`, {
-      headers: { apikey: anonKey, Authorization: `Bearer ${bearer}` },
-    });
-    if (!userRes.ok) {
-      res.status(401).json({ ok: false, error: 'Token de sessão inválido ou expirado.' });
+    const validateBearerWithSupabase = async (apiKeyToUse: string) => {
+      const response = await fetch(`${cfg.url}/auth/v1/user`, {
+        headers: { apikey: apiKeyToUse, Authorization: `Bearer ${bearer}` },
+      });
+      const bodyText = response.ok ? '' : await response.text().catch(() => '');
+      return { response, bodyText };
+    };
+
+    const anonKey = getSupabaseAnonKeyServer();
+    let authCheck = await validateBearerWithSupabase(anonKey || cfg.serviceRoleKey);
+    const isApiKeyRejection = (status: number, text: string) =>
+      (status === 401 || status === 403) && /invalid api key|no api key|apikey/i.test(text);
+
+    // Se a anon key do servidor estiver ausente/desatualizada e a service role key estiver válida,
+    // revalida o mesmo token JWT do usuário usando a service role key apenas no cabeçalho apikey.
+    if (
+      !authCheck.response.ok &&
+      anonKey &&
+      anonKey !== cfg.serviceRoleKey &&
+      isApiKeyRejection(authCheck.response.status, authCheck.bodyText)
+    ) {
+      authCheck = await validateBearerWithSupabase(cfg.serviceRoleKey);
+    }
+
+    if (!authCheck.response.ok) {
+      const errStatus = authCheck.response.status;
+      const errText = authCheck.bodyText;
+
+      if (isApiKeyRejection(errStatus, errText)) {
+        res.status(503).json({
+          ok: false,
+          serverConfigError: true,
+          error:
+            'Chave do Supabase inválida ou incompatível no servidor. Verifique SUPABASE_URL, SUPABASE_ANON_KEY e SUPABASE_SERVICE_ROLE_KEY.',
+        });
+        return null;
+      }
+
+      // Apenas para diagnóstico de erro após a rejeição pelo Supabase Auth (nunca para autenticar).
+      try {
+        const jwtParts = bearer.split('.');
+        if (jwtParts.length === 3) {
+          const payload = JSON.parse(
+            Buffer.from(jwtParts[1], 'base64url').toString('utf8')
+          ) as { iss?: string };
+          if (payload?.iss) {
+            const issuerOrigin = new URL(payload.iss).origin;
+            const serverOrigin = new URL(cfg.url).origin;
+            if (issuerOrigin !== serverOrigin) {
+              res.status(503).json({
+                ok: false,
+                serverConfigError: true,
+                error:
+                  'A sessão atual pertence a outro projeto Supabase. Verifique se SUPABASE_URL e VITE_SUPABASE_URL apontam para o mesmo projeto.',
+              });
+              return null;
+            }
+          }
+        }
+      } catch {
+        // ignora erro de leitura diagnóstica do payload
+      }
+
+      res.status(401).json({
+        ok: false,
+        tokenExpired: true,
+        error: 'Token de sessão inválido ou expirado.',
+      });
       return null;
     }
-    const authUser = (await userRes.json().catch(() => null)) as { id?: string } | null;
+
+    const authUser = (await authCheck.response.json().catch(() => null)) as { id?: string } | null;
     const callerAuthId = String(authUser?.id || '').trim();
     if (!UUID_RE_PIN.test(callerAuthId)) {
       res.status(401).json({ ok: false, error: 'Usuário autenticado inválido.' });
@@ -2471,6 +2534,19 @@ REGRAS OBRIGATÓRIAS:
     return { cfg, callerAuthId, caller, isSuperAdmin, targetEmpresaId };
   };
 
+  const extractSafeDbError = (rawText: string, status: number, fallback: string): string => {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return `${fallback} (HTTP ${status}).`;
+    try {
+      const parsed = JSON.parse(trimmed) as { message?: string; error?: string; code?: string; hint?: string };
+      const parts = [parsed.message || parsed.error, parsed.code ? `código ${parsed.code}` : ''].filter(Boolean);
+      if (parts.length > 0) return parts.join(' — ').slice(0, 240);
+    } catch {
+      // ignora JSON inválido
+    }
+    return trimmed.replace(/[\r\n]+/g, ' ').slice(0, 240);
+  };
+
   const buildGeminiStatusPayload = async (
     cfg: { url: string; headers: Record<string, string> },
     empresaId: string
@@ -2488,8 +2564,14 @@ REGRAS OBRIGATÓRIAS:
 
     if (!gRes.ok) {
       const errText = await gRes.text().catch(() => '');
+      const missingMigration = isMissingFase3MigrationText(errText);
+      const tableError = missingMigration
+        ? undefined
+        : extractSafeDbError(errText, gRes.status, 'Erro ao ler empresa_integracoes_seguras');
+      console.warn('[Integrations] Falha ao consultar empresa_integracoes_seguras:', gRes.status, errText);
       return {
-        missingMigration: isMissingFase3MigrationText(errText),
+        missingMigration,
+        tableError,
         status: envConfigured ? 'configurada' : 'nao_configurada',
         source: envConfigured ? 'env' : 'none',
         hint: envConfigured ? maskApiKeyHint(envKey) : null,
@@ -2602,6 +2684,7 @@ REGRAS OBRIGATÓRIAS:
       });
       if (!upsertRes.ok) {
         const errText = await upsertRes.text().catch(() => '');
+        console.error('[Integrations] Falha ao gravar empresa_integracoes_seguras:', upsertRes.status, errText);
         if (isMissingFase3MigrationText(errText)) {
           res.status(503).json({
             ok: false,
@@ -2611,7 +2694,14 @@ REGRAS OBRIGATÓRIAS:
           });
           return;
         }
-        res.status(500).json({ ok: false, error: 'Não foi possível gravar a integração no banco.' });
+        res.status(500).json({
+          ok: false,
+          error: extractSafeDbError(
+            errText,
+            upsertRes.status,
+            'Não foi possível gravar a integração no banco'
+          ),
+        });
         return;
       }
 
@@ -2649,6 +2739,7 @@ REGRAS OBRIGATÓRIAS:
       });
       if (!delRes.ok) {
         const errText = await delRes.text().catch(() => '');
+        console.error('[Integrations] Falha ao remover empresa_integracoes_seguras:', delRes.status, errText);
         if (isMissingFase3MigrationText(errText)) {
           res.status(503).json({
             ok: false,
@@ -2658,7 +2749,14 @@ REGRAS OBRIGATÓRIAS:
           });
           return;
         }
-        res.status(500).json({ ok: false, error: 'Não foi possível remover a configuração.' });
+        res.status(500).json({
+          ok: false,
+          error: extractSafeDbError(
+            errText,
+            delRes.status,
+            'Não foi possível remover a configuração'
+          ),
+        });
         return;
       }
 
@@ -2789,7 +2887,16 @@ REGRAS OBRIGATÓRIAS:
       mUrl.searchParams.set('order', 'ativo.desc,nome.asc');
       const mRes = await fetch(mUrl.toString(), { headers: auth.cfg.headers });
       if (!mRes.ok) {
-        res.status(500).json({ ok: false, error: 'Não foi possível carregar os funcionários.' });
+        const errText = await mRes.text().catch(() => '');
+        console.error('[Team] Falha ao ler public.usuarios_equipe:', mRes.status, errText);
+        res.status(500).json({
+          ok: false,
+          error: extractSafeDbError(
+            errText,
+            mRes.status,
+            'Não foi possível carregar os funcionários'
+          ),
+        });
         return;
       }
       const rawMembers = (await mRes.json().catch(() => [])) as Array<Record<string, any>>;
@@ -2846,13 +2953,23 @@ REGRAS OBRIGATÓRIAS:
       }));
 
       let roleTemplates: any[] = [];
-      const rUrl = new URL(`${auth.cfg.url}/rest/v1/equipe_perfis_modelo`);
-      rUrl.searchParams.set('select', '*');
-      rUrl.searchParams.set('or', `(empresa_id.is.null,empresa_id.eq.${auth.targetEmpresaId})`);
-      rUrl.searchParams.set('order', 'sistema.desc,nome.asc');
-      const rRes = await fetch(rUrl.toString(), { headers: auth.cfg.headers });
-      if (rRes.ok) {
-        roleTemplates = (await rRes.json().catch(() => [])) as any[];
+      let missingRolesTable = false;
+      try {
+        const rUrl = new URL(`${auth.cfg.url}/rest/v1/equipe_perfis_modelo`);
+        rUrl.searchParams.set('select', '*');
+        rUrl.searchParams.set('or', `(empresa_id.is.null,empresa_id.eq.${auth.targetEmpresaId})`);
+        rUrl.searchParams.set('order', 'sistema.desc,nome.asc');
+        const rRes = await fetch(rUrl.toString(), { headers: auth.cfg.headers });
+        if (rRes.ok) {
+          roleTemplates = (await rRes.json().catch(() => [])) as any[];
+        } else {
+          const rErr = await rRes.text().catch(() => '');
+          missingRolesTable = isMissingFase3MigrationText(rErr) || rRes.status === 404;
+          console.warn('[Team] Tabela equipe_perfis_modelo indisponível:', rRes.status, rErr);
+        }
+      } catch (err) {
+        missingRolesTable = true;
+        console.warn('[Team] Falha opcional ao consultar equipe_perfis_modelo:', err);
       }
 
       res.json({
@@ -2862,9 +2979,11 @@ REGRAS OBRIGATÓRIAS:
           members,
           roleTemplates,
           authApiAvailable,
+          missingRolesTable,
         },
       });
-    } catch {
+    } catch (err) {
+      console.error('[Team] Erro interno ao carregar equipe:', err);
       res.status(500).json({ ok: false, error: 'Erro interno ao carregar equipe.' });
     }
   });
@@ -3538,20 +3657,31 @@ REGRAS OBRIGATÓRIAS:
       const aRes = await fetch(aUrl.toString(), { headers: auth.cfg.headers });
       if (!aRes.ok) {
         const errText = await aRes.text().catch(() => '');
-        if (isMissingFase3MigrationText(errText)) {
-          res.status(503).json({
-            ok: false,
+        console.warn('[Team] Falha ao consultar equipe_auditoria:', aRes.status, errText);
+        if (isMissingFase3MigrationText(errText) || aRes.status === 404) {
+          res.json({
+            ok: true,
+            data: [],
             missingMigration: true,
-            error: 'Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql para consultar o histórico de auditoria.',
+            warning:
+              'Tabela de auditoria (equipe_auditoria) não encontrada neste banco. Exibindo lista vazia.',
           });
           return;
         }
-        res.status(500).json({ ok: false, error: 'Não foi possível carregar a auditoria.' });
+        res.status(500).json({
+          ok: false,
+          error: extractSafeDbError(
+            errText,
+            aRes.status,
+            'Não foi possível carregar a auditoria'
+          ),
+        });
         return;
       }
       const data = await aRes.json().catch(() => []);
       res.json({ ok: true, data: Array.isArray(data) ? data : [] });
-    } catch {
+    } catch (err) {
+      console.error('[Team] Erro interno ao consultar auditoria:', err);
       res.status(500).json({ ok: false, error: 'Erro interno ao consultar auditoria.' });
     }
   });

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -44,6 +44,35 @@ export const FirstAccessPasswordGate: React.FC<FirstAccessPasswordGateProps> = (
   const [flagWarning, setFlagWarning] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [hasValidSession, setHasValidSession] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const verifySession = async () => {
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (!active) return;
+        if (error || !data?.session?.access_token) {
+          setHasValidSession(false);
+          setCheckingSession(false);
+          void onLogout();
+          return;
+        }
+        setHasValidSession(true);
+        setCheckingSession(false);
+      } catch {
+        if (!active) return;
+        setHasValidSession(false);
+        setCheckingSession(false);
+        void onLogout();
+      }
+    };
+    void verifySession();
+    return () => {
+      active = false;
+    };
+  }, [onLogout]);
 
   const hasMinLen = newPassword.length >= 8;
   const hasLetterAndNumber = /[A-Za-z]/.test(newPassword) && /\d/.test(newPassword);
@@ -121,12 +150,22 @@ export const FirstAccessPasswordGate: React.FC<FirstAccessPasswordGateProps> = (
     setSupabaseError(null);
     let updatedInAuth = false;
     try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !sessionData?.session?.access_token) {
+        void onLogout();
+        return;
+      }
+
       // Etapa 1: alteração da senha pessoal na própria conta autenticada (sem permissão de admin)
       const { error: authErr } = await supabase.auth.updateUser({
         password: newPassword,
       });
       if (authErr) {
         const msg = String(authErr.message || '').toLowerCase();
+        if (msg.includes('auth session missing') || msg.includes('session_not_found')) {
+          void onLogout();
+          return;
+        }
         if (msg.includes('different from the old password') || msg.includes('same_password')) {
           setFormError('Escolha uma senha diferente da senha provisória.');
         } else {
@@ -169,6 +208,10 @@ export const FirstAccessPasswordGate: React.FC<FirstAccessPasswordGateProps> = (
       setSaving(false);
     }
   };
+
+  if (checkingSession || !hasValidSession) {
+    return null;
+  }
 
   return (
     <div className="min-h-screen bg-canvas text-ink relative flex items-center justify-center p-4 overflow-hidden">

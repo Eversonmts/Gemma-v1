@@ -56,17 +56,26 @@ export const IntegrationsSettingsTab: React.FC<IntegrationsSettingsTabProps> = (
     setFeedback(null);
     const res = await fetchGeminiIntegrationStatus(empresaId);
     if (!res.ok || !res.data) {
+      const msg = res.error || 'Não foi possível consultar o status da integração Gemini.';
+      console.error('[Integrations] Erro ao consultar status:', msg);
       setFeedback({
-        tone: 'error',
-        message: res.error || 'Não foi possível consultar o status da integração Gemini.',
+        tone: res.missingMigration ? 'warn' : 'error',
+        message: msg,
       });
     } else {
       setStatusData(res.data);
       if (res.data.missingMigration) {
+        console.warn('[Integrations] Tabela empresa_integracoes_seguras ausente no banco.');
         setFeedback({
           tone: 'warn',
           message:
-            'A tabela empresa_integracoes_seguras ainda não foi aplicada. Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql no Supabase SQL Editor.',
+            'A tabela dedicada empresa_integracoes_seguras ainda não existe neste banco. Para salvar chaves por empresa, execute supabase_migracao_fase3_integracoes_equipe_rbac.sql no Supabase SQL Editor.',
+        });
+      } else if (res.data.tableError) {
+        console.warn('[Integrations] Erro ao ler empresa_integracoes_seguras:', res.data.tableError);
+        setFeedback({
+          tone: 'warn',
+          message: `Erro ao consultar empresa_integracoes_seguras: ${res.data.tableError}`,
         });
       }
     }
@@ -93,9 +102,11 @@ export const IntegrationsSettingsTab: React.FC<IntegrationsSettingsTabProps> = (
     try {
       const res = await saveGeminiIntegrationKey(clean, empresaId);
       if (!res.ok || !res.data) {
+        const msg = res.error || 'Não foi possível salvar a chave no servidor.';
+        console.error('[Integrations] Erro ao salvar chave:', msg);
         setFeedback({
-          tone: 'error',
-          message: res.error || 'Não foi possível salvar a chave no servidor.',
+          tone: res.missingMigration ? 'warn' : 'error',
+          message: msg,
         });
         return;
       }
@@ -118,9 +129,11 @@ export const IntegrationsSettingsTab: React.FC<IntegrationsSettingsTabProps> = (
     try {
       const res = await testGeminiIntegrationKey(empresaId);
       if (!res.ok || !res.data) {
+        const msg = res.error || 'Falha ao testar a conexão com o Google Gemini.';
+        console.error('[Integrations] Erro ao testar chave:', msg);
         setFeedback({
-          tone: 'error',
-          message: res.error || 'Falha ao testar a conexão com o Google Gemini.',
+          tone: res.missingMigration ? 'warn' : 'error',
+          message: msg,
         });
         return;
       }
@@ -145,9 +158,11 @@ export const IntegrationsSettingsTab: React.FC<IntegrationsSettingsTabProps> = (
     try {
       const res = await removeGeminiIntegrationKey(empresaId);
       if (!res.ok || !res.data) {
+        const msg = res.error || 'Não foi possível remover a configuração.';
+        console.error('[Integrations] Erro ao remover chave:', msg);
         setFeedback({
-          tone: 'error',
-          message: res.error || 'Não foi possível remover a configuração.',
+          tone: res.missingMigration ? 'warn' : 'error',
+          message: msg,
         });
         return;
       }

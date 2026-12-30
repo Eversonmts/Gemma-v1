@@ -682,6 +682,17 @@ export default function App() {
       if (event === 'INITIAL_SESSION') return;
 
       if (event === 'PASSWORD_RECOVERY') {
+        if (!session?.access_token) {
+          isPasswordRecoveryRef.current = false;
+          clearModalsAndSessionUser();
+          setRecoveryMode('none');
+          setRecoveryLinkError(null);
+          setAuthErrorMsg(null);
+          setAuthSupabaseError(null);
+          setAuthLoading(false);
+          clearAuthParamsFromAddressBar();
+          return;
+        }
         isPasswordRecoveryRef.current = true;
         clearModalsAndSessionUser();
         setAuthErrorMsg(null);
