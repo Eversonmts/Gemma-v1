@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import {
+  ArrowUpCircle,
   ChevronDown,
   ExternalLink,
 } from 'lucide-react';
@@ -15,7 +16,7 @@ export type AccordionMenuKey =
 export interface AccordionSubItem {
   id: string;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   active?: boolean;
   badge?: number;
   badgeTone?: 'rose' | 'amber';
@@ -29,8 +30,9 @@ export interface AccordionNavEntry {
   id: string;
   accordionKey?: AccordionMenuKey;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   active?: boolean;
+  locked?: boolean;
   badge?: number;
   badgeTone?: 'rose' | 'amber';
   onClick?: () => void;
@@ -38,7 +40,7 @@ export interface AccordionNavEntry {
 }
 
 export interface AccordionNavSection {
-  title: string;
+  title?: string;
   items: AccordionNavEntry[];
 }
 
@@ -91,21 +93,23 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
   return (
     <nav
       aria-label="Navegação principal"
-      className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-5 overscroll-contain"
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-2 space-y-4 overscroll-contain"
     >
-      {sections.map((section) => {
+      {sections.map((section, sIdx) => {
         if (section.items.length === 0) return null;
         return (
-          <div key={section.title} className="space-y-1">
-            {!collapsed && (
-              <p className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-white/55">
+          <div key={section.title || `section-${sIdx}`} className="flex flex-col gap-1">
+            {!collapsed && section.title && (
+              <p className="px-3 pt-1 pb-0.5 text-[11px] font-medium text-[#6B7280] dark:text-slate-400">
                 {section.title}
               </p>
             )}
 
             {section.items.map((item) => {
-              const Icon = item.icon;
-              const hasSubs = Boolean(item.subItems && item.subItems.length > 0 && item.accordionKey);
+              const Icon = item.locked ? ArrowUpCircle : item.icon;
+              const hasSubs = Boolean(
+                !item.locked && item.subItems && item.subItems.length > 0 && item.accordionKey
+              );
 
               if (!hasSubs) {
                 return (
@@ -116,25 +120,37 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                       item.onClick?.();
                       onLeafClick?.();
                     }}
-                    title={collapsed ? item.label : undefined}
+                    title={collapsed ? item.label : item.locked ? `${item.label} (disponível em upgrade)` : undefined}
                     className={`w-full flex items-center ${
-                      collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-3.5'
-                    } py-2.5 rounded-2xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      item.active
-                        ? 'bg-white text-[#4B0BDB] font-bold shadow-md shadow-black/15'
-                        : 'text-white/85 hover:text-white hover:bg-white/12'
+                      collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-3'
+                    } py-2 rounded-lg text-[14px] transition-colors cursor-pointer whitespace-nowrap ${
+                      item.locked
+                        ? 'text-[#9CA3AF] dark:text-slate-500 hover:bg-white/50 dark:hover:bg-slate-800/40 font-normal'
+                        : item.active
+                          ? 'bg-white dark:bg-slate-800 text-[#111827] dark:text-white font-medium shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                          : 'text-[#374151] dark:text-slate-300 font-normal hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-[#111827] dark:hover:text-white'
                     }`}
                   >
-                    <span className="inline-flex items-center gap-3 min-w-0">
-                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-[18px] h-[18px] shrink-0 ${
+                          item.locked
+                            ? 'text-[#9CA3AF] dark:text-slate-500'
+                            : item.active
+                              ? 'text-[#111827] dark:text-white'
+                              : 'text-[#4B5563] dark:text-slate-400'
+                        }`}
+                        strokeWidth={1.75}
+                      />
                       {!collapsed && <span className="truncate">{item.label}</span>}
                     </span>
-                    {!collapsed && item.badge && item.badge > 0 ? (
+
+                    {!collapsed && !item.locked && item.badge && item.badge > 0 ? (
                       <span
-                        className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center shrink-0 ${
+                        className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-medium tabular-nums inline-flex items-center justify-center shrink-0 ${
                           item.badgeTone === 'amber'
-                            ? 'bg-amber-400 text-amber-950'
-                            : 'bg-rose-500 text-white'
+                            ? 'bg-[#FEF3C7] text-[#B45309] dark:bg-amber-950/60 dark:text-amber-300'
+                            : 'bg-[#FEE2E2] text-[#B91C1C] dark:bg-rose-950/60 dark:text-rose-300'
                         }`}
                       >
                         {item.badge}
@@ -153,7 +169,7 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                   ref={(el) => {
                     itemRefs.current[key] = el;
                   }}
-                  className="space-y-0.5"
+                  className="flex flex-col gap-0.5"
                 >
                   <button
                     type="button"
@@ -161,15 +177,22 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                     aria-expanded={isOpen}
                     title={collapsed ? item.label : undefined}
                     className={`relative w-full flex items-center ${
-                      collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-3.5'
-                    } py-2.5 rounded-2xl text-sm transition-all cursor-pointer whitespace-nowrap ${
+                      collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-3'
+                    } py-2 rounded-lg text-[14px] transition-colors cursor-pointer whitespace-nowrap ${
                       item.active
-                        ? 'bg-white/20 text-white font-bold shadow-sm'
-                        : 'text-white/85 font-semibold hover:text-white hover:bg-white/12'
+                        ? 'bg-white/80 dark:bg-slate-800/80 text-[#111827] dark:text-white font-medium'
+                        : 'text-[#374151] dark:text-slate-300 font-normal hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-[#111827] dark:hover:text-white'
                     }`}
                   >
-                    <span className="inline-flex items-center gap-3 min-w-0">
-                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-[18px] h-[18px] shrink-0 ${
+                          item.active
+                            ? 'text-[#111827] dark:text-white'
+                            : 'text-[#4B5563] dark:text-slate-400'
+                        }`}
+                        strokeWidth={1.75}
+                      />
                       {!collapsed && <span className="truncate">{item.label}</span>}
                     </span>
 
@@ -177,17 +200,18 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                       <span className="inline-flex items-center gap-1.5 shrink-0">
                         {item.badge && item.badge > 0 ? (
                           <span
-                            className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center ${
+                            className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-medium tabular-nums inline-flex items-center justify-center ${
                               item.badgeTone === 'amber'
-                                ? 'bg-amber-400 text-amber-950'
-                                : 'bg-rose-500 text-white'
+                                ? 'bg-[#FEF3C7] text-[#B45309]'
+                                : 'bg-[#FEE2E2] text-[#B91C1C]'
                             }`}
                           >
                             {item.badge}
                           </span>
                         ) : null}
                         <ChevronDown
-                          className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                          strokeWidth={1.75}
+                          className={`w-4 h-4 text-[#6B7280] shrink-0 transition-transform duration-200 ${
                             isOpen ? 'rotate-180' : ''
                           }`}
                         />
@@ -195,11 +219,10 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                     )}
 
                     {collapsed && item.badge && item.badge > 0 ? (
-                      <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-[#4B0BDB]" />
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#DC2626]" />
                     ) : null}
                   </button>
 
-                  {/* Smooth CSS Grid Accordion Panel */}
                   <div
                     className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
                       isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
@@ -207,28 +230,28 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                     aria-hidden={!isOpen}
                   >
                     <div className="overflow-hidden">
-                      <div className="relative ml-5 pl-4 py-1 space-y-0.5 border-l border-white/25">
+                      <div className="ml-5 pl-3 py-1 flex flex-col gap-0.5 border-l border-[#D1D5DB] dark:border-slate-700">
                         {item.subItems!.map((sub) => {
                           const SubIcon = sub.icon;
-                          const commonClass = `w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs transition-all cursor-pointer whitespace-nowrap ${
+                          const commonClass = `w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
                             sub.active
-                              ? 'bg-white text-[#4B0BDB] font-bold shadow-md shadow-black/15'
-                              : 'text-white/80 font-semibold hover:text-white hover:bg-white/12'
+                              ? 'bg-white dark:bg-slate-800 text-[#111827] dark:text-white font-medium shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                              : 'text-[#4B5563] dark:text-slate-400 font-normal hover:text-[#111827] dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/60'
                           }`;
 
                           const inner = (
                             <>
                               <span className="inline-flex items-center gap-2 min-w-0">
-                                <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                                <SubIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                                 <span className="truncate">{sub.label}</span>
                               </span>
                               <span className="inline-flex items-center gap-1 shrink-0">
                                 {sub.badge && sub.badge > 0 ? (
                                   <span
-                                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center ${
+                                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-medium tabular-nums inline-flex items-center justify-center ${
                                       sub.badgeTone === 'amber'
-                                        ? 'bg-amber-400 text-amber-950'
-                                        : 'bg-rose-500 text-white'
+                                        ? 'bg-[#FEF3C7] text-[#B45309]'
+                                        : 'bg-[#FEE2E2] text-[#B91C1C]'
                                     }`}
                                   >
                                     {sub.badge}
@@ -244,7 +267,7 @@ export const SidebarAccordionNav: React.FC<SidebarAccordionNavProps> = ({
                           return (
                             <React.Fragment key={sub.id}>
                               {sub.dividerBefore && (
-                                <div className="my-1 border-t border-white/15" />
+                                <div className="my-1 border-t border-[#D1D5DB] dark:border-slate-700" />
                               )}
                               {sub.href ? (
                                 <a

@@ -2,47 +2,34 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js';
 import toast, { Toaster } from 'react-hot-toast';
 import {
-  BarChart3,
+  AlertTriangle,
+  ArrowLeftRight,
+  ArrowUpCircle,
+  BarChart2,
   Bell,
   BellOff,
   Bot,
-  Boxes,
-  Building2,
   Calendar,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleDollarSign,
   ClipboardCheck,
-  Clock,
-  CreditCard,
-  DollarSign,
-  History,
+  ExternalLink,
+  HelpCircle,
   Home,
-  Link2,
-  List,
   LogOut,
-  MapPin,
   Menu,
   MessageCircle,
   MessageSquare,
   Navigation,
-  Package,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
-  Receipt,
+  Rocket,
   Settings,
   ShieldCheck,
-  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
-  Store,
-  TrendingUp,
-  Truck,
-  UserCheck,
-  UserPlus,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
@@ -114,6 +101,12 @@ import { StorefrontAdminView } from './pages/StorefrontAdminView';
 import { StorefrontHubView } from './pages/StorefrontHubView';
 import { RemarketingCrmView } from './pages/RemarketingCrmView';
 import { NeutralHomeView } from './components/NeutralHomeView';
+import { CommandInsightsDrawer } from './components/CommandInsightsDrawer';
+import {
+  fetchTenantSubscriptionInfo,
+  HomeCommandResult,
+  HomeSubscriptionInfo,
+} from './lib/homeOverviewApi';
 import { SaasAdminView } from './pages/SaasAdminView';
 import { useSystemBranding } from './lib/systemBranding';
 import { getUserStartupPrefs, recordUserLastTab } from './lib/userStartupPrefs';
@@ -332,6 +325,7 @@ export default function App() {
   const {
     empresaId: activeEmpresaId,
     empresa: activeEmpresa,
+    modulosAtivos,
     loading: empresaLoading,
     error: empresaError,
     refreshEmpresa,
@@ -433,6 +427,21 @@ export default function App() {
   const [isHeaderDatePopoverOpen, setIsHeaderDatePopoverOpen] = useState(false);
   const headerDatePopoverRef = useRef<HTMLDivElement | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [isCommandDrawerOpen, setIsCommandDrawerOpen] = useState(false);
+  const [isCompanyPopoverOpen, setIsCompanyPopoverOpen] = useState(false);
+  const [isUserPopoverOpen, setIsUserPopoverOpen] = useState(false);
+  const [isHelpPopoverOpen, setIsHelpPopoverOpen] = useState(false);
+  const [topAlertDismissed, setTopAlertDismissed] = useState(false);
+  const [trialBannerDismissed, setTrialBannerDismissed] = useState(false);
+  const [subscriptionInfo, setSubscriptionInfo] = useState<HomeSubscriptionInfo>({
+    isInTrial: false,
+    daysRemaining: null,
+    statusAssinatura: null,
+    statusFinanceiro: null,
+  });
+  const companyPopoverRef = useRef<HTMLDivElement | null>(null);
+  const userPopoverRef = useRef<HTMLDivElement | null>(null);
+  const helpPopoverRef = useRef<HTMLDivElement | null>(null);
   const [openAccordion, setOpenAccordion] = useState<AccordionMenuKey | null>(null);
   const handleToggleAccordion = useCallback((key: AccordionMenuKey) => {
     setOpenAccordion((prev) => (prev === key ? null : key));
@@ -1533,8 +1542,43 @@ export default function App() {
     };
   }, [canOperateGps, routeGps.status]);
 
+  // Consulta real de período de teste/assinatura da empresa ativa (exibe faixa azul somente se em teste)
   useEffect(() => {
-    if (!isClosingAlertsOpen && !isHeaderDatePopoverOpen) return;
+    if (!currentUser?.id || !activeEmpresaId) {
+      setSubscriptionInfo({
+        isInTrial: false,
+        daysRemaining: null,
+        statusAssinatura: null,
+        statusFinanceiro: null,
+      });
+      return;
+    }
+    let active = true;
+    void fetchTenantSubscriptionInfo(activeEmpresaId, activeEmpresa?.status_assinatura).then(
+      (info) => {
+        if (!active) return;
+        setSubscriptionInfo(info);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, activeEmpresaId, activeEmpresa?.status_assinatura, refreshTrigger]);
+
+  useEffect(() => {
+    setTrialBannerDismissed(false);
+  }, [activeEmpresaId]);
+
+  useEffect(() => {
+    if (
+      !isClosingAlertsOpen &&
+      !isHeaderDatePopoverOpen &&
+      !isCompanyPopoverOpen &&
+      !isUserPopoverOpen &&
+      !isHelpPopoverOpen
+    ) {
+      return;
+    }
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -1551,11 +1595,35 @@ export default function App() {
       ) {
         setIsHeaderDatePopoverOpen(false);
       }
+      if (
+        isCompanyPopoverOpen &&
+        companyPopoverRef.current &&
+        !companyPopoverRef.current.contains(target)
+      ) {
+        setIsCompanyPopoverOpen(false);
+      }
+      if (
+        isUserPopoverOpen &&
+        userPopoverRef.current &&
+        !userPopoverRef.current.contains(target)
+      ) {
+        setIsUserPopoverOpen(false);
+      }
+      if (
+        isHelpPopoverOpen &&
+        helpPopoverRef.current &&
+        !helpPopoverRef.current.contains(target)
+      ) {
+        setIsHelpPopoverOpen(false);
+      }
     };
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsClosingAlertsOpen(false);
         setIsHeaderDatePopoverOpen(false);
+        setIsCompanyPopoverOpen(false);
+        setIsUserPopoverOpen(false);
+        setIsHelpPopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -1564,7 +1632,13 @@ export default function App() {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEscape);
     };
-  }, [isClosingAlertsOpen, isHeaderDatePopoverOpen]);
+  }, [
+    isClosingAlertsOpen,
+    isHeaderDatePopoverOpen,
+    isCompanyPopoverOpen,
+    isUserPopoverOpen,
+    isHelpPopoverOpen,
+  ]);
 
   const allowedTabs = useMemo(
     () => (currentUser ? getAllowedTabs(currentUser) : []),
@@ -1916,16 +1990,16 @@ export default function App() {
     label: string;
     mobileLabel?: string;
     group: 'Principal' | 'Gestão';
-    icon: React.ComponentType<{ className?: string }>;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   }> = [
     { id: 'inicio', label: 'Início', group: 'Principal', icon: Home },
-    { id: 'pdv', label: 'PDV', mobileLabel: 'PDV', group: 'Principal', icon: ShoppingCart },
-    { id: 'painel', label: 'Painel de Vendas', group: 'Principal', icon: BarChart3 },
-    { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: Truck },
+    { id: 'pdv', label: 'PDV', mobileLabel: 'PDV', group: 'Principal', icon: Plus },
+    { id: 'painel', label: 'Painel de Vendas', group: 'Principal', icon: BarChart2 },
+    { id: 'pedidos', label: 'Pedidos', group: 'Principal', icon: ArrowLeftRight },
     { id: 'clientes', label: 'Clientes', group: 'Principal', icon: Users },
     { id: 'remarketing', label: 'Remarketing CRM', mobileLabel: 'CRM', group: 'Principal', icon: Sparkles },
-    { id: 'produtos', label: 'Produtos', group: 'Principal', icon: Package },
-    { id: 'financeiro', label: 'Financeiro', group: 'Gestão', icon: DollarSign },
+    { id: 'produtos', label: 'Produtos', group: 'Principal', icon: BarChart2 },
+    { id: 'financeiro', label: 'Financeiro', group: 'Gestão', icon: CircleDollarSign },
     ...(isSeller
       ? [
           {
@@ -1933,20 +2007,20 @@ export default function App() {
             label: 'Minha Loja Virtual',
             mobileLabel: 'Minha Loja',
             group: 'Gestão' as const,
-            icon: Store,
+            icon: Rocket,
           },
           {
             id: 'ganhos' as AppTab,
             label: 'Finanças',
             mobileLabel: 'Finanças',
             group: 'Gestão' as const,
-            icon: Wallet,
+            icon: CircleDollarSign,
           },
           {
             id: 'historico' as AppTab,
             label: 'Histórico',
             group: 'Gestão' as const,
-            icon: History,
+            icon: ArrowLeftRight,
           },
         ]
       : []),
@@ -1958,14 +2032,14 @@ export default function App() {
 
   const mobileNavItems = (
     [
-      { id: 'pdv', label: 'PDV', icon: ShoppingCart },
-      { id: 'pedidos', label: 'Pedidos', icon: Truck },
+      { id: 'inicio', label: 'Início', icon: Home },
+      { id: 'pedidos', label: 'Pedidos', icon: ArrowLeftRight },
       { id: 'clientes', label: 'Clientes', icon: Users },
-      { id: 'produtos', label: 'Produtos', icon: Package },
+      { id: 'financeiro', label: 'Financeiro', icon: CircleDollarSign },
     ] as Array<{
       id: AppTab;
       label: string;
-      icon: React.ComponentType<{ className?: string }>;
+      icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
     }>
   ).filter((item) => allowedTabs.includes(item.id));
 
@@ -2082,6 +2156,49 @@ export default function App() {
     setActiveTab('configuracoes');
   };
 
+  const handleCommandNavigate = (
+    target: NonNullable<HomeCommandResult['actionTarget']>
+  ) => {
+    switch (target) {
+      case 'financeiro':
+        if (canSeeFinance) navigateFinanceSub('extrato');
+        break;
+      case 'financeiro_crediario':
+        if (canSeeFinance) navigateFinanceSub('crediario');
+        break;
+      case 'financeiro_fiado':
+        if (canSeeFinance) navigateFinanceSub('fiado');
+        break;
+      case 'financeiro_vendedores':
+        if (canSeeFinance) navigateFinanceSub('vendedores');
+        break;
+      case 'pedidos_analise':
+        if (canSeeOrders) navigateOrdersSub('analise');
+        break;
+      case 'pedidos':
+        if (canSeeOrders) setActiveTab('pedidos');
+        break;
+      case 'clientes':
+        if (canSeeClients) setActiveTab('clientes');
+        break;
+      case 'produtos':
+        if (canSeeProducts) setActiveTab('produtos');
+        break;
+      case 'painel':
+        if (canSeeDashboard) setActiveTab('painel');
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleLockedModuleClick = (moduleName: string) => {
+    toast(`O módulo "${moduleName}" não está habilitado no plano atual desta empresa.`, {
+      id: 'lojaki-module-locked',
+      icon: 'ℹ️',
+    });
+  };
+
   const sidebarSections: AccordionNavSection[] = [];
 
   const principalEntries: AccordionNavEntry[] = [];
@@ -2094,29 +2211,11 @@ export default function App() {
       onClick: () => setActiveTab('inicio'),
     });
   }
-  if (canSeePdv) {
-    principalEntries.push({
-      id: 'pdv',
-      label: 'PDV',
-      icon: ShoppingCart,
-      active: activeTab === 'pdv',
-      onClick: () => setActiveTab('pdv'),
-    });
-  }
-  if (canSeeDashboard) {
-    principalEntries.push({
-      id: 'painel',
-      label: 'Painel de Vendas',
-      icon: BarChart3,
-      active: activeTab === 'painel',
-      onClick: () => setActiveTab('painel'),
-    });
-  }
   if (canSeeOrders) {
     principalEntries.push({
       id: 'pedidos',
       label: 'Pedidos',
-      icon: Package,
+      icon: ArrowLeftRight,
       active: activeTab === 'pedidos' || activeTab === 'historico',
       badge: analysisOrdersCount > 0 ? analysisOrdersCount : undefined,
       badgeTone: 'rose',
@@ -2124,46 +2223,80 @@ export default function App() {
     });
   }
   if (canSeeFinance) {
+    const isLocked = modulosAtivos?.financeiro === false;
     principalEntries.push({
       id: 'financeiro',
       label: 'Financeiro',
-      icon: DollarSign,
-      active: activeTab === 'financeiro',
-      badge: isAdmin && adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
+      icon: CircleDollarSign,
+      locked: isLocked,
+      active: !isLocked && activeTab === 'financeiro',
+      badge: !isLocked && isAdmin && adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
       badgeTone: 'amber',
-      onClick: () => setActiveTab('financeiro'),
+      onClick: () =>
+        isLocked ? handleLockedModuleClick('Financeiro') : setActiveTab('financeiro'),
     });
   }
   if (canSeeClients) {
+    const isLocked = modulosAtivos?.clientes === false;
     principalEntries.push({
       id: 'clientes',
       label: 'Clientes',
       icon: Users,
-      active: activeTab === 'clientes',
-      onClick: () => setActiveTab('clientes'),
+      locked: isLocked,
+      active: !isLocked && activeTab === 'clientes',
+      onClick: () =>
+        isLocked ? handleLockedModuleClick('Clientes') : setActiveTab('clientes'),
+    });
+  }
+  if (canSeeDashboard) {
+    principalEntries.push({
+      id: 'painel',
+      label: 'Painel de Vendas',
+      icon: BarChart2,
+      active: activeTab === 'painel',
+      onClick: () => setActiveTab('painel'),
+    });
+  }
+  if (canSeePdv) {
+    const isLocked = modulosAtivos?.pdv === false;
+    principalEntries.push({
+      id: 'pdv',
+      label: 'PDV',
+      icon: Plus,
+      locked: isLocked,
+      active: !isLocked && activeTab === 'pdv',
+      onClick: () => (isLocked ? handleLockedModuleClick('PDV') : setActiveTab('pdv')),
+    });
+  }
+  if (canSeeProducts) {
+    const isLocked = modulosAtivos?.produtos === false;
+    principalEntries.push({
+      id: 'produtos',
+      label: 'Produtos',
+      icon: BarChart2,
+      locked: isLocked,
+      active: !isLocked && activeTab === 'produtos',
+      onClick: () =>
+        isLocked ? handleLockedModuleClick('Produtos') : setActiveTab('produtos'),
     });
   }
   if (canSeeRemarketing) {
+    const isLocked = modulosAtivos?.crm_remarketing === false;
     principalEntries.push({
       id: 'remarketing',
       label: 'Remarketing CRM',
       icon: Sparkles,
-      active: activeTab === 'remarketing',
-      onClick: () => setActiveTab('remarketing'),
-    });
-  }
-  if (canSeeProducts) {
-    principalEntries.push({
-      id: 'produtos',
-      label: 'Produtos',
-      icon: Boxes,
-      active: activeTab === 'produtos',
-      onClick: () => setActiveTab('produtos'),
+      locked: isLocked,
+      active: !isLocked && activeTab === 'remarketing',
+      onClick: () =>
+        isLocked
+          ? handleLockedModuleClick('Remarketing CRM')
+          : setActiveTab('remarketing'),
     });
   }
 
   if (principalEntries.length > 0) {
-    sidebarSections.push({ title: 'Menu', items: principalEntries });
+    sidebarSections.push({ items: principalEntries });
   }
 
   if (isSeller) {
@@ -2172,7 +2305,7 @@ export default function App() {
       sellerEntries.push({
         id: 'minha_loja',
         label: 'Minha Loja Virtual',
-        icon: Store,
+        icon: Rocket,
         active: activeTab === 'minha_loja',
         onClick: () => setActiveTab('minha_loja'),
       });
@@ -2181,7 +2314,7 @@ export default function App() {
       sellerEntries.push({
         id: 'ganhos',
         label: 'Finanças',
-        icon: Wallet,
+        icon: CircleDollarSign,
         active: activeTab === 'ganhos',
         onClick: () => setActiveTab('ganhos'),
       });
@@ -2190,7 +2323,7 @@ export default function App() {
       sellerEntries.push({
         id: 'historico',
         label: 'Histórico',
-        icon: History,
+        icon: ArrowLeftRight,
         active: activeTab === 'historico',
         onClick: () => setActiveTab('historico'),
       });
@@ -2203,37 +2336,33 @@ export default function App() {
   if (isAdmin) {
     const systemEntries: AccordionNavEntry[] = [];
     if (canSeeStorefrontHub) {
+      const isLocked = modulosAtivos?.loja_virtual === false;
       systemEntries.push({
         id: 'loja_virtual',
         label: 'Loja Virtual',
-        icon: Store,
+        icon: Rocket,
+        locked: isLocked,
         active:
-          activeTab === 'loja_virtual' ||
-          activeTab === 'loja_online' ||
-          activeTab === 'links_vendedores',
-        onClick: () => setActiveTab('loja_virtual'),
+          !isLocked &&
+          (activeTab === 'loja_virtual' ||
+            activeTab === 'loja_online' ||
+            activeTab === 'links_vendedores'),
+        onClick: () =>
+          isLocked
+            ? handleLockedModuleClick('Loja Virtual')
+            : setActiveTab('loja_virtual'),
       });
     }
     systemEntries.push({
-      id: 'configuracoes',
+      id: 'equipe_menu',
       accordionKey: 'configuracoes',
-      label: 'Configurações',
-      icon: Settings,
+      label: 'Equipe & Canais',
+      icon: Users,
       active:
         activeTab === 'equipe' ||
         activeTab === 'vendedores_dashboard' ||
-        activeTab === 'agente_ia' ||
-        activeTab === 'configuracoes',
+        activeTab === 'agente_ia',
       subItems: [
-        {
-          id: 'cfg-geral',
-          label: 'Geral, Marca & Início',
-          icon: SlidersHorizontal,
-          active:
-            activeTab === 'configuracoes' &&
-            settingsTabState.tab === 'aparencia',
-          onClick: () => navigateSettingsSub('aparencia'),
-        },
         {
           id: 'cfg-equipe',
           label: 'Equipe & Vendedores',
@@ -2254,9 +2383,18 @@ export default function App() {
           id: 'cfg-ia',
           label: 'Agente de IA',
           icon: Bot,
-          dividerBefore: true,
           active: activeTab === 'agente_ia',
           onClick: () => setActiveTab('agente_ia'),
+        },
+        {
+          id: 'cfg-geral',
+          label: 'Marca & Tela Inicial',
+          icon: SlidersHorizontal,
+          dividerBefore: true,
+          active:
+            activeTab === 'configuracoes' &&
+            settingsTabState.tab === 'aparencia',
+          onClick: () => navigateSettingsSub('aparencia'),
         },
       ],
     });
@@ -2264,20 +2402,46 @@ export default function App() {
       systemEntries.push({
         id: 'saas',
         label: 'Empresas / SaaS',
-        icon: Building2,
+        icon: ArrowUpCircle,
         active: activeTab === 'saas',
         onClick: () => setActiveTab('saas'),
       });
     }
-    sidebarSections.push({ title: 'Canais & Sistema', items: systemEntries });
+    sidebarSections.push({ title: 'Canais & SaaS', items: systemEntries });
   }
 
-  const userInitials = (currentUser.nome || 'G')
+  const companyDisplayName = activeEmpresa?.nome || systemBranding.name || 'LojaKi';
+  const companyInitial = (companyDisplayName.trim()[0] || 'L').toUpperCase();
+  const userShortId = currentUser.id ? `#${String(currentUser.id).slice(0, 6).toUpperCase()}` : '';
+  const userInitials = (currentUser.nome || 'L')
     .trim()
     .split(/\s+/)
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() || '')
     .join('');
+
+  const activeTopAlertMessage =
+    analysisOrdersCount > 0
+      ? `${analysisOrdersCount} ${
+          analysisOrdersCount === 1
+            ? 'pedido aguardando aprovação na caixa de entrada.'
+            : 'pedidos aguardando aprovação na caixa de entrada.'
+        }`
+      : isAdmin && adminClosingAlerts.length > 0
+        ? `${adminClosingAlerts.length} ${
+            adminClosingAlerts.length === 1
+              ? 'fechamento semanal aguardando conferência.'
+              : 'fechamentos semanais aguardando conferência.'
+          }`
+        : null;
+
+  const showTopAmberBar = Boolean(activeTopAlertMessage && !topAlertDismissed);
+  const showTrialBlueStrip = Boolean(subscriptionInfo.isInTrial && !trialBannerDismissed);
+  const activeTenantStoreUrl = activeEmpresa?.dominio_customizado
+    ? `https://${activeEmpresa.dominio_customizado}`
+    : activeEmpresa?.slug
+      ? `/lojavirtual/${activeEmpresa.slug}`
+      : null;
 
   // PDV em tela cheia real (100% da área útil, sem sidebar nem backdrop bloqueante)
   if (canSeePdv && activeTab === 'pdv') {
@@ -2308,200 +2472,401 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink flex">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#EAECEF] dark:bg-slate-950 text-[#0F172A] dark:text-slate-100 flex flex-col">
       <Toaster position="top-center" toastOptions={toasterOptions} />
       <OfflineIndicator />
 
-      {/* Desktop Collapsible Purple Gradient Sidebar */}
-      <aside
-        aria-label="Menu lateral"
-        className={`hidden md:flex md:flex-col md:sticky md:top-0 md:h-screen shrink-0 gema-gradient text-white transition-all duration-200 z-30 border-r border-white/10 ${
-          sidebarCollapsed ? 'w-[84px]' : 'w-64'
-        }`}
-      >
-        {/* Sidebar Brand + Collapse Button */}
-        <div
-          className={`flex items-center ${
-            sidebarCollapsed ? 'justify-center px-3' : 'justify-between px-5'
-          } h-18 border-b border-white/10 shrink-0`}
-        >
+      {/* Camada 1: Barra de aviso global opcional (âmbar #F59E0B, ~40px) */}
+      {showTopAmberBar && (
+        <div className="sticky top-0 z-40 h-10 px-4 bg-[#F59E0B] text-white flex items-center justify-between gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTab('inicio')}
-            className="text-left cursor-pointer focus:outline-none min-w-0"
-            title={systemBranding.name}
+            onClick={() => {
+              if (analysisOrdersCount > 0 && canSeeOrders) {
+                navigateOrdersSub('analise');
+              } else if (isAdmin && adminClosingAlerts.length > 0 && canSeeFinance) {
+                navigateFinanceSub('vendedores');
+              }
+            }}
+            className="flex items-center gap-2 min-w-0 text-[13px] font-medium hover:underline cursor-pointer"
           >
-            <GemaLogo
-              variant="on-dark"
-              collapsed={sidebarCollapsed}
-              subtitle={systemBranding.subtitle || 'Gestão Comercial'}
-            />
+            <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+            <span className="truncate">{activeTopAlertMessage}</span>
           </button>
-
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              aria-label="Recolher menu lateral"
-              title="Recolher menu"
-              className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/12 transition-colors cursor-pointer shrink-0"
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setTopAlertDismissed(true)}
+            aria-label="Dispensar aviso"
+            className="w-7 h-7 rounded-md hover:bg-black/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4" strokeWidth={1.75} />
+          </button>
         </div>
+      )}
 
-        {sidebarCollapsed && (
-          <div className="flex justify-center pt-3">
+      {/* Camadas 2 + 3: Sidebar fixa (#EAECEF) + Área principal branca rounded-tl-2xl */}
+      <div className="flex-1 min-h-0 flex w-full">
+        {/* Desktop Sidebar fixa w-60 (240px) fundo #EAECEF sem borda pesada */}
+        <aside
+          aria-label="Menu lateral"
+          className={`hidden md:flex md:flex-col md:sticky ${
+            showTopAmberBar ? 'md:top-10 md:h-[calc(100vh-40px)]' : 'md:top-0 md:h-screen'
+          } w-60 shrink-0 bg-[#EAECEF] dark:bg-slate-950 z-30`}
+        >
+          {/* Topo: Seletor da empresa ativa */}
+          <div className="px-3 pt-4 pb-2 shrink-0 relative" ref={companyPopoverRef}>
             <button
               type="button"
-              onClick={toggleSidebar}
-              aria-label="Expandir menu lateral"
-              title="Expandir menu"
-              className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
+              onClick={() => setIsCompanyPopoverOpen((v) => !v)}
+              className="w-full px-2.5 py-2 rounded-lg hover:bg-white/60 dark:hover:bg-slate-800/60 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+              title={companyDisplayName}
             >
-              <PanelLeftOpen className="w-4 h-4" />
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <span className="w-7 h-7 rounded-full bg-[#0052FF] text-white text-[12px] font-semibold flex items-center justify-center shrink-0">
+                  {companyInitial}
+                </span>
+                <span className="text-[14px] font-medium text-[#111827] dark:text-white truncate">
+                  {companyDisplayName}
+                </span>
+              </span>
+              <ChevronRight
+                className="w-4 h-4 text-[#6B7280] shrink-0"
+                strokeWidth={1.75}
+              />
             </button>
-          </div>
-        )}
 
-        {/* Shared Accordion Navigation */}
-        <SidebarAccordionNav
-          sections={sidebarSections}
-          openKey={openAccordion}
-          collapsed={sidebarCollapsed}
-          onToggleKey={handleToggleAccordion}
-          onRequestExpandSidebar={() => setSidebarCollapsed(false)}
-        />
-
-        {/* Bottom Workspace / Quick Action Card */}
-        <div className="p-3 border-t border-white/10 space-y-2.5 shrink-0">
-          {!sidebarCollapsed ? (
-            <div className="rounded-2xl bg-white/12 border border-white/15 p-3.5 backdrop-blur-xs space-y-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-white text-[#4B0BDB] font-display font-bold text-xs flex items-center justify-center shrink-0">
-                  {userInitials}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-white truncate">
-                    {currentUser.nome}
+            {isCompanyPopoverOpen && (
+              <div className="absolute left-3 right-3 top-full mt-1 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 shadow-lg p-2 z-50 space-y-1">
+                <div className="px-2.5 py-1.5 border-b border-[#F3F4F6] dark:border-slate-800">
+                  <p className="text-[13px] font-medium text-[#0F172A] dark:text-white truncate">
+                    {companyDisplayName}
                   </p>
-                  <p className="text-[11px] text-white/70 truncate">{roleLabel}</p>
+                  <p className="text-[11px] text-[#6B7280] dark:text-slate-400 truncate">
+                    {activeEmpresa?.dominio_customizado ||
+                      (activeEmpresa?.slug ? `${activeEmpresa.slug}.lojaky.com.br` : systemBranding.name)}
+                  </p>
                 </div>
+                {activeTenantStoreUrl && (
+                  <a
+                    href={activeTenantStoreUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setIsCompanyPopoverOpen(false)}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center justify-between gap-2"
+                  >
+                    <span>Abrir loja virtual</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-[#6B7280]" strokeWidth={1.75} />
+                  </a>
+                )}
+                {canSeeSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCompanyPopoverOpen(false);
+                      navigateSettingsSub('loja');
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Dados da empresa
+                  </button>
+                )}
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCompanyPopoverOpen(false);
+                      setActiveTab('saas');
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-[13px] font-medium text-[#0052FF] hover:bg-[#EFF4FF] dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Gerenciar empresas (SaaS)
+                  </button>
+                )}
               </div>
+            )}
+          </div>
 
-              {canCreateOrders && (
-                <button
-                  type="button"
-                  onClick={() => openNewOrder(null)}
-                  className="w-full h-9 rounded-xl bg-white text-[#4B0BDB] hover:bg-white/95 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  Novo Pedido
-                </button>
+          {/* Navegação principal */}
+          <SidebarAccordionNav
+            sections={sidebarSections}
+            openKey={openAccordion}
+            collapsed={false}
+            onToggleKey={handleToggleAccordion}
+            onRequestExpandSidebar={() => setSidebarCollapsed(false)}
+          />
+
+          {/* Rodapé (mt-auto): Ajuda, Configurações e perfil do usuário */}
+          <div className="mt-auto px-3 pb-3 pt-2 flex flex-col gap-1 shrink-0">
+            <div className="relative" ref={helpPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setIsHelpPopoverOpen((v) => !v)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[14px] text-[#374151] dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-[#111827] dark:hover:text-white transition-colors cursor-pointer"
+              >
+                <HelpCircle className="w-[18px] h-[18px] text-[#4B5563] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
+                <span>Ajuda</span>
+              </button>
+
+              {isHelpPopoverOpen && (
+                <div className="absolute left-0 bottom-full mb-1.5 w-60 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 shadow-lg p-2 z-50 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHelpPopoverOpen(false);
+                      setIsCommandDrawerOpen(true);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#0052FF]" strokeWidth={1.75} />
+                    <span>Consulta rápida</span>
+                  </button>
+                  {!isDriver && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsHelpPopoverOpen(false);
+                        setIsLiveChatOpen(true);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <MessageSquare className="w-4 h-4 text-[#4B5563]" strokeWidth={1.75} />
+                      <span>Atendimento ao vivo</span>
+                    </button>
+                  )}
+                  <div className="px-2.5 py-1.5 border-t border-[#F3F4F6] dark:border-slate-800 text-[11px] text-[#6B7280] dark:text-slate-400">
+                    {systemBranding.name} · {companyDisplayName}
+                  </div>
+                </div>
               )}
             </div>
-          ) : (
-            canCreateOrders && (
+
+            {canSeeSettings && (
               <button
                 type="button"
-                onClick={() => openNewOrder(null)}
-                title="Novo Pedido"
-                aria-label="Novo Pedido"
-                className="w-full h-11 rounded-2xl bg-white text-[#4B0BDB] hover:bg-white/95 flex items-center justify-center shadow-md cursor-pointer"
+                onClick={() => openSettingsTab('loja')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[14px] transition-colors cursor-pointer ${
+                  activeTab === 'configuracoes'
+                    ? 'bg-white dark:bg-slate-800 text-[#111827] dark:text-white font-medium shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                    : 'text-[#374151] dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-[#111827] dark:hover:text-white'
+                }`}
               >
-                <Plus className="w-5 h-5" />
+                <Settings className="w-[18px] h-[18px] text-[#4B5563] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
+                <span>Configurações</span>
               </button>
-            )
-          )}
+            )}
 
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            title="Sair / Trocar Conta"
-            className={`w-full flex items-center ${
-              sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3.5'
-            } py-2 rounded-xl text-xs font-semibold text-white/80 hover:text-white hover:bg-white/12 transition-colors cursor-pointer`}
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            {!sidebarCollapsed && <span>Sair da conta</span>}
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Workspace Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-20 w-full max-w-full bg-surface/85 backdrop-blur-md border-b border-border">
-          <div className="max-w-7xl mx-auto px-3 md:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-3 min-w-0">
-            {/* Mobile Brand: Hamburger Menu (☰) Drawer Button + Clean GEMA logo */}
-            <div className="flex md:hidden items-center gap-1.5 shrink-0">
+            <div className="relative pt-1" ref={userPopoverRef}>
               <button
                 type="button"
-                onClick={() => setIsMobileDrawerOpen(true)}
-                aria-label="Abrir menu"
-                title="Menu"
-                className="relative h-9 w-9 rounded-xl border border-border bg-surface text-ink hover:bg-surface-2 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                onClick={() => setIsUserPopoverOpen((v) => !v)}
+                className="w-full px-2.5 py-2 rounded-lg hover:bg-white/70 dark:hover:bg-slate-800/70 flex items-center justify-between gap-2 transition-colors cursor-pointer"
               >
-                <Menu className="w-4 h-4" />
-                {analysisOrdersCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center ring-2 ring-surface">
-                    {analysisOrdersCount}
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#0052FF] text-white text-[12px] font-semibold flex items-center justify-center shrink-0">
+                    {userInitials}
                   </span>
-                )}
+                  <span className="min-w-0 text-left leading-tight">
+                    <span className="block text-[13px] font-medium text-[#111827] dark:text-white truncate">
+                      {currentUser.nome}
+                    </span>
+                    <span className="block text-[11px] text-[#6B7280] dark:text-slate-400 truncate tabular-nums">
+                      {roleLabel}
+                      {userShortId ? ` · ${userShortId}` : ''}
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight
+                  className="w-4 h-4 text-[#6B7280] shrink-0"
+                  strokeWidth={1.75}
+                />
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('inicio')}
-                aria-label={`Início ${systemBranding.name}`}
-                className="cursor-pointer shrink-0 flex items-center"
-              >
-                <GemaLogo size="sm" />
-              </button>
+
+              {isUserPopoverOpen && (
+                <div className="absolute left-0 right-0 bottom-full mb-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 shadow-lg p-1.5 z-50 space-y-0.5">
+                  {canCreateOrders && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsUserPopoverOpen(false);
+                        openNewOrder(null);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] font-medium text-[#0052FF] hover:bg-[#EFF4FF] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" strokeWidth={1.75} />
+                      <span>Novo pedido</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserPopoverOpen(false);
+                      void handleToggleSound();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    {soundEnabled ? (
+                      <Bell className="w-4 h-4 text-[#4B5563]" strokeWidth={1.75} />
+                    ) : (
+                      <BellOff className="w-4 h-4 text-[#4B5563]" strokeWidth={1.75} />
+                    )}
+                    <span>{soundEnabled ? 'Silenciar alertas' : 'Ativar som'}</span>
+                  </button>
+                  {canSeeSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsUserPopoverOpen(false);
+                        navigateSettingsSub('aparencia');
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 text-[#4B5563]" strokeWidth={1.75} />
+                      <span>Aparência e início</span>
+                    </button>
+                  )}
+                  <div className="my-1 border-t border-[#F3F4F6] dark:border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserPopoverOpen(false);
+                      void handleLogout();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-rose-950/40 flex items-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" strokeWidth={1.75} />
+                    <span>Sair da conta</span>
+                  </button>
+                </div>
+              )}
             </div>
+          </div>
+        </aside>
 
-            {/* Desktop Context Title + Clickable Date Card */}
-            <div className="hidden md:flex items-center gap-2.5 min-w-0">
-              <span className="px-3 py-1 rounded-full bg-primary-soft text-primary text-xs font-bold shrink-0">
-                {currentTabMeta}
-              </span>
-
-              <div className="relative" ref={headerDatePopoverRef}>
+        {/* Camada 3: Área principal de conteúdo (bg-white rounded-tl-2xl) */}
+        <div className="flex-1 min-w-0 flex flex-col bg-white dark:bg-slate-900 md:rounded-tl-2xl overflow-y-auto md:mt-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          {/* Faixa interna de assinatura/teste — somente quando a empresa estiver em teste */}
+          {showTrialBlueStrip && (
+            <div className="bg-[#0052FF] text-white px-4 py-2.5 flex items-center justify-between gap-3 shrink-0 md:rounded-tl-2xl">
+              <div className="w-7 hidden sm:block shrink-0" />
+              <div className="flex flex-wrap items-center justify-center gap-3 text-[13px]">
+                <span className="tabular-nums text-center">
+                  {subscriptionInfo.daysRemaining !== null
+                    ? `Seu período de teste termina em ${subscriptionInfo.daysRemaining} ${
+                        subscriptionInfo.daysRemaining === 1 ? 'dia' : 'dias'
+                      }.`
+                    : 'Seu período de teste está ativo.'}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setIsHeaderDatePopoverOpen((prev) => !prev)}
-                  aria-expanded={isHeaderDatePopoverOpen}
-                  aria-haspopup="dialog"
-                  title="Filtrar ou navegar por data de entrega"
-                  className={`inline-flex items-center gap-2 h-9 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    globalOrderDateFilter
-                      ? 'bg-primary-soft/80 border-primary/40 text-primary hover:bg-primary-soft'
-                      : 'bg-surface-2/80 border-border text-ink hover:border-primary/40'
-                  }`}
+                  onClick={() => {
+                    if (isSuperAdmin) {
+                      setActiveTab('saas');
+                    } else if (canSeeSettings) {
+                      openSettingsTab('loja');
+                    } else {
+                      toast('Entre em contato com o suporte para ativar sua assinatura.');
+                    }
+                  }}
+                  className="bg-white text-[#111827] hover:bg-[#F9FAFB] rounded-lg px-3.5 py-1 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="truncate max-w-[240px]">{headerDateCardLabel}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-muted transition-transform shrink-0 ${
-                      isHeaderDatePopoverOpen ? 'rotate-180' : ''
-                    }`}
-                  />
+                  Assinar agora
                 </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrialBannerDismissed(true)}
+                aria-label="Dispensar faixa de teste"
+                className="w-7 h-7 rounded-md hover:bg-white/15 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              >
+                <X className="w-4 h-4" strokeWidth={1.75} />
+              </button>
+            </div>
+          )}
 
-                {isHeaderDatePopoverOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Navegação por data"
-                    className="absolute left-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto p-3.5 rounded-2xl bg-surface border border-border shadow-2xl z-50 space-y-3"
+          {/* Barra superior leve e limpa (controles operacionais reais + navegação mobile) */}
+          <header
+            className={`sticky top-0 z-20 w-full max-w-full bg-white/90 dark:bg-slate-900/90 backdrop-blur-md ${
+              activeTab === 'inicio'
+                ? 'border-b border-transparent'
+                : 'border-b border-[#E5E7EB] dark:border-slate-800'
+            }`}
+          >
+            <div className="max-w-7xl mx-auto px-3 md:px-6 lg:px-8 h-13 md:h-14 flex items-center justify-between gap-2 md:gap-3 min-w-0">
+              {/* Mobile Brand: Hamburger + Nome da empresa */}
+              <div className="flex md:hidden items-center gap-2 shrink-0 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsMobileDrawerOpen(true)}
+                  aria-label="Abrir menu"
+                  title="Menu"
+                  className="relative h-9 w-9 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#111827] dark:text-white hover:bg-[#F3F4F6] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Menu className="w-4 h-4" strokeWidth={1.75} />
+                  {analysisOrdersCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#DC2626] text-white text-[9px] font-medium tabular-nums inline-flex items-center justify-center">
+                      {analysisOrdersCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('inicio')}
+                  className="inline-flex items-center gap-2 cursor-pointer min-w-0"
+                >
+                  <span className="w-7 h-7 rounded-full bg-[#0052FF] text-white text-[12px] font-semibold flex items-center justify-center shrink-0">
+                    {companyInitial}
+                  </span>
+                  <span className="text-[14px] font-medium text-[#111827] dark:text-white truncate max-w-[140px]">
+                    {companyDisplayName}
+                  </span>
+                </button>
+              </div>
+
+              {/* Desktop Context Title + Date Popover */}
+              <div className="hidden md:flex items-center gap-3 min-w-0">
+                {activeTab !== 'inicio' && (
+                  <span className="text-[14px] font-medium text-[#111827] dark:text-white shrink-0">
+                    {currentTabMeta}
+                  </span>
+                )}
+
+                <div className="relative" ref={headerDatePopoverRef}>
+                  <button
+                    type="button"
+                    onClick={() => setIsHeaderDatePopoverOpen((prev) => !prev)}
+                    aria-expanded={isHeaderDatePopoverOpen}
+                    aria-haspopup="dialog"
+                    title="Filtrar ou navegar por data de entrega"
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      globalOrderDateFilter
+                        ? 'bg-[#EFF4FF] border-[#0052FF]/30 text-[#0052FF]'
+                        : 'bg-white dark:bg-slate-900 border-[#E5E7EB] dark:border-slate-700 text-[#4B5563] dark:text-slate-300 hover:bg-[#F9FAFB]'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-muted">
-                        Data dos Pedidos
-                      </span>
-                      <span className="text-[11px] font-semibold text-primary tabular-nums">
-                        {globalOrderDateFilter
-                          ? formatarDataBR(globalOrderDateFilter)
-                          : 'Exibindo todos'}
+                    <Calendar className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                    <span className="truncate max-w-[220px]">{headerDateCardLabel}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform shrink-0 ${
+                        isHeaderDatePopoverOpen ? 'rotate-180' : ''
+                      }`}
+                      strokeWidth={1.75}
+                    />
+                  </button>
+
+                  {isHeaderDatePopoverOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Navegação por data"
+                      className="absolute left-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto p-3.5 rounded-2xl bg-surface border border-border shadow-2xl z-50 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                          Data dos Pedidos
+                        </span>
+                        <span className="text-[11px] font-semibold text-primary tabular-nums">
+                          {globalOrderDateFilter
+                            ? formatarDataBR(globalOrderDateFilter)
+                            : 'Exibindo todos'}
                       </span>
                     </div>
 
@@ -2834,18 +3199,17 @@ export default function App() {
                 <PWAInstallButton />
               </div>
 
-              {/* Desktop User Pill */}
-              <div className="hidden lg:flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-2xl bg-surface-2 border border-border">
-                <div className="w-7 h-7 rounded-xl gema-gradient text-white font-display font-bold text-[11px] flex items-center justify-center shrink-0">
-                  {userInitials}
-                </div>
-                <div className="leading-tight">
-                  <p className="text-xs font-bold text-ink truncate max-w-[130px]">
-                    {currentUser.nome}
-                  </p>
-                  <p className="text-[10px] font-medium text-muted">{roleLabel}</p>
-                </div>
-              </div>
+              {/* Botão rápido + Novo Pedido no desktop */}
+              {canCreateOrders && (
+                <button
+                  type="button"
+                  onClick={() => openNewOrder(null)}
+                  className="hidden md:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#0052FF] hover:bg-[#0041CC] text-white text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" strokeWidth={1.75} />
+                  <span>Novo Pedido</span>
+                </button>
+              )}
 
               {isAdmin && (
                 <button
@@ -2926,89 +3290,13 @@ export default function App() {
           {activeTab === 'inicio' && (
             <NeutralHomeView
               currentUser={currentUser}
+              empresaId={activeEmpresaId}
               empresaNome={activeEmpresa?.nome || null}
-              shortcuts={[
-                ...(canSeeOrders
-                  ? [
-                      {
-                        id: 'pedidos',
-                        label: 'Pedidos',
-                        description: 'Análise, entregas de hoje, lista completa e novo pedido',
-                        onClick: () => setActiveTab('pedidos'),
-                      },
-                    ]
-                  : []),
-                ...(canSeeFinance
-                  ? [
-                      {
-                        id: 'financeiro',
-                        label: 'Financeiro',
-                        description: 'Caixa compacto, extrato, revenda, crediário e comissões',
-                        onClick: () => setActiveTab('financeiro'),
-                      },
-                    ]
-                  : []),
-                ...(canSeeClients
-                  ? [
-                      {
-                        id: 'clientes',
-                        label: 'Clientes',
-                        description: 'Clientes ativos, revendedores e novos cadastros',
-                        onClick: () => setActiveTab('clientes'),
-                      },
-                    ]
-                  : []),
-                ...(canSeeRemarketing
-                  ? [
-                      {
-                        id: 'remarketing',
-                        label: 'Remarketing CRM',
-                        description: 'Acompanhamento de recompra e contato com clientes',
-                        onClick: () => setActiveTab('remarketing'),
-                      },
-                    ]
-                  : []),
-                ...(canSeeProducts
-                  ? [
-                      {
-                        id: 'produtos',
-                        label: 'Produtos',
-                        description: 'Lista de produtos, controle de estoque e cadastro',
-                        onClick: () => setActiveTab('produtos'),
-                      },
-                    ]
-                  : []),
-                ...(canSeeStorefrontHub
-                  ? [
-                      {
-                        id: 'loja_virtual',
-                        label: 'Loja Virtual',
-                        description: 'Configuração da loja, taxas de entrega e links de vendedores',
-                        onClick: () => setActiveTab('loja_virtual'),
-                      },
-                    ]
-                  : []),
-                ...(canSeeDashboard
-                  ? [
-                      {
-                        id: 'painel',
-                        label: 'Painel de Vendas',
-                        description: 'Indicadores comerciais, faturamento e ranking de vendas',
-                        onClick: () => setActiveTab('painel'),
-                      },
-                    ]
-                  : []),
-                ...(canSeePdv
-                  ? [
-                      {
-                        id: 'pdv',
-                        label: 'PDV',
-                        description: 'Frente de caixa rápida em tela cheia',
-                        onClick: () => setActiveTab('pdv'),
-                      },
-                    ]
-                  : []),
-              ]}
+              refreshTrigger={refreshTrigger}
+              canSeeFinance={canSeeFinance}
+              canSeeOrders={canSeeOrders}
+              canSeeDashboard={canSeeDashboard}
+              onNavigateTarget={handleCommandNavigate}
               onOpenStartupSettings={
                 canSeeSettings ? () => navigateSettingsSub('aparencia') : undefined
               }
@@ -3229,9 +3517,10 @@ export default function App() {
             />
           )}
         </main>
+        </div>
       </div>
 
-      {/* Mobile 3-Dots Slide-Over Drawer with Expandable Equipe Submenu */}
+      {/* Mobile Slide-Over Drawer (clean light #EAECEF) */}
       {isMobileDrawerOpen && (
         <div
           className="md:hidden fixed inset-0 z-50 flex"
@@ -3240,19 +3529,26 @@ export default function App() {
           aria-label="Menu de navegação"
         >
           <div
-            className="fixed inset-0 bg-black/55 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
             onClick={() => setIsMobileDrawerOpen(false)}
           />
-          <aside className="relative z-10 w-[82vw] max-w-[300px] h-full gema-gradient text-white flex flex-col shadow-2xl">
-            <div className="h-14 px-4 flex items-center justify-between border-b border-white/15 shrink-0">
-              <GemaLogo variant="on-dark" size="sm" />
+          <aside className="relative z-10 w-[82vw] max-w-[280px] h-full bg-[#EAECEF] dark:bg-slate-950 text-[#0F172A] dark:text-white flex flex-col shadow-2xl">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-[#D1D5DB]/60 dark:border-slate-800 shrink-0">
+              <div className="inline-flex items-center gap-2.5 min-w-0">
+                <span className="w-7 h-7 rounded-full bg-[#0052FF] text-white text-[12px] font-semibold flex items-center justify-center shrink-0">
+                  {companyInitial}
+                </span>
+                <span className="text-[14px] font-medium text-[#111827] dark:text-white truncate">
+                  {companyDisplayName}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setIsMobileDrawerOpen(false)}
                 aria-label="Fechar menu"
-                className="h-8 w-8 rounded-lg bg-white/12 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer"
+                className="h-8 w-8 rounded-lg hover:bg-white/70 dark:hover:bg-slate-800 text-[#4B5563] dark:text-slate-300 inline-flex items-center justify-center cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -3263,16 +3559,19 @@ export default function App() {
               onLeafClick={() => setIsMobileDrawerOpen(false)}
             />
 
-            <div className="p-3 border-t border-white/15 space-y-2 shrink-0">
+            <div className="mt-auto p-3 border-t border-[#D1D5DB]/60 dark:border-slate-800 space-y-2 shrink-0">
               <div className="flex items-center gap-2.5 px-2">
-                <div className="w-8 h-8 rounded-xl bg-white text-[#4B0BDB] font-display font-bold text-xs flex items-center justify-center shrink-0">
+                <div className="w-8 h-8 rounded-full bg-[#0052FF] text-white font-semibold text-xs flex items-center justify-center shrink-0">
                   {userInitials}
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-white truncate">
+                  <p className="text-[13px] font-medium text-[#111827] dark:text-white truncate">
                     {currentUser.nome}
                   </p>
-                  <p className="text-[10px] text-white/75 truncate">{roleLabel}</p>
+                  <p className="text-[11px] text-[#6B7280] dark:text-slate-400 truncate tabular-nums">
+                    {roleLabel}
+                    {userShortId ? ` · ${userShortId}` : ''}
+                  </p>
                 </div>
               </div>
               <button
@@ -3281,13 +3580,13 @@ export default function App() {
                 onClick={() => {
                   void handleActivateNotifications();
                 }}
-                className="w-full h-9 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                className="w-full h-9 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#374151] dark:text-slate-200 inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
-                <Bell className="w-3.5 h-3.5 shrink-0" />
+                <Bell className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                 <span className="truncate">
                   {notifPermission === 'granted'
                     ? 'Atualizar Notificações'
-                    : 'Ativar Notificações neste Aparelho'}
+                    : 'Ativar Notificações'}
                 </span>
               </button>
               <button
@@ -3296,9 +3595,9 @@ export default function App() {
                   setIsMobileDrawerOpen(false);
                   void handleLogout();
                 }}
-                className="w-full h-9 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full h-9 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#DC2626] inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span>Sair da conta</span>
               </button>
             </div>
@@ -3400,7 +3699,29 @@ export default function App() {
         </nav>
       )}
 
-      {/* Modals */}
+      {/* Botão Flutuante de IA (FAB) */}
+      <button
+        type="button"
+        onClick={() => setIsCommandDrawerOpen(true)}
+        aria-label="Abrir consulta rápida"
+        title="Consulta rápida"
+        className="fixed bottom-20 md:bottom-5 right-5 w-12 h-12 rounded-full bg-white dark:bg-slate-800 border border-gray-100 dark:border-slate-700 shadow-lg flex items-center justify-center hover:shadow-xl transition-shadow cursor-pointer z-40"
+      >
+        <Sparkles className="w-5 h-5 text-[#0052FF]" strokeWidth={1.75} />
+      </button>
+
+      {/* Modals & Drawers */}
+      <CommandInsightsDrawer
+        isOpen={isCommandDrawerOpen}
+        onClose={() => setIsCommandDrawerOpen(false)}
+        empresaId={activeEmpresaId}
+        empresaNome={activeEmpresa?.nome || null}
+        currentUser={currentUser}
+        canSeeFinance={canSeeFinance}
+        canSeeOrders={canSeeOrders}
+        onNavigateTarget={handleCommandNavigate}
+      />
+
       <NewOrderModal
         isOpen={isNewOrderOpen}
         preselectedClient={preselectedClient}

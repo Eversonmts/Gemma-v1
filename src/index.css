@@ -3,39 +3,39 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --gema-canvas: #F7F7FA;
+  --gema-canvas: #EAECEF;
   --gema-surface: #FFFFFF;
-  --gema-surface-2: #F2F0FA;
-  --gema-border: #E9E7F0;
-  --gema-ink: #15151B;
-  --gema-muted: #92929D;
-  --gema-primary: #4B0BDB;
-  --gema-primary-hover: #6B32F5;
-  --gema-primary-deep: #24105F;
-  --gema-primary-soft: #F0EAFE;
-  --empresa-primary: #4B0BDB;
-  --empresa-secondary: #24105F;
-  --gema-success: #19B879;
-  --gema-warning: #F0A32F;
-  --gema-danger: #E5484D;
-  --gema-shadow-card: 0 2px 12px -2px rgba(36, 16, 95, 0.05), 0 1px 3px rgba(21, 21, 27, 0.04);
-  --gema-shadow-elevated: 0 16px 36px -8px rgba(75, 11, 219, 0.16), 0 4px 12px rgba(21, 21, 27, 0.05);
+  --gema-surface-2: #F3F4F6;
+  --gema-border: #E5E7EB;
+  --gema-ink: #0F172A;
+  --gema-muted: #6B7280;
+  --gema-primary: #0052FF;
+  --gema-primary-hover: #0041CC;
+  --gema-primary-deep: #0035A8;
+  --gema-primary-soft: #EFF4FF;
+  --empresa-primary: #0052FF;
+  --empresa-secondary: #0F172A;
+  --gema-success: #16A34A;
+  --gema-warning: #F59E0B;
+  --gema-danger: #DC2626;
+  --gema-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --gema-shadow-elevated: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.05);
 }
 
 .dark {
-  --gema-canvas: #0E0E15;
-  --gema-surface: #171722;
-  --gema-surface-2: #1F1F2E;
-  --gema-border: #2A293D;
-  --gema-ink: #F4F4F8;
-  --gema-muted: #9E9EB0;
-  --gema-primary: #7B4DFF;
-  --gema-primary-hover: #9068FF;
-  --gema-primary-deep: #1E0F4E;
-  --gema-primary-soft: #251C47;
-  --gema-success: #22C987;
-  --gema-warning: #F5B041;
-  --gema-danger: #F15B60;
+  --gema-canvas: #0B1120;
+  --gema-surface: #111827;
+  --gema-surface-2: #1F2937;
+  --gema-border: #374151;
+  --gema-ink: #F9FAFB;
+  --gema-muted: #9CA3AF;
+  --gema-primary: #3B82F6;
+  --gema-primary-hover: #60A5FA;
+  --gema-primary-deep: #1D4ED8;
+  --gema-primary-soft: #1E293B;
+  --gema-success: #22C55E;
+  --gema-warning: #F59E0B;
+  --gema-danger: #EF4444;
   --gema-shadow-card: 0 4px 18px -4px rgba(0, 0, 0, 0.45);
   --gema-shadow-elevated: 0 18px 40px -10px rgba(0, 0, 0, 0.65);
 }
@@ -56,7 +56,7 @@
   --color-danger: var(--gema-danger);
 
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -70,6 +70,7 @@
     overscroll-behavior-x: none;
     touch-action: pan-y;
     -webkit-text-size-adjust: 100%;
+    font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
   }
 
   html {
@@ -107,11 +108,11 @@
 }
 
 .gema-gradient {
-  background: linear-gradient(155deg, #4B0BDB 0%, #6B32F5 52%, #24105F 100%);
+  background: linear-gradient(135deg, #0052FF 0%, #0041CC 100%);
 }
 
 .gema-gradient-soft {
-  background: linear-gradient(135deg, #5B1DF0 0%, #3A0FB2 55%, #24105F 100%);
+  background: linear-gradient(135deg, #0052FF 0%, #1D4ED8 100%);
 }
 
 .gema-card-shadow {

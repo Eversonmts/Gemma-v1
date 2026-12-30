@@ -9,17 +9,21 @@ import {
   CreditCard,
   Info,
   Lock,
+  LogOut,
   MapPin,
   MessageCircle,
   Minus,
   Package,
+  Phone,
   Plus,
   QrCode,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Store,
   Trash2,
   Truck,
+  User,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -44,18 +48,28 @@ import {
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   BRAZIL_UFS,
-  buscarClienteBasicoLoja,
   clearSavedStorefrontPhone,
   formatBrazilianWhatsAppMask,
   IdentifiedStorefrontClient,
   inferUfFromCity,
-  loadSavedStorefrontPhone,
   normalizeBrazilianWhatsApp,
-  rastrearPedidosPorTelefone,
   saveStorefrontPhone,
 } from '../lib/storefrontTracking';
 import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
 import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
+import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
+import {
+  CustomerAccountModal,
+  CustomerAccountTab,
+} from '../components/storefront/CustomerAccountModal';
+import {
+  CustomerAccount,
+  fetchCustomerAccount,
+  getCustomerInitials,
+  getCustomerSession,
+  onCustomerAuthStateChange,
+  signOutCustomerAccount,
+} from '../lib/customerAccountApi';
 import {
   DEFAULT_STORE_PRIMARY,
   DEFAULT_STORE_SECONDARY,
@@ -113,15 +127,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [deliveryFees, setDeliveryFees] = useState<TaxaEntregaBairro[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
 
-  // Identificação & Rastreio
+  // Identificação & Rastreio / Área Minha Conta (autenticada por SMS OTP)
   const [lookupPhoneInput, setLookupPhoneInput] = useState('');
-  const [identifying, setIdentifying] = useState(false);
-  const [identifyNotFound, setIdentifyNotFound] = useState(false);
-  const [identifyError, setIdentifyError] = useState<string | null>(null);
   const [identifiedClient, setIdentifiedClient] =
     useState<IdentifiedStorefrontClient | null>(null);
   const [identifiedPhone, setIdentifiedPhone] = useState('');
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
+  const [customerAccount, setCustomerAccount] = useState<CustomerAccount | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalPurpose, setAuthModalPurpose] = useState<'account' | 'track'>('account');
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<CustomerAccountTab>('perfil');
 
   // Navegação e modais
   const [activeFilter, setActiveFilter] = useState<CatalogFilter>('inicio');
@@ -231,135 +247,115 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     };
   }, [sellerSlug, isResellerMode, empresaId, empresaSlug]);
 
-  const applyIdentifiedData = (
-    client: IdentifiedStorefrontClient,
-    normalized: string
-  ) => {
-    setIdentifiedClient(client);
-    setIdentifiedPhone(normalized);
-    setIdentifyNotFound(false);
-    setLookupPhoneInput(formatBrazilianWhatsAppMask(normalized));
-    setNome(client.nome || '');
-    setTelefone(formatBrazilianWhatsAppMask(normalized));
-    if (client.endereco) setEndereco(client.endereco);
-    if (client.numero) setNumero(client.numero);
-    if (client.bairro) setBairro(client.bairro);
-    if (client.cidade) {
-      setCidade(client.cidade);
-      const inferred = inferUfFromCity(client.cidade);
-      if (inferred) setEstado(inferred);
-      else if (client.estado) setEstado(client.estado);
+  const applyCustomerAccountToForm = (account: CustomerAccount) => {
+    setCustomerAccount(account);
+    const primaryAddress =
+      account.enderecos.find((a) => a.principal) || account.enderecos[0] || null;
+    const phoneDigits = normalizeBrazilianWhatsApp(account.telefone);
+    setIdentifiedPhone(phoneDigits);
+    setLookupPhoneInput(formatBrazilianWhatsAppMask(phoneDigits));
+    if (account.nome) setNome(account.nome);
+    if (phoneDigits) setTelefone(formatBrazilianWhatsAppMask(phoneDigits));
+    if (primaryAddress) {
+      setEndereco(primaryAddress.endereco || '');
+      setNumero(primaryAddress.numero || '');
+      setBairro(primaryAddress.bairro || '');
+      if (primaryAddress.cidade) {
+        setCidade(primaryAddress.cidade);
+        setEstado(primaryAddress.estado || inferUfFromCity(primaryAddress.cidade) || '');
+      }
+      if (primaryAddress.cep) setCep(formatCepMask(primaryAddress.cep));
+      if (primaryAddress.ponto_referencia) {
+        setPontoReferencia(primaryAddress.ponto_referencia);
+      }
+      if (primaryAddress.observacoes) setObservacaoCliente(primaryAddress.observacoes);
     }
-    saveStorefrontPhone(empresaId || empresaSlug, normalized);
+    setIdentifiedClient({
+      id: account.cliente_id,
+      nome: account.nome || 'Cliente',
+      telefone: phoneDigits,
+      endereco: primaryAddress?.endereco || '',
+      numero: primaryAddress?.numero || '',
+      bairro: primaryAddress?.bairro || '',
+      cidade: primaryAddress?.cidade || '',
+      estado: primaryAddress?.estado || '',
+      ponto_referencia: primaryAddress?.ponto_referencia || '',
+      observacoes: primaryAddress?.observacoes || '',
+    });
   };
 
-  const runPhoneIdentification = async (
-    rawPhone: string,
-    options?: { silent?: boolean }
-  ) => {
-    const normalized = normalizeBrazilianWhatsApp(rawPhone);
-    if (normalized.length < 10) {
-      if (!options?.silent) {
-        toast.error('Digite um WhatsApp válido com DDD.');
+  // Restaura somente sessão autenticada do cliente (Supabase Phone Auth isolado).
+  // Não carrega PII de terceiros via localStorage antes da validação OTP.
+  useEffect(() => {
+    let active = true;
+    const loadAuthenticatedCustomer = async () => {
+      if (!empresaSlug) return;
+      const session = await getCustomerSession();
+      if (!active || !session) return;
+      const res = await fetchCustomerAccount(empresaSlug);
+      if (!active || !res.ok || !res.data) return;
+      applyCustomerAccountToForm(res.data);
+    };
+    void loadAuthenticatedCustomer();
+
+    const unsubscribe = onCustomerAuthStateChange((session) => {
+      if (!active) return;
+      if (!session) {
+        setCustomerAccount(null);
+        return;
       }
+      if (empresaSlug) {
+        void fetchCustomerAccount(empresaSlug).then((res) => {
+          if (active && res.ok && res.data) {
+            applyCustomerAccountToForm(res.data);
+          }
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [empresaSlug]);
+
+  const handleOpenAuthModal = (purpose: 'account' | 'track') => {
+    setAuthModalPurpose(purpose);
+    setIsAuthModalOpen(true);
+  };
+
+  const handleOpenAccountTab = (tab: CustomerAccountTab) => {
+    if (!customerAccount) {
+      handleOpenAuthModal('account');
       return;
     }
-
-    setLookupPhoneInput(formatBrazilianWhatsAppMask(normalized));
-    setIdentifying(true);
-    setIdentifyNotFound(false);
-    setIdentifyError(null);
-    try {
-      const [trackRes, basicClient] = await Promise.all([
-        rastrearPedidosPorTelefone(empresaSlug, normalized),
-        buscarClienteBasicoLoja(empresaId, normalized),
-      ]);
-
-      if (trackRes.error) {
-        const rpcErr = trackRes.error;
-        const msg = [
-          rpcErr?.code ? `[${rpcErr.code}]` : null,
-          rpcErr?.message || 'Erro ao consultar pedidos pelo WhatsApp.',
-          rpcErr?.details ? `(${rpcErr.details})` : null,
-        ]
-          .filter(Boolean)
-          .join(' ');
-        setIdentifyError(msg);
-        if (!basicClient) {
-          setIdentifiedClient(null);
-          setIdentifiedPhone('');
-          if (!options?.silent) {
-            toast.error(msg);
-          }
-          return;
-        }
-      }
-
-      const firstOrder = trackRes.orders[0] || null;
-      if (firstOrder) {
-        applyIdentifiedData(
-          {
-            id: basicClient?.id || null,
-            nome: firstOrder.cliente_nome || basicClient?.nome || 'Cliente',
-            telefone: normalized,
-            endereco: basicClient?.endereco || '',
-            numero: basicClient?.numero || '',
-            bairro: basicClient?.bairro || '',
-            cidade: basicClient?.cidade || cidade || '',
-            estado: basicClient?.estado || estado || '',
-            ponto_referencia: basicClient?.ponto_referencia || '',
-            observacoes: basicClient?.observacoes || '',
-          },
-          normalized
-        );
-        if (!options?.silent) {
-          toast.success(`Olá, ${firstOrder.cliente_nome || basicClient?.nome || 'Cliente'}!`);
-        }
-        return;
-      }
-
-      if (basicClient) {
-        applyIdentifiedData(basicClient, normalized);
-        if (!options?.silent) {
-          toast.success(`Bem-vindo(a) de volta, ${basicClient.nome}!`);
-        }
-        return;
-      }
-
-      setIdentifiedClient(null);
-      setIdentifiedPhone('');
-      setTelefone(formatBrazilianWhatsAppMask(normalized));
-      if (!options?.silent) {
-        setIdentifyNotFound(true);
-      }
-    } catch (err: any) {
-      const msg = err?.message || 'Não foi possível consultar seu WhatsApp agora.';
-      setIdentifyError(msg);
-      if (!options?.silent) {
-        toast.error(msg);
-      }
-    } finally {
-      setIdentifying(false);
-    }
+    setAccountModalTab(tab);
+    setIsAccountModalOpen(true);
   };
 
-  // Auto-carrega telefone salvo no localStorage ao entrar na loja
-  useEffect(() => {
-    const saved = loadSavedStorefrontPhone(empresaId || empresaSlug);
-    if (saved && saved.length >= 10) {
-      setLookupPhoneInput(formatBrazilianWhatsAppMask(saved));
-      void runPhoneIdentification(saved, { silent: true });
+  const handleOpenTrackOrder = () => {
+    if (customerAccount?.status_vinculo === 'vinculado' || confirmation?.telefone) {
+      setIsTrackerOpen(true);
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [empresaSlug, empresaId]);
+    if (customerAccount?.status_vinculo === 'pendente_revisao') {
+      handleOpenAccountTab('pedidos');
+      return;
+    }
+    handleOpenAuthModal('track');
+  };
 
-  const handleTrocarTelefone = () => {
+  const handleCustomerSignOut = async () => {
+    await signOutCustomerAccount();
     clearSavedStorefrontPhone(empresaId || empresaSlug);
+    setCustomerAccount(null);
     setIdentifiedClient(null);
     setIdentifiedPhone('');
     setLookupPhoneInput('');
-    setIdentifyNotFound(false);
-    setIdentifyError(null);
+    setIsAccountModalOpen(false);
+    setIsTrackerOpen(false);
+    toast.success('Você saiu da sua conta.');
   };
 
   const handleCidadeChange = (val: string) => {
@@ -829,111 +825,117 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 </div>
               )}
 
-              {/* Banner / Campo de identificação no topo da Loja Virtual */}
+              {/* Barra compacta da área Minha Conta (sem expor dados antes de validação OTP) */}
               <div className="px-4 py-3 bg-[#FAF8F5] border-t border-[#EAE5DC]">
-                {identifiedClient && identifiedPhone ? (
-                  <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-extrabold text-[#065F46] truncate">
-                          Olá, {identifiedClient.nome}
-                        </p>
-                        {(identifiedClient.endereco || identifiedClient.bairro || identifiedClient.cidade) ? (
-                          <p className="text-[11px] text-[#047857] flex items-center gap-1 mt-0.5 truncate">
-                            <MapPin className="w-3 h-3 shrink-0" />
-                            <span className="truncate">
-                              {[
-                                identifiedClient.endereco
-                                  ? `${identifiedClient.endereco}${identifiedClient.numero ? `, ${identifiedClient.numero}` : ''}`
-                                  : null,
-                                identifiedClient.bairro || null,
-                                identifiedClient.cidade
-                                  ? `${identifiedClient.cidade}${identifiedClient.estado ? `/${identifiedClient.estado}` : ''}`
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
+                {customerAccount ? (
+                  <div className="p-3 rounded-2xl bg-white border border-[#E3DDD2] space-y-2.5 shadow-[0_1px_6px_rgba(31,36,33,0.03)]">
+                    <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 overflow-hidden text-xs font-black"
+                          style={{ backgroundColor: storePrimary }}
+                        >
+                          {customerAccount.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
+                            <img
+                              src={customerAccount.avatar_url}
+                              alt={customerAccount.nome || 'Cliente'}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            getCustomerInitials(customerAccount.nome)
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-extrabold text-[#1F2421] truncate">
+                            Olá, {(customerAccount.nome || 'Cliente').split(' ')[0]}
+                          </p>
+                          <p className="text-[11px] text-[#5C645E] flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono">
+                              {formatBrazilianWhatsAppMask(customerAccount.telefone)}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#065F46]">
+                              <ShieldCheck className="w-3 h-3" />
+                              Verificado
                             </span>
                           </p>
-                        ) : (
-                          <p className="text-[11px] text-[#047857] mt-0.5 font-mono">
-                            {formatBrazilianWhatsAppMask(identifiedPhone)}
-                          </p>
-                        )}
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
+
                       <button
                         type="button"
-                        onClick={() => setIsTrackerOpen(true)}
-                        className="h-9 px-3.5 rounded-xl bg-[#3B184B] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95 shadow-xs"
+                        onClick={() => void handleCustomerSignOut()}
+                        title="Sair da conta"
+                        className="h-8 px-2.5 rounded-lg border border-[#EAE5DC] bg-[#FAF8F5] text-[#5C645E] hover:text-[#1F2421] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                       >
-                        <Truck className="w-3.5 h-3.5" />
-                        <span>Acompanhar Pedido</span>
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Sair</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAccountTab('perfil')}
+                        className="h-8 px-3 rounded-lg text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95"
+                        style={{ backgroundColor: storePrimary }}
+                      >
+                        <User className="w-3.5 h-3.5" />
+                        <span>Minha Conta</span>
                       </button>
                       <button
                         type="button"
-                        onClick={handleTrocarTelefone}
-                        className="h-9 px-3 rounded-xl bg-white border border-[#A7F3D0] text-[#065F46] text-xs font-bold cursor-pointer hover:bg-[#D1FAE5]/50"
+                        onClick={() => handleOpenAccountTab('pedidos')}
+                        className="h-8 px-3 rounded-lg border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-white text-[#1F2421] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        Trocar Telefone
+                        <Package className="w-3.5 h-3.5" />
+                        <span>Meus pedidos</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAccountTab('enderecos')}
+                        className="h-8 px-3 rounded-lg border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-white text-[#1F2421] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Endereços</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleOpenTrackOrder}
+                        className="h-8 px-3 rounded-lg border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-white text-[#1F2421] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Truck className="w-3.5 h-3.5" />
+                        <span>Acompanhar</span>
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void runPhoneIdentification(lookupPhoneInput);
-                    }}
-                    className="p-3 rounded-2xl bg-white border border-[#E3DDD2] space-y-2 shadow-[0_1px_6px_rgba(31,36,33,0.03)]"
-                  >
-                    <label
-                      htmlFor="storefront-lookup-phone"
-                      className="block text-xs font-extrabold text-[#1F2421]"
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuthModal('account')}
+                      className="h-9 px-3.5 rounded-xl text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs hover:opacity-95"
+                      style={{ backgroundColor: storePrimary }}
                     >
-                      Já comprou aqui? Digite seu WhatsApp
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="storefront-lookup-phone"
-                        type="tel"
-                        inputMode="numeric"
-                        value={lookupPhoneInput}
-                        onChange={(e) => {
-                          setIdentifyNotFound(false);
-                          setIdentifyError(null);
-                          setLookupPhoneInput(formatBrazilianWhatsAppMask(e.target.value));
-                        }}
-                        onBlur={() => {
-                          const norm = normalizeBrazilianWhatsApp(lookupPhoneInput);
-                          if (norm.length >= 10) {
-                            setLookupPhoneInput(formatBrazilianWhatsAppMask(norm));
-                          }
-                        }}
-                        placeholder="(41) 99999-9999"
-                        className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                      />
-                      <button
-                        type="submit"
-                        disabled={identifying}
-                        className="h-10 px-4 rounded-xl bg-[#166534] hover:bg-[#15803D] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                      >
-                        <Search className="w-3.5 h-3.5" />
-                        <span>{identifying ? 'Buscando...' : 'Buscar'}</span>
-                      </button>
-                    </div>
-                    {identifyError && (
-                      <div className="p-2.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-[11px] font-semibold">
-                        Erro ao consultar pedido: {identifyError}
-                      </div>
-                    )}
-                    {!identifyError && identifyNotFound && (
-                      <p className="text-[11px] text-[#5C645E]">
-                        Não encontramos pedidos anteriores para esse número. Pode continuar escolhendo normalmente e finalizar seu cadastro no carrinho!
-                      </p>
-                    )}
-                  </form>
+                      <User className="w-3.5 h-3.5" />
+                      <span>Minha Conta</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuthModal('account')}
+                      className="h-9 px-3 rounded-xl border border-[#DDD6C9] bg-white hover:bg-[#F5F1EA] text-[#1F2421] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>Entrar com telefone</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenTrackOrder}
+                      className="h-9 px-3 rounded-xl border border-[#DDD6C9] bg-white hover:bg-[#F5F1EA] text-[#1F2421] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Acompanhar pedido</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1852,6 +1854,52 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           }
         }}
       />
+
+      {/* Modal de autenticação por telefone (SMS OTP real via Supabase Phone Auth) */}
+      <CustomerPhoneAuthModal
+        open={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        empresaSlug={empresaSlug}
+        empresaNome={empresa?.nome || settings.nome_loja}
+        primaryColor={storePrimary}
+        secondaryColor={storeSecondary}
+        purpose={authModalPurpose}
+        onAuthenticated={(account) => {
+          if (account) {
+            applyCustomerAccountToForm(account);
+            if (authModalPurpose === 'track' && account.status_vinculo === 'vinculado') {
+              setIsTrackerOpen(true);
+            } else {
+              setAccountModalTab(authModalPurpose === 'track' ? 'pedidos' : 'perfil');
+              setIsAccountModalOpen(true);
+            }
+          }
+        }}
+      />
+
+      {/* Área Minha Conta do cliente (Perfil, Endereços, Meus pedidos, Preferências) */}
+      {customerAccount && (
+        <CustomerAccountModal
+          open={isAccountModalOpen}
+          onClose={() => setIsAccountModalOpen(false)}
+          initialTab={accountModalTab}
+          empresaSlug={empresaSlug}
+          empresaNome={empresa?.nome || settings.nome_loja}
+          primaryColor={storePrimary}
+          secondaryColor={storeSecondary}
+          account={customerAccount}
+          onAccountChange={(updated) => applyCustomerAccountToForm(updated)}
+          onSignOut={() => void handleCustomerSignOut()}
+          onOpenTracker={
+            customerAccount.status_vinculo === 'vinculado'
+              ? () => {
+                  setIsAccountModalOpen(false);
+                  setIsTrackerOpen(true);
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 };

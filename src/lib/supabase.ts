@@ -61,6 +61,14 @@ function createUnconfiguredClient(): SupabaseClient {
         data: { user: null, session: null },
         error: errObj,
       }),
+      signInWithOtp: async () => ({
+        data: { user: null, session: null, messageId: null },
+        error: errObj,
+      }),
+      verifyOtp: async () => ({
+        data: { user: null, session: null },
+        error: errObj,
+      }),
       signOut: async () => ({ error: null }),
       onAuthStateChange: () => ({
         data: {
@@ -286,6 +294,19 @@ export const supabasePublic: SupabaseClient = isSupabaseConfigured
         persistSession: false,
         autoRefreshToken: false,
         detectSessionInUrl: false,
+      },
+    })
+  : createUnconfiguredClient();
+
+// Cliente isolado para área "Minha Conta" da loja virtual (Phone OTP).
+// Usa storageKey dedicado para nunca interferir nem ser encerrado pelo login da equipe em App.tsx.
+export const supabaseCustomer: SupabaseClient = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
+        storageKey: 'lojaki-customer-auth',
       },
     })
   : createUnconfiguredClient();
