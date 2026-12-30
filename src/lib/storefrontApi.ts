@@ -38,6 +38,16 @@ export interface StorefrontSettings {
   regras_entrega: string;
 }
 
+function resolveDefaultDeliveryFee(...candidates: Array<unknown>): number {
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const num = Number(raw);
+    if (Number.isFinite(num) && num >= 0) {
+      return Number(num.toFixed(2));
+    }
+  }
+  return DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao;
+}
 export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   loja_ativa: true,
   nome_loja: 'Loja Online',
@@ -403,27 +413,22 @@ export function isProductVisibleInStorefront(
   return getProductAvailableStock(product, allProducts) > 0;
 }
 
-export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
-  const empId = getActiveEmpresaId();
+export async function fetchStorefrontSettings(empresaIdOverride?: string | null): Promise<StorefrontSettings> {
+  const empId = empresaIdOverride ?? getActiveEmpresaId();
   const local = readLocalSettings(empId);
+  if (!empId) {
+    return {
+      ...DEFAULT_STOREFRONT_SETTINGS,
+      ...local,
+    };
+  }
   try {
-    let q = supabase.from('configuracao_atendimento_ia').select('*');
-    if (empId) {
-      q = q.eq('empresa_id', empId);
-    } else {
-      q = q.eq('id', 1);
-    }
-    let { data, error } = await q.limit(1).maybeSingle();
-    if (error && isMissingColumnOrSchemaError(error) && empId) {
-      const retry = await supabase
-        .from('configuracao_atendimento_ia')
-        .select('*')
-        .eq('id', 1)
-        .limit(1)
-        .maybeSingle();
-      data = retry.data;
-      error = retry.error;
-    }
+    const { data, error } = await supabase
+      .from('configuracao_atendimento_ia')
+      .select('*')
+      .eq('empresa_id', empId)
+      .limit(1)
+      .maybeSingle();
 
     if (error || !data) {
       return {
@@ -459,14 +464,11 @@ export async function fetchStorefrontSettings(): Promise<StorefrontSettings> {
       whatsapp_contato: String(
         row.telefone_contato || row.whatsapp_loja || local.whatsapp_contato || ''
       ).trim(),
-      taxa_entrega_padrao: Math.max(
-        0,
-        Number(
-          row.taxa_entrega_padrao ??
-            row.taxa_entrega_padrao_fallback ??
-            local.taxa_entrega_padrao ??
-            DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
-        ) || 0
+      taxa_entrega_padrao: resolveDefaultDeliveryFee(
+        row.taxa_entrega_padrao,
+        row.taxa_entrega_padrao_fallback,
+        local.taxa_entrega_padrao,
+        DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
       ),
       regras_entrega:
         String(row.regras_entrega || local.regras_entrega || '').trim() ||
@@ -807,6 +809,29 @@ export async function fetchPublicStorefrontContext(params: {
       empRow?.loja_frete_config && typeof empRow.loja_frete_config === 'object'
         ? (empRow.loja_frete_config as Record<string, any>)
         : {};
+    let directTaxaPadrao: unknown = cfgRow?.taxa_entrega_padrao;
+    const hasValidRpcFee =
+      directTaxaPadrao !== null &&
+      directTaxaPadrao !== undefined &&
+      directTaxaPadrao !== '' &&
+      Number.isFinite(Number(directTaxaPadrao)) &&
+      Number(directTaxaPadrao) >= 0;
+    const cfgEmpId = empRow?.id || activeEmpresaId;
+    if (!hasValidRpcFee && cfgEmpId) {
+      try {
+        const cfgRes = await supabase
+          .from('configuracao_atendimento_ia')
+          .select('taxa_entrega_padrao')
+          .eq('empresa_id', cfgEmpId)
+          .limit(1)
+          .maybeSingle();
+        if (!cfgRes.error && cfgRes.data) {
+          directTaxaPadrao = (cfgRes.data as Record<string, any>).taxa_entrega_padrao;
+        }
+      } catch {
+        // Mantém fallback seguro
+      }
+    }
     const mergedSettings: StorefrontSettings = {
       loja_ativa:
         typeof cfgRow?.loja_ativa === 'boolean'
@@ -836,14 +861,12 @@ export async function fetchPublicStorefrontContext(params: {
           cfgRow?.telefone_contato ||
           ''
       ).trim(),
-      taxa_entrega_padrao: Math.max(
-        0,
-        Number(
-          cfgRow?.taxa_entrega_padrao ??
-            cfgRow?.taxa_entrega_padrao_fallback ??
-            local.taxa_entrega_padrao ??
-            DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
-        ) || 0
+      taxa_entrega_padrao: resolveDefaultDeliveryFee(
+        directTaxaPadrao,
+        cfgRow?.taxa_entrega_padrao,
+        cfgRow?.taxa_entrega_padrao_fallback,
+        local.taxa_entrega_padrao,
+        DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
       ),
       regras_entrega:
         String(
@@ -887,7 +910,7 @@ export async function fetchPublicStorefrontContext(params: {
   }
 
   const [settings, seller, initialProdRes, feesRes] = await Promise.all([
-    fetchStorefrontSettings(),
+    fetchStorefrontSettings(activeEmpresaId),
     resolveSellerByStoreSlug(params.sellerSlug),
     prodQuery,
     fetchTaxasEntregaBairros(),
