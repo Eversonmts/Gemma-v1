@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
+import { useHideOnScroll } from './hooks/useHideOnScroll';
 import { ROUTE_ORDER_STARTED_EVENT, useRouteGps } from './hooks/useRouteGps';
 import { GemaLogo } from './components/ui/GemaLogo';
 import { useEmpresaAtiva } from './contexts/EmpresaContext';
@@ -467,6 +468,24 @@ export default function App() {
   });
 
   useBodyScrollLock(isClosingAlertsOpen || isHeaderDatePopoverOpen || isMobileDrawerOpen);
+
+  const [contentScrollEl, setContentScrollEl] = useState<HTMLDivElement | null>(null);
+  const isAnyOverlayOpen =
+    isClosingAlertsOpen ||
+    isHeaderDatePopoverOpen ||
+    isMobileDrawerOpen ||
+    isCommandDrawerOpen ||
+    isNewOrderOpen ||
+    Boolean(createdOrderSummary) ||
+    isLiveChatOpen;
+  const isBottomNavHidden = useHideOnScroll({
+    threshold: 10,
+    topOffset: 64,
+    bottomOffset: 24,
+    disabled: isAnyOverlayOpen,
+    scrollContainer: contentScrollEl,
+    resetKey: activeTab,
+  });
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
     getNotificationPermissionState()
@@ -2743,7 +2762,10 @@ export default function App() {
         </aside>
 
         {/* Camada 3: Área principal de conteúdo (bg-white rounded-tl-2xl) */}
-        <div className="flex-1 min-w-0 flex flex-col bg-white dark:bg-slate-900 md:rounded-tl-2xl overflow-y-auto md:mt-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div
+          ref={setContentScrollEl}
+          className="flex-1 min-w-0 flex flex-col bg-white dark:bg-slate-900 md:rounded-tl-2xl overflow-y-auto md:mt-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+        >
           {/* Faixa interna de assinatura/teste — somente quando a empresa estiver em teste */}
           {showTrialBlueStrip && (
             <div className="bg-[#0052FF] text-white px-4 py-2.5 flex items-center justify-between gap-3 shrink-0 md:rounded-tl-2xl">
@@ -3244,7 +3266,9 @@ export default function App() {
         <main
           key={activeEmpresaId || 'no-tenant'}
           className={`flex-1 w-full max-w-7xl min-w-0 mx-auto px-3 py-3 sm:px-6 lg:px-8 sm:py-5 ${
-            mobileNavItems.length > 1 || canCreateOrders ? 'pb-20 md:pb-8' : 'pb-6 md:pb-8'
+            mobileNavItems.length > 1 || canCreateOrders
+              ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-8'
+              : 'pb-6 md:pb-8'
           }`}
         >
           {/* Banner rápido: Ativar GPS Agora quando um pedido entra em_rota */}
@@ -3609,7 +3633,11 @@ export default function App() {
       {(mobileNavItems.length > 1 || canCreateOrders) && (
         <nav
           aria-label="Navegação inferior"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 backdrop-blur-md border-t border-border pb-safe"
+          className={`md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 backdrop-blur-md border-t border-border pb-safe transition-transform duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+            isBottomNavHidden
+              ? '[transform:translateY(100%)] pointer-events-none'
+              : '[transform:translateY(0)]'
+          }`}
         >
           {isSeller ? (
             <div className="flex items-center justify-around h-16 px-1 w-full max-w-full overflow-hidden">
