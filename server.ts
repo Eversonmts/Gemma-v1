@@ -15,6 +15,65 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 
+function resolveVaultKeyFromPayload(payload: string | null | undefined): string | null {
+  const raw = (process.env.INTEGRATIONS_ENCRYPTION_KEY || "").trim();
+  if (!raw || raw.length < 16 || !payload) return null;
+  try {
+    const key = crypto.createHash("sha256").update(raw).digest();
+    const parts = String(payload).split(":");
+    if (parts.length !== 4 || parts[0] !== "v1") return null;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parts[1], "base64url"));
+    decipher.setAuthTag(Buffer.from(parts[2], "base64url"));
+    return Buffer.concat([decipher.update(Buffer.from(parts[3], "base64url")), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function getGeminiClientForRequest(req: express.Request): Promise<GoogleGenAI | null> {
+  const authHeader = String(req.headers.authorization || "");
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  const srk = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+  if (bearer && url && srk && (process.env.INTEGRATIONS_ENCRYPTION_KEY || "").trim().length >= 16) {
+    try {
+      const userRes = await fetch(`${url}/auth/v1/user`, {
+        headers: { apikey: anonKey || srk, Authorization: `Bearer ${bearer}` },
+      });
+      if (userRes.ok) {
+        const u = (await userRes.json().catch(() => null)) as { id?: string } | null;
+        if (u?.id) {
+          const srHeaders = { apikey: srk, Authorization: `Bearer ${srk}` };
+          const empUrl = new URL(`${url}/rest/v1/usuarios_equipe`);
+          empUrl.searchParams.set("select", "empresa_id,ativo");
+          empUrl.searchParams.set("auth_user_id", `eq.${u.id}`);
+          empUrl.searchParams.set("ativo", "eq.true");
+          empUrl.searchParams.set("limit", "1");
+          const empRes = await fetch(empUrl.toString(), { headers: srHeaders });
+          const empRow = ((await empRes.json().catch(() => [])) as Array<{ empresa_id?: string }>)?.[0];
+          if (empRow?.empresa_id) {
+            const gUrl = new URL(`${url}/rest/v1/empresa_integracoes_seguras`);
+            gUrl.searchParams.set("select", "encrypted_secret");
+            gUrl.searchParams.set("empresa_id", `eq.${empRow.empresa_id}`);
+            gUrl.searchParams.set("provider", "eq.gemini");
+            gUrl.searchParams.set("limit", "1");
+            const gRes = await fetch(gUrl.toString(), { headers: srHeaders });
+            const gRow = ((await gRes.json().catch(() => [])) as Array<{ encrypted_secret?: string }>)?.[0];
+            const decrypted = resolveVaultKeyFromPayload(gRow?.encrypted_secret);
+            if (decrypted) {
+              return new GoogleGenAI({ apiKey: decrypted, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+            }
+          }
+        }
+      }
+    } catch {
+      // fallback para GEMINI_API_KEY global do servidor
+    }
+  }
+  return getGeminiClient();
+}
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
@@ -337,7 +396,7 @@ async function startServer() {
   });
 
   app.post('/api/gemini/chat', chatRateLimiter, async (req, res) => {
-    const ai = getGeminiClient();
+    const ai = await getGeminiClientForRequest(req);
     if (!ai) {
       res.status(503).json({
         error: 'GEMINI_API_KEY não configurada no servidor.',
@@ -2122,6 +2181,1463 @@ REGRAS OBRIGATÓRIAS:
       return;
     }
     res.json({ ok: true, data: Array.isArray(rpc.data) ? rpc.data : [] });
+  });
+
+
+  // ============================================================================
+  // MÓDULO 1 — CENTRAL DE INTEGRAÇÕES (GOOGLE GEMINI COM COFRE AES-256-GCM)
+  // MÓDULO 2 & 3 — GESTÃO COMPLETA DA EQUIPE, RBAC, CREDENCIAIS & AUDITORIA
+  // ============================================================================
+  const integrationLimiter = createRateLimiter('integrations', 20);
+  const teamLimiter = createRateLimiter('team-admin', 40);
+
+  const ALL_GRANULAR_KEYS_SERVER = new Set([
+    'dashboard.indicadores', 'dashboard.relatorios',
+    'clientes.visualizar', 'clientes.cadastrar', 'clientes.editar', 'clientes.excluir', 'clientes.historico',
+    'pedidos.visualizar', 'pedidos.criar', 'pedidos.editar', 'pedidos.cancelar', 'pedidos.alterar_status', 'pedidos.confirmar_pagamento',
+    'produtos.visualizar', 'produtos.cadastrar', 'produtos.editar', 'produtos.alterar_precos', 'produtos.gerenciar_estoque', 'produtos.excluir',
+    'entregas.visualizar', 'entregas.criar', 'entregas.atribuir_entregador', 'entregas.alterar_status', 'entregas.confirmar_entrega', 'entregas.ver_dados_execucao',
+    'financeiro.visualizar', 'financeiro.registrar_receitas', 'financeiro.registrar_despesas', 'financeiro.consultar_movimentacoes', 'financeiro.contas_receber', 'financeiro.relatorios', 'financeiro.editar_lancamentos', 'financeiro.estornar_lancamentos',
+    'equipe.visualizar', 'equipe.cadastrar', 'equipe.editar', 'equipe.permissoes', 'equipe.bloquear', 'equipe.redefinir_credenciais',
+    'configuracoes.visualizar', 'configuracoes.editar_empresa', 'configuracoes.integracoes', 'configuracoes.aparencia',
+  ]);
+
+  const LEGACY_MAP_SERVER: Record<string, string[]> = {
+    'dashboard.indicadores': ['ver_dashboard'],
+    'dashboard.relatorios': ['ver_dashboard', 'ver_historico_geral'],
+    'clientes.visualizar': ['ver_todos_clientes'],
+    'clientes.cadastrar': ['cadastrar_clientes'],
+    'clientes.editar': ['editar_clientes', 'gerenciar_clientes'],
+    'clientes.excluir': ['excluir_clientes'],
+    'clientes.historico': ['ver_todos_clientes', 'ver_historico_geral'],
+    'pedidos.visualizar': ['criar_pedidos', 'editar_pedidos'],
+    'pedidos.criar': ['criar_pedidos', 'gerenciar_pedidos'],
+    'pedidos.editar': ['editar_pedidos', 'gerenciar_pedidos'],
+    'pedidos.cancelar': ['excluir_pedidos', 'excluir_pedido_finalizado'],
+    'pedidos.alterar_status': ['mudar_status_entrega', 'alterar_status_pedido'],
+    'pedidos.confirmar_pagamento': ['ver_financeiro', 'editar_pedidos'],
+    'produtos.visualizar': ['ver_produtos'],
+    'produtos.cadastrar': ['editar_produtos_estoque', 'gerenciar_produtos'],
+    'produtos.editar': ['editar_produtos_estoque', 'gerenciar_produtos'],
+    'produtos.alterar_precos': ['editar_produtos_estoque'],
+    'produtos.gerenciar_estoque': ['editar_produtos_estoque'],
+    'produtos.excluir': ['editar_produtos_estoque'],
+    'entregas.alterar_status': ['mudar_status_entrega', 'alterar_status_pedido'],
+    'entregas.confirmar_entrega': ['mudar_status_entrega'],
+    'financeiro.visualizar': ['ver_financeiro'],
+    'financeiro.registrar_despesas': ['lancar_despesas'],
+    'financeiro.consultar_movimentacoes': ['ver_financeiro'],
+    'financeiro.contas_receber': ['gerenciar_fiado_revenda', 'ver_financeiro'],
+    'financeiro.relatorios': ['ver_financeiro'],
+    'equipe.visualizar': ['gerenciar_equipe'],
+    'equipe.cadastrar': ['gerenciar_equipe'],
+    'equipe.editar': ['gerenciar_equipe'],
+    'equipe.permissoes': ['gerenciar_equipe'],
+    'equipe.bloquear': ['gerenciar_equipe'],
+    'equipe.redefinir_credenciais': ['gerenciar_equipe'],
+    'configuracoes.visualizar': ['acessar_configuracoes'],
+    'configuracoes.editar_empresa': ['gerenciar_configuracoes'],
+    'configuracoes.integracoes': ['gerenciar_configuracoes'],
+    'configuracoes.aparencia': ['gerenciar_configuracoes'],
+  };
+
+  const getVaultMasterKey = (): Buffer | null => {
+    const raw = (process.env.INTEGRATIONS_ENCRYPTION_KEY || '').trim();
+    if (!raw || raw.length < 16) return null;
+    return crypto.createHash('sha256').update(raw).digest();
+  };
+
+  const encryptSecret = (plainText: string): string | null => {
+    const key = getVaultMasterKey();
+    if (!key) return null;
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return ['v1', iv.toString('base64url'), tag.toString('base64url'), encrypted.toString('base64url')].join(':');
+  };
+
+  const decryptSecret = (payload: string | null | undefined): string | null => {
+    const key = getVaultMasterKey();
+    if (!key || !payload) return null;
+    try {
+      const parts = String(payload).split(':');
+      if (parts.length !== 4 || parts[0] !== 'v1') return null;
+      const iv = Buffer.from(parts[1], 'base64url');
+      const tag = Buffer.from(parts[2], 'base64url');
+      const ct = Buffer.from(parts[3], 'base64url');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
+      return out.toString('utf8');
+    } catch {
+      return null;
+    }
+  };
+
+  const maskApiKeyHint = (key: string): string => {
+    const clean = String(key || '').trim();
+    if (clean.length <= 4) return '••••';
+    return `••••${clean.slice(-4)}`;
+  };
+
+  const sanitizeGranularPerms = (raw: unknown): Record<string, boolean> => {
+    const out: Record<string, boolean> = {};
+    if (!raw || typeof raw !== 'object') return out;
+    const rec = raw as Record<string, unknown>;
+    for (const k of ALL_GRANULAR_KEYS_SERVER) {
+      out[k] = Boolean(rec[k]);
+    }
+    return out;
+  };
+
+  const granularToLegacyColumns = (perms: Record<string, boolean>): Record<string, boolean> => ({
+    ver_dashboard: Boolean(perms['dashboard.indicadores'] || perms['dashboard.relatorios']),
+    ver_financeiro: Boolean(
+      perms['financeiro.visualizar'] || perms['financeiro.consultar_movimentacoes'] || perms['financeiro.relatorios']
+    ),
+    lancar_despesas: Boolean(perms['financeiro.registrar_despesas']),
+    ver_todos_clientes: Boolean(perms['clientes.visualizar']),
+    cadastrar_clientes: Boolean(perms['clientes.cadastrar']),
+    editar_clientes: Boolean(perms['clientes.editar']),
+    excluir_clientes: Boolean(perms['clientes.excluir']),
+    gerenciar_fiado_revenda: Boolean(perms['financeiro.contas_receber']),
+    criar_pedidos: Boolean(perms['pedidos.criar']),
+    editar_pedidos: Boolean(perms['pedidos.editar']),
+    excluir_pedidos: Boolean(perms['pedidos.cancelar']),
+    mudar_status_entrega: Boolean(perms['entregas.alterar_status'] || perms['entregas.confirmar_entrega']),
+    ver_historico_geral: Boolean(perms['clientes.historico'] || perms['dashboard.relatorios']),
+    ver_produtos: Boolean(perms['produtos.visualizar']),
+    editar_produtos_estoque: Boolean(perms['produtos.editar'] || perms['produtos.gerenciar_estoque']),
+    gerenciar_equipe: Boolean(perms['equipe.cadastrar'] || perms['equipe.permissoes'] || perms['equipe.bloquear']),
+    acessar_configuracoes: Boolean(perms['configuracoes.visualizar']),
+    gerenciar_configuracoes: Boolean(
+      perms['configuracoes.editar_empresa'] || perms['configuracoes.integracoes'] || perms['configuracoes.aparencia']
+    ),
+    gerenciar_produtos: Boolean(perms['produtos.cadastrar'] || perms['produtos.editar']),
+    gerenciar_clientes: Boolean(perms['clientes.cadastrar'] || perms['clientes.editar']),
+    gerenciar_pedidos: Boolean(perms['pedidos.criar'] || perms['pedidos.editar']),
+    alterar_status_pedido: Boolean(perms['pedidos.alterar_status']),
+    excluir_pedido_finalizado: Boolean(perms['pedidos.cancelar']),
+  });
+
+  const isMissingFase3MigrationText = (text: string): boolean =>
+    /empresa_integracoes_seguras|equipe_perfis_modelo|equipe_auditoria|permissoes_granulares|status_acesso|PGRST205|PGRST202|42P01|42703/i.test(
+      text
+    );
+
+  const memberHasServerPerm = (member: Record<string, any>, perm: string): boolean => {
+    if (!member || member.ativo !== true) return false;
+    if (member.status_acesso === 'bloqueado' || member.status_acesso === 'inativo') return false;
+    if (member.is_super_admin === true) return true;
+    const g = member.permissoes_granulares;
+    if (g && typeof g === 'object' && typeof g[perm] === 'boolean') {
+      return g[perm];
+    }
+    if (member.perfil === 'admin') return true;
+    const legacyCols = LEGACY_MAP_SERVER[perm] || [];
+    return legacyCols.some((c) => member[c] === true);
+  };
+
+  const recordTeamAudit = async (
+    cfg: { url: string; headers: Record<string, string> },
+    entry: {
+      empresaId: string;
+      usuarioAlvoId?: string | null;
+      usuarioAlvoNome?: string | null;
+      autorId?: string | null;
+      autorNome: string;
+      acao: string;
+      resumo: string;
+      detalhes?: Record<string, unknown>;
+    }
+  ) => {
+    try {
+      await fetch(`${cfg.url}/rest/v1/equipe_auditoria`, {
+        method: 'POST',
+        headers: { ...cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          empresa_id: entry.empresaId,
+          usuario_alvo_id: entry.usuarioAlvoId || null,
+          usuario_alvo_nome: entry.usuarioAlvoNome || null,
+          autor_id: entry.autorId || null,
+          autor_nome: entry.autorNome,
+          acao: entry.acao,
+          resumo: entry.resumo,
+          detalhes: entry.detalhes || {},
+        }),
+      });
+    } catch {
+      // não interrompe o fluxo principal caso auditoria ainda não esteja aplicada
+    }
+  };
+
+  const getSupabaseAnonKeyServer = () =>
+    (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+  const requireTeamAuth = async (
+    req: express.Request,
+    res: express.Response,
+    opts: {
+      requiredPerms?: string[];
+      requestedEmpresaId?: unknown;
+      allowWithoutServiceRole?: boolean;
+    } = {}
+  ): Promise<{
+    cfg: { url: string; serviceRoleKey: string; headers: Record<string, string> };
+    callerAuthId: string;
+    caller: Record<string, any>;
+    isSuperAdmin: boolean;
+    targetEmpresaId: string;
+  } | null> => {
+    const cfg = getSupabaseAdminConfig();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        serviceRoleMissing: true,
+        error:
+          'Chave administrativa SUPABASE_SERVICE_ROLE_KEY não configurada neste servidor. Configure as variáveis no ambiente de hospedagem.',
+      });
+      return null;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearer) {
+      res.status(401).json({ ok: false, error: 'Sessão não autenticada.' });
+      return null;
+    }
+
+    const anonKey = getSupabaseAnonKeyServer() || cfg.serviceRoleKey;
+    const userRes = await fetch(`${cfg.url}/auth/v1/user`, {
+      headers: { apikey: anonKey, Authorization: `Bearer ${bearer}` },
+    });
+    if (!userRes.ok) {
+      res.status(401).json({ ok: false, error: 'Token de sessão inválido ou expirado.' });
+      return null;
+    }
+    const authUser = (await userRes.json().catch(() => null)) as { id?: string } | null;
+    const callerAuthId = String(authUser?.id || '').trim();
+    if (!UUID_RE_PIN.test(callerAuthId)) {
+      res.status(401).json({ ok: false, error: 'Usuário autenticado inválido.' });
+      return null;
+    }
+
+    const uUrl = new URL(`${cfg.url}/rest/v1/usuarios_equipe`);
+    uUrl.searchParams.set('select', '*');
+    uUrl.searchParams.set('or', `(auth_user_id.eq.${callerAuthId},id.eq.${callerAuthId})`);
+    uUrl.searchParams.set('limit', '2');
+    const uRes = await fetch(uUrl.toString(), { headers: cfg.headers });
+    if (!uRes.ok) {
+      res.status(500).json({ ok: false, error: 'Não foi possível validar o perfil da equipe.' });
+      return null;
+    }
+    const rows = (await uRes.json().catch(() => [])) as Array<Record<string, any>>;
+    const caller = rows.find((r) => r.ativo === true) || rows[0];
+    if (!caller || caller.ativo !== true || caller.status_acesso === 'bloqueado' || caller.status_acesso === 'inativo') {
+      res.status(403).json({ ok: false, error: 'Sua conta está inativa ou bloqueada.' });
+      return null;
+    }
+
+    const isSuperAdmin = caller.is_super_admin === true;
+    const reqEmpRaw = String(opts.requestedEmpresaId || '').trim();
+    const callerEmpId = String(caller.empresa_id || '').trim();
+
+    let targetEmpresaId = callerEmpId;
+    if (reqEmpRaw && UUID_RE_PIN.test(reqEmpRaw)) {
+      if (!isSuperAdmin && callerEmpId && reqEmpRaw !== callerEmpId) {
+        res.status(403).json({ ok: false, error: 'Acesso negado para outra empresa.' });
+        return null;
+      }
+      targetEmpresaId = isSuperAdmin ? reqEmpRaw : callerEmpId;
+    }
+
+    if (!targetEmpresaId || !UUID_RE_PIN.test(targetEmpresaId)) {
+      res.status(400).json({ ok: false, error: 'Empresa ativa não identificada.' });
+      return null;
+    }
+
+    if (opts.requiredPerms && opts.requiredPerms.length > 0) {
+      const allowed = opts.requiredPerms.some((p) => memberHasServerPerm(caller, p));
+      if (!allowed) {
+        res.status(403).json({
+          ok: false,
+          error: 'Você não possui permissão para executar esta operação.',
+        });
+        return null;
+      }
+    }
+
+    return { cfg, callerAuthId, caller, isSuperAdmin, targetEmpresaId };
+  };
+
+  const buildGeminiStatusPayload = async (
+    cfg: { url: string; headers: Record<string, string> },
+    empresaId: string
+  ) => {
+    const envKey = (process.env.GEMINI_API_KEY || '').trim();
+    const envConfigured = Boolean(envKey);
+    const vaultAvailable = Boolean(getVaultMasterKey());
+
+    const gUrl = new URL(`${cfg.url}/rest/v1/empresa_integracoes_seguras`);
+    gUrl.searchParams.set('select', 'status,secret_hint,ultimo_teste_em,ultimo_teste_mensagem,encrypted_secret');
+    gUrl.searchParams.set('empresa_id', `eq.${empresaId}`);
+    gUrl.searchParams.set('provider', 'eq.gemini');
+    gUrl.searchParams.set('limit', '1');
+    const gRes = await fetch(gUrl.toString(), { headers: cfg.headers });
+
+    if (!gRes.ok) {
+      const errText = await gRes.text().catch(() => '');
+      return {
+        missingMigration: isMissingFase3MigrationText(errText),
+        status: envConfigured ? 'configurada' : 'nao_configurada',
+        source: envConfigured ? 'env' : 'none',
+        hint: envConfigured ? maskApiKeyHint(envKey) : null,
+        vaultConfigured: false,
+        vaultAvailable,
+        envConfigured,
+        lastTestedAt: null,
+        lastTestMessage: null,
+        hostingNote: !vaultAvailable
+          ? 'Defina INTEGRATIONS_ENCRYPTION_KEY no servidor para habilitar o cofre criptografado por empresa ou configure GEMINI_API_KEY diretamente nas variáveis de ambiente da hospedagem (ex.: Vercel / AI Studio).'
+          : undefined,
+      };
+    }
+
+    const row = ((await gRes.json().catch(() => [])) as Array<Record<string, any>>)?.[0];
+    const vaultConfigured = Boolean(row?.encrypted_secret);
+    const source: 'vault' | 'env' | 'none' = vaultConfigured
+      ? 'vault'
+      : envConfigured
+        ? 'env'
+        : 'none';
+    const effectiveStatus = vaultConfigured
+      ? (row?.status || 'configurada')
+      : envConfigured
+        ? (row?.status === 'funcionando' || row?.status === 'erro' ? row.status : 'configurada')
+        : 'nao_configurada';
+
+    return {
+      status: effectiveStatus,
+      source,
+      hint: vaultConfigured
+        ? row?.secret_hint || null
+        : envConfigured
+          ? maskApiKeyHint(envKey)
+          : null,
+      vaultConfigured,
+      vaultAvailable,
+      envConfigured,
+      lastTestedAt: row?.ultimo_teste_em || null,
+      lastTestMessage: row?.ultimo_teste_mensagem || null,
+      hostingNote: !vaultAvailable
+        ? 'Para salvar chaves por empresa com criptografia AES-256-GCM, defina INTEGRATIONS_ENCRYPTION_KEY no servidor. Em hospedagens como Vercel, variáveis globais também podem ser configuradas diretamente no painel de Environment Variables.'
+        : undefined,
+    };
+  };
+
+  // GET /api/integrations/gemini
+  app.get('/api/integrations/gemini', integrationLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['configuracoes.integracoes', 'configuracoes.visualizar'],
+      requestedEmpresaId: req.query.empresaId,
+    });
+    if (!auth) return;
+    try {
+      const data = await buildGeminiStatusPayload(auth.cfg, auth.targetEmpresaId);
+      res.json({ ok: true, data });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro ao consultar status da integração Gemini.' });
+    }
+  });
+
+  // PUT /api/integrations/gemini — Grava chave criptografada AES-256-GCM (nunca simula!)
+  app.put('/api/integrations/gemini', integrationLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['configuracoes.integracoes'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    const rawKey = String(req.body?.apiKey || '').trim();
+    if (!rawKey || rawKey.length < 20 || rawKey.length > 256 || /\s/.test(rawKey)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe uma chave de API Google Gemini válida (sem espaços).',
+      });
+      return;
+    }
+
+    const encrypted = encryptSecret(rawKey);
+    if (!encrypted) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'Cofre de integrações indisponível neste servidor: configure a variável INTEGRATIONS_ENCRYPTION_KEY (mínimo 16 caracteres) ou defina GEMINI_API_KEY diretamente nas variáveis de ambiente da hospedagem (Vercel / AI Studio). Nada foi salvo.',
+      });
+      return;
+    }
+
+    const hint = maskApiKeyHint(rawKey);
+    const nowIso = new Date().toISOString();
+
+    try {
+      const upsertRes = await fetch(`${auth.cfg.url}/rest/v1/empresa_integracoes_seguras?on_conflict=empresa_id,provider`, {
+        method: 'POST',
+        headers: {
+          ...auth.cfg.headers,
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          empresa_id: auth.targetEmpresaId,
+          provider: 'gemini',
+          encrypted_secret: encrypted,
+          secret_hint: hint,
+          status: 'configurada',
+          ultimo_teste_em: null,
+          ultimo_teste_mensagem: 'Chave salva. Clique em Testar conexão para validar.',
+          atualizado_por: auth.callerAuthId,
+          updated_at: nowIso,
+        }),
+      });
+      if (!upsertRes.ok) {
+        const errText = await upsertRes.text().catch(() => '');
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error:
+              'A tabela empresa_integracoes_seguras ainda não existe. Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql no Supabase SQL Editor.',
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Não foi possível gravar a integração no banco.' });
+        return;
+      }
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: 'integracao_gemini_atualizada',
+        resumo: `Configurou/substituiu a chave Google Gemini (${hint}).`,
+        detalhes: { provider: 'gemini', hint },
+      });
+
+      const status = await buildGeminiStatusPayload(auth.cfg, auth.targetEmpresaId);
+      res.json({ ok: true, data: status });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao salvar chave Gemini.' });
+    }
+  });
+
+  // DELETE /api/integrations/gemini — Remove chave do cofre da empresa
+  app.delete('/api/integrations/gemini', integrationLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['configuracoes.integracoes'],
+      requestedEmpresaId: req.query.empresaId,
+    });
+    if (!auth) return;
+
+    try {
+      const delUrl = new URL(`${auth.cfg.url}/rest/v1/empresa_integracoes_seguras`);
+      delUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      delUrl.searchParams.set('provider', 'eq.gemini');
+      const delRes = await fetch(delUrl.toString(), {
+        method: 'DELETE',
+        headers: auth.cfg.headers,
+      });
+      if (!delRes.ok) {
+        const errText = await delRes.text().catch(() => '');
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error:
+              'A tabela empresa_integracoes_seguras ainda não existe. Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql.',
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Não foi possível remover a configuração.' });
+        return;
+      }
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: 'integracao_gemini_removida',
+        resumo: 'Removeu a chave Google Gemini armazenada no cofre da empresa.',
+        detalhes: { provider: 'gemini' },
+      });
+
+      const status = await buildGeminiStatusPayload(auth.cfg, auth.targetEmpresaId);
+      res.json({ ok: true, data: status });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao remover integração Gemini.' });
+    }
+  });
+
+  // POST /api/integrations/gemini/test — Testa conexão real com Google Gemini pelo servidor
+  app.post('/api/integrations/gemini/test', integrationLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['configuracoes.integracoes', 'configuracoes.visualizar'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    try {
+      let activeKey = '';
+      let source: 'vault' | 'env' | 'none' = 'none';
+      const gUrl = new URL(`${auth.cfg.url}/rest/v1/empresa_integracoes_seguras`);
+      gUrl.searchParams.set('select', 'encrypted_secret,secret_hint');
+      gUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      gUrl.searchParams.set('provider', 'eq.gemini');
+      gUrl.searchParams.set('limit', '1');
+      const gRes = await fetch(gUrl.toString(), { headers: auth.cfg.headers });
+      if (gRes.ok) {
+        const row = ((await gRes.json().catch(() => [])) as Array<{ encrypted_secret?: string }>)?.[0];
+        const decrypted = decryptSecret(row?.encrypted_secret);
+        if (decrypted) {
+          activeKey = decrypted;
+          source = 'vault';
+        }
+      }
+      if (!activeKey) {
+        const envKey = (process.env.GEMINI_API_KEY || '').trim();
+        if (envKey) {
+          activeKey = envKey;
+          source = 'env';
+        }
+      }
+
+      if (!activeKey) {
+        res.status(400).json({
+          ok: false,
+          error: 'Nenhuma chave GEMINI_API_KEY configurada no cofre da empresa ou no ambiente do servidor.',
+        });
+        return;
+      }
+
+      let working = false;
+      let message = '';
+      try {
+        const ai = new GoogleGenAI({
+          apiKey: activeKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const check = await ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: [{ type: 'user_input', content: [{ type: 'text', text: 'Responda apenas: OK' }] }],
+          store: false,
+        });
+        working = Boolean(check.output_text?.trim());
+        message = working
+          ? `Conexão validada com sucesso (${source === 'vault' ? 'chave da empresa' : 'chave global do servidor'}).`
+          : 'O Gemini respondeu sem conteúdo.';
+      } catch (err: any) {
+        working = false;
+        const code = Number(err?.status || 0);
+        message =
+          code === 401 || code === 403
+            ? 'Chave de API inválida ou sem permissão.'
+            : code === 429
+              ? 'Limite de requisições atingido no provedor Gemini.'
+              : 'Falha ao validar a conexão com o Google Gemini.';
+      }
+
+      const nowIso = new Date().toISOString();
+      if (source === 'vault') {
+        const updUrl = new URL(`${auth.cfg.url}/rest/v1/empresa_integracoes_seguras`);
+        updUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+        updUrl.searchParams.set('provider', 'eq.gemini');
+        await fetch(updUrl.toString(), {
+          method: 'PATCH',
+          headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            status: working ? 'funcionando' : 'erro',
+            ultimo_teste_em: nowIso,
+            ultimo_teste_mensagem: message,
+            updated_at: nowIso,
+          }),
+        }).catch(() => {});
+      }
+
+      const status = await buildGeminiStatusPayload(auth.cfg, auth.targetEmpresaId);
+      status.status = working ? 'funcionando' : 'erro';
+      status.lastTestedAt = nowIso;
+      status.lastTestMessage = message;
+
+      res.json({ ok: true, data: { working, message, status } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao testar conexão Gemini.' });
+    }
+  });
+
+  // GET /api/team/overview — Lista funcionários + Auth last_sign_in_at + modelos de perfil
+  app.get('/api/team/overview', teamLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.visualizar'],
+      requestedEmpresaId: req.query.empresaId,
+    });
+    if (!auth) return;
+
+    try {
+      const mUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      mUrl.searchParams.set('select', '*');
+      mUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      mUrl.searchParams.set('order', 'ativo.desc,nome.asc');
+      const mRes = await fetch(mUrl.toString(), { headers: auth.cfg.headers });
+      if (!mRes.ok) {
+        res.status(500).json({ ok: false, error: 'Não foi possível carregar os funcionários.' });
+        return;
+      }
+      const rawMembers = (await mRes.json().catch(() => [])) as Array<Record<string, any>>;
+
+      // Consulta last_sign_in_at via Supabase Auth Admin API (somente leitura, sem senhas)
+      const authMetaById = new Map<string, { last_sign_in_at: string | null }>();
+      let authApiAvailable = false;
+      try {
+        const listRes = await fetch(`${auth.cfg.url}/auth/v1/admin/users?page=1&per_page=1000`, {
+          headers: auth.cfg.headers,
+        });
+        if (listRes.ok) {
+          authApiAvailable = true;
+          const listJson = (await listRes.json().catch(() => null)) as {
+            users?: Array<{ id?: string; last_sign_in_at?: string | null }>;
+          } | null;
+          for (const u of listJson?.users || []) {
+            if (u.id) authMetaById.set(u.id, { last_sign_in_at: u.last_sign_in_at || null });
+          }
+        }
+      } catch {
+        // segue sem metadados opcionais do Auth
+      }
+
+      const members = rawMembers.map((m) => ({
+        id: String(m.id),
+        auth_user_id: m.auth_user_id ? String(m.auth_user_id) : null,
+        empresa_id: String(m.empresa_id || auth.targetEmpresaId),
+        nome: String(m.nome || ''),
+        email: String(m.email || ''),
+        telefone: m.telefone ? String(m.telefone) : null,
+        perfil: m.perfil === 'admin' || m.perfil === 'entregador' ? m.perfil : 'vendedor',
+        cargo: m.cargo ? String(m.cargo) : m.perfil === 'admin' ? 'Administrador' : m.perfil === 'entregador' ? 'Entregador' : 'Vendedor',
+        ativo: m.ativo !== false,
+        status_acesso:
+          m.status_acesso === 'bloqueado' || m.status_acesso === 'inativo' || m.status_acesso === 'ativo'
+            ? m.status_acesso
+            : m.ativo === false
+              ? 'inativo'
+              : 'ativo',
+        observacoes_admin: m.observacoes_admin ? String(m.observacoes_admin) : null,
+        trocar_senha_primeiro_acesso: Boolean(m.trocar_senha_primeiro_acesso),
+        ultimo_acesso_em: m.ultimo_acesso_em ? String(m.ultimo_acesso_em) : null,
+        auth_last_sign_in_at:
+          m.auth_user_id && authMetaById.has(String(m.auth_user_id))
+            ? authMetaById.get(String(m.auth_user_id))?.last_sign_in_at || null
+            : null,
+        bloqueado_em: m.bloqueado_em ? String(m.bloqueado_em) : null,
+        bloqueado_motivo: m.bloqueado_motivo ? String(m.bloqueado_motivo) : null,
+        perfil_modelo_id: m.perfil_modelo_id ? String(m.perfil_modelo_id) : null,
+        permissoes_granulares: m.permissoes_granulares && typeof m.permissoes_granulares === 'object' ? m.permissoes_granulares : {},
+        created_at: String(m.created_at || ''),
+        is_super_admin: Boolean(m.is_super_admin),
+      }));
+
+      let roleTemplates: any[] = [];
+      const rUrl = new URL(`${auth.cfg.url}/rest/v1/equipe_perfis_modelo`);
+      rUrl.searchParams.set('select', '*');
+      rUrl.searchParams.set('or', `(empresa_id.is.null,empresa_id.eq.${auth.targetEmpresaId})`);
+      rUrl.searchParams.set('order', 'sistema.desc,nome.asc');
+      const rRes = await fetch(rUrl.toString(), { headers: auth.cfg.headers });
+      if (rRes.ok) {
+        roleTemplates = (await rRes.json().catch(() => [])) as any[];
+      }
+
+      res.json({
+        ok: true,
+        data: {
+          empresaId: auth.targetEmpresaId,
+          members,
+          roleTemplates,
+          authApiAvailable,
+        },
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao carregar equipe.' });
+    }
+  });
+
+  // POST /api/team/members — Cadastrar novo funcionário via Supabase Auth Admin API
+  app.post('/api/team/members', teamLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.cadastrar'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    const body = req.body ?? {};
+    const cleanNome = String(body.nome || '').trim().slice(0, 120);
+    const cleanEmail = String(body.email || '').trim().toLowerCase().slice(0, 180);
+    const cleanTel = body.telefone ? String(body.telefone).trim().slice(0, 40) : null;
+    const cleanCargo = String(body.cargo || '').trim().slice(0, 80) || 'Vendedor';
+    const perfil = body.perfil === 'admin' || body.perfil === 'entregador' ? body.perfil : 'vendedor';
+    const statusAcesso =
+      body.status_acesso === 'inativo' || body.status_acesso === 'bloqueado'
+        ? body.status_acesso
+        : 'ativo';
+    const cleanObs = body.observacoes_admin ? String(body.observacoes_admin).trim().slice(0, 600) : null;
+    const credentialMode = body.credentialMode === 'invite' ? 'invite' : 'password';
+    const initialPassword = String(body.initialPassword || '');
+    const forcePasswordChange = body.forcePasswordChange !== false;
+    const granular = sanitizeGranularPerms(body.permissoes_granulares);
+    const legacyCols = granularToLegacyColumns(granular);
+
+    if (cleanNome.length < 2) {
+      res.status(400).json({ ok: false, error: 'Informe o nome completo do funcionário.' });
+      return;
+    }
+    if (!EMAIL_RE_PIN.test(cleanEmail)) {
+      res.status(400).json({ ok: false, error: 'Informe um e-mail válido.' });
+      return;
+    }
+    if (credentialMode === 'password' && (initialPassword.length < 8 || initialPassword.length > 128)) {
+      res.status(400).json({
+        ok: false,
+        error: 'A senha inicial deve ter entre 8 e 128 caracteres.',
+      });
+      return;
+    }
+
+    let createdAuthId: string | null = null;
+    try {
+      let inviteSent = false;
+      if (credentialMode === 'invite') {
+        const invRes = await fetch(`${auth.cfg.url}/auth/v1/invite`, {
+          method: 'POST',
+          headers: auth.cfg.headers,
+          body: JSON.stringify({
+            email: cleanEmail,
+            data: { nome: cleanNome, empresa_id: auth.targetEmpresaId },
+          }),
+        });
+        if (!invRes.ok) {
+          const errText = await invRes.text().catch(() => '');
+          res.status(invRes.status === 422 ? 409 : 500).json({
+            ok: false,
+            error: /already|exists/i.test(errText)
+              ? 'Já existe um usuário com este e-mail no sistema de autenticação.'
+              : 'Não foi possível enviar o convite por e-mail.',
+          });
+          return;
+        }
+        const invJson = (await invRes.json().catch(() => null)) as { id?: string } | null;
+        createdAuthId = invJson?.id || null;
+        inviteSent = true;
+      } else {
+        const createAuthRes = await fetch(`${auth.cfg.url}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: auth.cfg.headers,
+          body: JSON.stringify({
+            email: cleanEmail,
+            password: initialPassword,
+            email_confirm: true,
+            ban_duration: statusAcesso === 'ativo' ? 'none' : '876600h',
+            user_metadata: { nome: cleanNome, empresa_id: auth.targetEmpresaId },
+          }),
+        });
+        if (!createAuthRes.ok) {
+          const errText = await createAuthRes.text().catch(() => '');
+          res.status(createAuthRes.status === 422 ? 409 : 500).json({
+            ok: false,
+            error: /already|exists/i.test(errText)
+              ? 'Já existe um usuário com este e-mail no sistema de autenticação.'
+              : 'Não foi possível criar a credencial no Supabase Auth.',
+          });
+          return;
+        }
+        const authJson = (await createAuthRes.json().catch(() => null)) as { id?: string } | null;
+        createdAuthId = authJson?.id || null;
+      }
+
+      if (!createdAuthId || !UUID_RE_PIN.test(createdAuthId)) {
+        res.status(500).json({ ok: false, error: 'Falha ao obter identificador do usuário criado.' });
+        return;
+      }
+
+      const fullRow: Record<string, any> = {
+        id: createdAuthId,
+        auth_user_id: createdAuthId,
+        empresa_id: auth.targetEmpresaId,
+        nome: cleanNome,
+        email: cleanEmail,
+        telefone: cleanTel,
+        perfil,
+        cargo: cleanCargo,
+        ativo: statusAcesso === 'ativo',
+        status_acesso: statusAcesso,
+        observacoes_admin: cleanObs,
+        trocar_senha_primeiro_acesso: forcePasswordChange,
+        permissoes_granulares: granular,
+        perfil_modelo_id:
+          body.perfil_modelo_id && UUID_RE_PIN.test(String(body.perfil_modelo_id))
+            ? String(body.perfil_modelo_id)
+            : null,
+        ...legacyCols,
+      };
+
+      const insRes = await fetch(`${auth.cfg.url}/rest/v1/usuarios_equipe`, {
+        method: 'POST',
+        headers: { ...auth.cfg.headers, Prefer: 'return=representation' },
+        body: JSON.stringify(fullRow),
+      });
+
+      if (!insRes.ok) {
+        const errText = await insRes.text().catch(() => '');
+        // Rollback compensatório no Auth caso a inserção na tabela falhe
+        await fetch(`${auth.cfg.url}/auth/v1/admin/users/${createdAuthId}`, {
+          method: 'DELETE',
+          headers: auth.cfg.headers,
+        }).catch(() => {});
+
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error:
+              'Colunas novas de usuarios_equipe ainda não aplicadas. Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql no Supabase SQL Editor.',
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Não foi possível salvar o funcionário na equipe.' });
+        return;
+      }
+
+      const member = ((await insRes.json().catch(() => [])) as Array<any>)?.[0];
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: member?.id || createdAuthId,
+        usuarioAlvoNome: cleanNome,
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: 'funcionario_cadastrado',
+        resumo: `Cadastrou ${cleanNome} (${cleanCargo}) via ${credentialMode === 'invite' ? 'convite por e-mail' : 'senha inicial segura'}.`,
+        detalhes: { cargo: cleanCargo, perfil, status_acesso: statusAcesso, credentialMode },
+      });
+
+      res.status(201).json({ ok: true, data: { member, inviteSent } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao cadastrar funcionário.' });
+    }
+  });
+
+  // PUT /api/team/members/:id — Editar dados e cargo do funcionário
+  app.put('/api/team/members/:id', teamLimiter, async (req, res) => {
+    const memberId = String(req.params.id || '');
+    if (!UUID_RE_PIN.test(memberId)) {
+      res.status(400).json({ ok: false, error: 'Identificador de funcionário inválido.' });
+      return;
+    }
+
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.editar'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    try {
+      const targetUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      targetUrl.searchParams.set('select', '*');
+      targetUrl.searchParams.set('id', `eq.${memberId}`);
+      targetUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      targetUrl.searchParams.set('limit', '1');
+      const targetRes = await fetch(targetUrl.toString(), { headers: auth.cfg.headers });
+      const target = ((await targetRes.json().catch(() => [])) as Array<Record<string, any>>)?.[0];
+      if (!target) {
+        res.status(404).json({ ok: false, error: 'Funcionário não encontrado nesta empresa.' });
+        return;
+      }
+      if (target.is_super_admin === true && !auth.isSuperAdmin) {
+        res.status(403).json({ ok: false, error: 'Apenas superadministrador pode editar este usuário.' });
+        return;
+      }
+
+      const body = req.body ?? {};
+      const cleanNome = String(body.nome || '').trim().slice(0, 120);
+      const cleanEmail = String(body.email || '').trim().toLowerCase().slice(0, 180);
+      const cleanTel = body.telefone ? String(body.telefone).trim().slice(0, 40) : null;
+      const cleanCargo = String(body.cargo || '').trim().slice(0, 80) || target.cargo || 'Vendedor';
+      const nextPerfil = body.perfil === 'admin' || body.perfil === 'entregador' ? body.perfil : 'vendedor';
+      const cleanObs = body.observacoes_admin !== undefined ? String(body.observacoes_admin || '').trim().slice(0, 600) || null : target.observacoes_admin;
+
+      if (cleanNome.length < 2 || !EMAIL_RE_PIN.test(cleanEmail)) {
+        res.status(400).json({ ok: false, error: 'Informe nome e e-mail válidos.' });
+        return;
+      }
+
+      if (target.auth_user_id && cleanEmail !== String(target.email || '').toLowerCase()) {
+        const updAuth = await fetch(`${auth.cfg.url}/auth/v1/admin/users/${target.auth_user_id}`, {
+          method: 'PUT',
+          headers: auth.cfg.headers,
+          body: JSON.stringify({ email: cleanEmail, email_confirm: true }),
+        });
+        if (!updAuth.ok) {
+          res.status(409).json({ ok: false, error: 'Não foi possível atualizar o e-mail no login.' });
+          return;
+        }
+      }
+
+      const patchUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      patchUrl.searchParams.set('id', `eq.${memberId}`);
+      patchUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      const patchRes = await fetch(patchUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=representation' },
+        body: JSON.stringify({
+          nome: cleanNome,
+          email: cleanEmail,
+          telefone: cleanTel,
+          cargo: cleanCargo,
+          perfil: nextPerfil,
+          observacoes_admin: cleanObs,
+        }),
+      });
+      if (!patchRes.ok) {
+        const errText = await patchRes.text().catch(() => '');
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error: 'Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql antes de salvar cargos.',
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Não foi possível atualizar o funcionário.' });
+        return;
+      }
+
+      const updated = ((await patchRes.json().catch(() => [])) as Array<any>)?.[0];
+      const cargoMudou = target.cargo !== cleanCargo || target.perfil !== nextPerfil;
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: memberId,
+        usuarioAlvoNome: cleanNome,
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: cargoMudou ? 'cargo_alterado' : 'funcionario_editado',
+        resumo: cargoMudou
+          ? `Alterou cargo/perfil de ${cleanNome}: ${target.cargo || target.perfil} → ${cleanCargo}.`
+          : `Atualizou os dados cadastrais de ${cleanNome}.`,
+        detalhes: {
+          cargo_anterior: target.cargo || target.perfil,
+          cargo_novo: cleanCargo,
+          perfil_anterior: target.perfil,
+          perfil_novo: nextPerfil,
+        },
+      });
+
+      res.json({ ok: true, data: { member: updated } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao atualizar funcionário.' });
+    }
+  });
+
+  // PUT /api/team/members/:id/permissions — Atualiza permissões granulares e espelha flags legadas
+  app.put('/api/team/members/:id/permissions', teamLimiter, async (req, res) => {
+    const memberId = String(req.params.id || '');
+    if (!UUID_RE_PIN.test(memberId)) {
+      res.status(400).json({ ok: false, error: 'Identificador inválido.' });
+      return;
+    }
+
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.permissoes'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    try {
+      const targetUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      targetUrl.searchParams.set('select', 'id,nome,perfil,is_super_admin,permissoes_granulares');
+      targetUrl.searchParams.set('id', `eq.${memberId}`);
+      targetUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      targetUrl.searchParams.set('limit', '1');
+      const targetRes = await fetch(targetUrl.toString(), { headers: auth.cfg.headers });
+      const target = ((await targetRes.json().catch(() => [])) as Array<Record<string, any>>)?.[0];
+      if (!target) {
+        res.status(404).json({ ok: false, error: 'Funcionário não encontrado nesta empresa.' });
+        return;
+      }
+      if (target.is_super_admin === true && !auth.isSuperAdmin) {
+        res.status(403).json({ ok: false, error: 'Permissões de superadministrador são protegidas.' });
+        return;
+      }
+
+      const granular = sanitizeGranularPerms(req.body?.permissoes_granulares);
+      const legacyCols = granularToLegacyColumns(granular);
+      const patchPayload: Record<string, any> = {
+        permissoes_granulares: granular,
+        ...legacyCols,
+      };
+      if (req.body?.cargo) patchPayload.cargo = String(req.body.cargo).trim().slice(0, 80);
+      if (req.body?.perfil && ['admin', 'vendedor', 'entregador'].includes(String(req.body.perfil))) {
+        patchPayload.perfil = String(req.body.perfil);
+      }
+      if (req.body?.perfil_modelo_id && UUID_RE_PIN.test(String(req.body.perfil_modelo_id))) {
+        patchPayload.perfil_modelo_id = String(req.body.perfil_modelo_id);
+      }
+
+      const patchUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      patchUrl.searchParams.set('id', `eq.${memberId}`);
+      patchUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      const patchRes = await fetch(patchUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=representation' },
+        body: JSON.stringify(patchPayload),
+      });
+      if (!patchRes.ok) {
+        const errText = await patchRes.text().catch(() => '');
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error: 'Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql para gravar permissões granulares.',
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Não foi possível salvar permissões.' });
+        return;
+      }
+
+      const updated = ((await patchRes.json().catch(() => [])) as Array<any>)?.[0];
+      const prevPerms = (target.permissoes_granulares || {}) as Record<string, boolean>;
+      const changedKeys = Object.keys(granular).filter((k) => Boolean(prevPerms[k]) !== Boolean(granular[k]));
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: memberId,
+        usuarioAlvoNome: String(target.nome || ''),
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: 'permissoes_alteradas',
+        resumo: `Alterou ${changedKeys.length} permissão(ões) individual(is) de ${target.nome}.`,
+        detalhes: { alteradas: changedKeys.slice(0, 60) },
+      });
+
+      res.json({ ok: true, data: { member: updated } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao salvar permissões.' });
+    }
+  });
+
+  // POST /api/team/members/:id/status — Bloquear, desativar ou reativar funcionário (+ ban no Auth)
+  app.post('/api/team/members/:id/status', teamLimiter, async (req, res) => {
+    const memberId = String(req.params.id || '');
+    if (!UUID_RE_PIN.test(memberId)) {
+      res.status(400).json({ ok: false, error: 'Identificador inválido.' });
+      return;
+    }
+
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.bloquear'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    const nextStatus =
+      req.body?.status_acesso === 'bloqueado' || req.body?.status_acesso === 'inativo'
+        ? req.body.status_acesso
+        : 'ativo';
+    const motivo = req.body?.motivo ? String(req.body.motivo).trim().slice(0, 240) : null;
+
+    try {
+      const targetUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      targetUrl.searchParams.set('select', 'id,auth_user_id,nome,is_super_admin,status_acesso,ativo');
+      targetUrl.searchParams.set('id', `eq.${memberId}`);
+      targetUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      targetUrl.searchParams.set('limit', '1');
+      const targetRes = await fetch(targetUrl.toString(), { headers: auth.cfg.headers });
+      const target = ((await targetRes.json().catch(() => [])) as Array<Record<string, any>>)?.[0];
+      if (!target) {
+        res.status(404).json({ ok: false, error: 'Funcionário não encontrado nesta empresa.' });
+        return;
+      }
+      if (target.is_super_admin === true && !auth.isSuperAdmin) {
+        res.status(403).json({ ok: false, error: 'Não é permitido bloquear um superadministrador.' });
+        return;
+      }
+      if (target.id === auth.caller.id && nextStatus !== 'ativo') {
+        res.status(400).json({ ok: false, error: 'Você não pode bloquear ou desativar o próprio acesso.' });
+        return;
+      }
+
+      let authBanUpdated = false;
+      if (target.auth_user_id) {
+        const banRes = await fetch(`${auth.cfg.url}/auth/v1/admin/users/${target.auth_user_id}`, {
+          method: 'PUT',
+          headers: auth.cfg.headers,
+          body: JSON.stringify({
+            ban_duration: nextStatus === 'ativo' ? 'none' : '876600h',
+          }),
+        });
+        authBanUpdated = banRes.ok;
+      }
+
+      const nowIso = new Date().toISOString();
+      const patchUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      patchUrl.searchParams.set('id', `eq.${memberId}`);
+      patchUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      const patchRes = await fetch(patchUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=representation' },
+        body: JSON.stringify({
+          ativo: nextStatus === 'ativo',
+          status_acesso: nextStatus,
+          bloqueado_em: nextStatus === 'bloqueado' ? nowIso : null,
+          bloqueado_por: nextStatus === 'bloqueado' ? auth.callerAuthId : null,
+          bloqueado_motivo: nextStatus === 'ativo' ? null : motivo,
+        }),
+      });
+      if (!patchRes.ok) {
+        res.status(500).json({ ok: false, error: 'Não foi possível alterar o status do funcionário.' });
+        return;
+      }
+      const updated = ((await patchRes.json().catch(() => [])) as Array<any>)?.[0];
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: memberId,
+        usuarioAlvoNome: String(target.nome || ''),
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: nextStatus === 'ativo' ? 'acesso_reativado' : nextStatus === 'bloqueado' ? 'acesso_bloqueado' : 'acesso_inativado',
+        resumo:
+          nextStatus === 'ativo'
+            ? `Reativou o acesso de ${target.nome}.`
+            : `${nextStatus === 'bloqueado' ? 'Bloqueou' : 'Desativou'} o acesso de ${target.nome}${motivo ? ` (${motivo})` : ''}.`,
+        detalhes: { status_anterior: target.status_acesso, status_novo: nextStatus, motivo, authBanUpdated },
+      });
+
+      res.json({ ok: true, data: { member: updated, authBanUpdated } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao atualizar status.' });
+    }
+  });
+
+  // POST /api/team/members/:id/credentials — Redefinir senha, senha temporária ou revogar sessões
+  app.post('/api/team/members/:id/credentials', teamLimiter, async (req, res) => {
+    const memberId = String(req.params.id || '');
+    if (!UUID_RE_PIN.test(memberId)) {
+      res.status(400).json({ ok: false, error: 'Identificador inválido.' });
+      return;
+    }
+
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.redefinir_credenciais'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    const mode = String(req.body?.mode || '');
+    if (!['reset_email', 'temp_password', 'revoke_sessions'].includes(mode)) {
+      res.status(400).json({ ok: false, error: 'Ação de credencial inválida.' });
+      return;
+    }
+
+    try {
+      const targetUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      targetUrl.searchParams.set('select', 'id,auth_user_id,nome,email,is_super_admin');
+      targetUrl.searchParams.set('id', `eq.${memberId}`);
+      targetUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      targetUrl.searchParams.set('limit', '1');
+      const targetRes = await fetch(targetUrl.toString(), { headers: auth.cfg.headers });
+      const target = ((await targetRes.json().catch(() => [])) as Array<Record<string, any>>)?.[0];
+      if (!target) {
+        res.status(404).json({ ok: false, error: 'Funcionário não encontrado nesta empresa.' });
+        return;
+      }
+      if (target.is_super_admin === true && !auth.isSuperAdmin) {
+        res.status(403).json({ ok: false, error: 'Apenas superadministrador pode alterar estas credenciais.' });
+        return;
+      }
+      if (!target.auth_user_id) {
+        res.status(400).json({ ok: false, error: 'Este funcionário ainda não possui vínculo com o Supabase Auth.' });
+        return;
+      }
+
+      let message = '';
+      if (mode === 'reset_email') {
+        const anonKey = getSupabaseAnonKeyServer() || auth.cfg.serviceRoleKey;
+        const recRes = await fetch(`${auth.cfg.url}/auth/v1/recover`, {
+          method: 'POST',
+          headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: target.email }),
+        });
+        if (!recRes.ok) {
+          res.status(500).json({ ok: false, error: 'Não foi possível enviar o e-mail de redefinição.' });
+          return;
+        }
+        message = 'E-mail de redefinição de senha enviado com sucesso.';
+      } else if (mode === 'temp_password') {
+        const tempPassword = String(req.body?.tempPassword || '');
+        if (tempPassword.length < 8 || tempPassword.length > 128) {
+          res.status(400).json({ ok: false, error: 'A senha temporária deve ter entre 8 e 128 caracteres.' });
+          return;
+        }
+        const updRes = await fetch(`${auth.cfg.url}/auth/v1/admin/users/${target.auth_user_id}`, {
+          method: 'PUT',
+          headers: auth.cfg.headers,
+          body: JSON.stringify({ password: tempPassword }),
+        });
+        if (!updRes.ok) {
+          res.status(500).json({ ok: false, error: 'Não foi possível definir a senha temporária.' });
+          return;
+        }
+        if (req.body?.forcePasswordChange !== false) {
+          const pUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+          pUrl.searchParams.set('id', `eq.${memberId}`);
+          pUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+          await fetch(pUrl.toString(), {
+            method: 'PATCH',
+            headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+            body: JSON.stringify({ trocar_senha_primeiro_acesso: true }),
+          }).catch(() => {});
+        }
+        message = 'Senha temporária definida. A troca será exigida no próximo acesso.';
+      } else {
+        // revoke_sessions: invalida sessões via ban rápido + desban ou logout admin
+        const logoutRes = await fetch(`${auth.cfg.url}/auth/v1/admin/users/${target.auth_user_id}/logout`, {
+          method: 'POST',
+          headers: auth.cfg.headers,
+        });
+        if (!logoutRes.ok) {
+          res.status(500).json({ ok: false, error: 'Não foi possível revogar as sessões ativas.' });
+          return;
+        }
+        message = 'Sessões ativas do funcionário encerradas.';
+      }
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: memberId,
+        usuarioAlvoNome: String(target.nome || ''),
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao:
+          mode === 'reset_email'
+            ? 'credencial_reset_email'
+            : mode === 'temp_password'
+              ? 'credencial_senha_temporaria'
+              : 'sessoes_revogadas',
+        resumo:
+          mode === 'reset_email'
+            ? `Enviou link de redefinição de senha para ${target.nome}.`
+            : mode === 'temp_password'
+              ? `Definiu senha temporária segura para ${target.nome} (nunca registrada em auditoria).`
+              : `Revogou todas as sessões ativas de ${target.nome}.`,
+        detalhes: { mode },
+      });
+
+      res.json({ ok: true, data: { message } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao gerenciar credenciais.' });
+    }
+  });
+
+  // POST /api/team/roles — Criar ou atualizar perfil/modelo personalizado da empresa
+  app.post('/api/team/roles', teamLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.permissoes'],
+      requestedEmpresaId: req.body?.empresaId,
+    });
+    if (!auth) return;
+
+    const cleanNome = String(req.body?.nome || '').trim().slice(0, 60);
+    const cleanDesc = String(req.body?.descricao || '').trim().slice(0, 200) || null;
+    const perfilBase = ['admin', 'vendedor', 'entregador'].includes(String(req.body?.perfil_base))
+      ? String(req.body.perfil_base)
+      : 'vendedor';
+    const codigo = cleanNome
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 48);
+    const perms = sanitizeGranularPerms(req.body?.permissoes);
+
+    if (cleanNome.length < 2 || !codigo) {
+      res.status(400).json({ ok: false, error: 'Informe um nome válido para o perfil.' });
+      return;
+    }
+
+    try {
+      const roleRes = await fetch(`${auth.cfg.url}/rest/v1/equipe_perfis_modelo`, {
+        method: 'POST',
+        headers: { ...auth.cfg.headers, Prefer: 'return=representation' },
+        body: JSON.stringify({
+          empresa_id: auth.targetEmpresaId,
+          codigo,
+          nome: cleanNome,
+          descricao: cleanDesc,
+          perfil_base: perfilBase,
+          sistema: false,
+          permissoes: perms,
+          ativo: true,
+        }),
+      });
+      if (!roleRes.ok) {
+        const errText = await roleRes.text().catch(() => '');
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error: 'Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql para criar perfis personalizados.',
+          });
+          return;
+        }
+        res.status(roleRes.status === 409 ? 409 : 500).json({
+          ok: false,
+          error: roleRes.status === 409 ? 'Já existe um perfil com este nome nesta empresa.' : 'Não foi possível salvar o perfil.',
+        });
+        return;
+      }
+
+      const role = ((await roleRes.json().catch(() => [])) as Array<any>)?.[0];
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        autorId: auth.callerAuthId,
+        autorNome: String(auth.caller.nome || 'Administrador'),
+        acao: 'perfil_modelo_criado',
+        resumo: `Criou o perfil personalizado "${cleanNome}".`,
+        detalhes: { codigo, perfil_base: perfilBase },
+      });
+
+      res.status(201).json({ ok: true, data: { role } });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao criar perfil.' });
+    }
+  });
+
+  // GET /api/team/audit — Histórico imutável de auditoria da equipe
+  app.get('/api/team/audit', teamLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {
+      requiredPerms: ['equipe.visualizar'],
+      requestedEmpresaId: req.query.empresaId,
+    });
+    if (!auth) return;
+
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+    try {
+      const aUrl = new URL(`${auth.cfg.url}/rest/v1/equipe_auditoria`);
+      aUrl.searchParams.set('select', '*');
+      aUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      aUrl.searchParams.set('order', 'created_at.desc');
+      aUrl.searchParams.set('limit', String(limit));
+      const aRes = await fetch(aUrl.toString(), { headers: auth.cfg.headers });
+      if (!aRes.ok) {
+        const errText = await aRes.text().catch(() => '');
+        if (isMissingFase3MigrationText(errText)) {
+          res.status(503).json({
+            ok: false,
+            missingMigration: true,
+            error: 'Execute supabase_migracao_fase3_integracoes_equipe_rbac.sql para consultar o histórico de auditoria.',
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, error: 'Não foi possível carregar a auditoria.' });
+        return;
+      }
+      const data = await aRes.json().catch(() => []);
+      res.json({ ok: true, data: Array.isArray(data) ? data : [] });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao consultar auditoria.' });
+    }
+  });
+
+
+  // POST /api/team/self-password — Alteração de senha pelo próprio funcionário (com verificação da senha atual)
+  app.post('/api/team/self-password', teamLimiter, async (req, res) => {
+    const auth = await requireTeamAuth(req, res, {});
+    if (!auth) return;
+
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ ok: false, error: 'Informe a senha atual e a nova senha.' });
+      return;
+    }
+    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      res.status(400).json({
+        ok: false,
+        error: 'A nova senha deve ter pelo menos 8 caracteres, com letras e números.',
+      });
+      return;
+    }
+    if (currentPassword === newPassword) {
+      res.status(400).json({ ok: false, error: 'A nova senha deve ser diferente da senha atual.' });
+      return;
+    }
+
+    const callerEmail = String(auth.caller.email || '').trim().toLowerCase();
+    const anonKey = getSupabaseAnonKeyServer();
+    if (!callerEmail || !anonKey) {
+      res.status(503).json({
+        ok: false,
+        error: 'Configuração de autenticação incompleta neste servidor para validar a senha atual.',
+      });
+      return;
+    }
+
+    try {
+      const verifyRes = await fetch(`${auth.cfg.url}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: {
+          apikey: anonKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: callerEmail, password: currentPassword }),
+      });
+      if (!verifyRes.ok) {
+        res.status(401).json({ ok: false, error: 'Senha atual incorreta.' });
+        return;
+      }
+
+      const updRes = await fetch(`${auth.cfg.url}/auth/v1/admin/users/${encodeURIComponent(auth.callerAuthId)}`, {
+        method: 'PUT',
+        headers: auth.cfg.headers,
+        body: JSON.stringify({ password: newPassword }),
+      });
+      if (!updRes.ok) {
+        res.status(500).json({ ok: false, error: 'Não foi possível atualizar sua senha agora.' });
+        return;
+      }
+
+      const dbUrl = new URL(`${auth.cfg.url}/rest/v1/usuarios_equipe`);
+      dbUrl.searchParams.set('id', `eq.${String(auth.caller.id)}`);
+      dbUrl.searchParams.set('empresa_id', `eq.${auth.targetEmpresaId}`);
+      await fetch(dbUrl.toString(), {
+        method: 'PATCH',
+        headers: { ...auth.cfg.headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({ trocar_senha_primeiro_acesso: false }),
+      });
+
+      await recordTeamAudit(auth.cfg, {
+        empresaId: auth.targetEmpresaId,
+        usuarioAlvoId: String(auth.caller.id || '') || null,
+        usuarioAlvoNome: String(auth.caller.nome || callerEmail),
+        autorId: String(auth.caller.id || '') || null,
+        autorNome: String(auth.caller.nome || callerEmail),
+        acao: 'senha_alterada_propria',
+        resumo: 'Funcionário alterou a própria senha após confirmar a credencial atual.',
+        detalhes: {},
+      });
+
+      res.json({ ok: true, message: 'Sua senha foi atualizada com sucesso.' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Erro interno ao atualizar a senha.' });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

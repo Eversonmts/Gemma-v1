@@ -111,6 +111,16 @@ export interface UsuarioEquipe {
   empresa_id?: string | null;
   is_super_admin?: boolean | null;
   trocar_senha_primeiro_acesso?: boolean | null;
+  // Módulo 2/3 — RBAC granular e controle de acesso
+  cargo?: string | null;
+  status_acesso?: 'ativo' | 'inativo' | 'bloqueado' | null;
+  observacoes_admin?: string | null;
+  ultimo_acesso_em?: string | null;
+  bloqueado_em?: string | null;
+  bloqueado_por?: string | null;
+  bloqueado_motivo?: string | null;
+  permissoes_granulares?: Record<string, boolean> | null;
+  perfil_modelo_id?: string | null;
 }
 
 export interface Cliente {

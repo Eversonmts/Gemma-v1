@@ -18,6 +18,7 @@ import {
   ExternalLink,
   HelpCircle,
   Home,
+  KeyRound,
   LogOut,
   Menu,
   MessageCircle,
@@ -2406,10 +2407,28 @@ export default function App() {
           onClick: () => setActiveTab('agente_ia'),
         },
         {
+          id: 'cfg-rbac-equipe',
+          label: 'Equipe e Permissões',
+          icon: ShieldCheck,
+          dividerBefore: true,
+          active:
+            activeTab === 'configuracoes' &&
+            settingsTabState.tab === 'equipe',
+          onClick: () => navigateSettingsSub('equipe'),
+        },
+        {
+          id: 'cfg-integracoes',
+          label: 'Integrações e APIs',
+          icon: KeyRound,
+          active:
+            activeTab === 'configuracoes' &&
+            settingsTabState.tab === 'integracoes',
+          onClick: () => navigateSettingsSub('integracoes'),
+        },
+        {
           id: 'cfg-geral',
           label: 'Marca & Tela Inicial',
           icon: SlidersHorizontal,
-          dividerBefore: true,
           active:
             activeTab === 'configuracoes' &&
             settingsTabState.tab === 'aparencia',

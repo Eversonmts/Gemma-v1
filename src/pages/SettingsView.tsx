@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Save,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Store,
   Sun,
@@ -73,8 +74,12 @@ import { PublicChatOrderView } from './PublicChatOrderView';
 import { StorefrontConfigPanel } from '../components/storefront/StorefrontConfigPanel';
 import { SystemBrandingCard } from '../components/SystemBrandingCard';
 import { StartupPrefsCard } from '../components/StartupPrefsCard';
+import { IntegrationsSettingsTab } from '../components/settings/IntegrationsSettingsTab';
+import { TeamPermissionsManager } from '../components/settings/TeamPermissionsManager';
+import { SelfPasswordCard } from '../components/settings/SelfPasswordCard';
+import { canUserPermission } from '../lib/rbacCatalog';
 
-export type SettingsTab = 'loja_virtual' | 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'aparencia';
+export type SettingsTab = 'loja_virtual' | 'loja' | 'ia' | 'whatsapp' | 'taxas' | 'aparencia' | 'integracoes' | 'equipe';
 
 interface SettingsViewProps {
   currentUser?: UsuarioEquipe | null;
@@ -133,6 +138,19 @@ const SETTINGS_TABS: Array<{
     shortLabel: 'Painel',
     icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
   },
+
+  {
+    key: 'integracoes',
+    label: 'Integrações e APIs',
+    shortLabel: 'APIs',
+    icon: <KeyRound className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
+    key: 'equipe',
+    label: 'Equipe e Permissões',
+    shortLabel: 'Equipe',
+    icon: <ShieldCheck className="w-3.5 h-3.5 shrink-0" />,
+  },
 ];
 
 const MODEL_OPTIONS = [
@@ -170,6 +188,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     embeddedTab || requestedTab?.tab || 'aparencia'
   );
   const currentTab = embeddedTab || activeTab;
+  const canAccessIntegracoes = Boolean(
+    currentUser &&
+      (currentUser.is_super_admin ||
+        currentUser.perfil === 'admin' ||
+        canUserPermission(currentUser, 'configuracoes.integracoes'))
+  );
+  const canAccessEquipe = Boolean(
+    currentUser &&
+      (currentUser.is_super_admin ||
+        currentUser.perfil === 'admin' ||
+        currentUser.gerenciar_equipe ||
+        canUserPermission(currentUser, 'equipe.visualizar') ||
+        canUserPermission(currentUser, 'equipe.cadastrar') ||
+        canUserPermission(currentUser, 'equipe.permissoes') ||
+        canUserPermission(currentUser, 'equipe.bloquear') ||
+        canUserPermission(currentUser, 'equipe.redefinir_credenciais'))
+  );
+  const visibleSettingsTabs = SETTINGS_TABS.filter((t) => {
+    if (t.key === 'integracoes') return canAccessIntegracoes;
+    if (t.key === 'equipe') return canAccessEquipe;
+    return true;
+  });
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [errorState, setErrorState] = useState<SupabaseErrorState | null>(null);
@@ -892,7 +932,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             aria-label="Central de Configurações"
             className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border overflow-x-auto whitespace-nowrap no-scrollbar"
           >
-            {SETTINGS_TABS.map((tab) => {
+            {visibleSettingsTabs.map((tab) => {
               const active = currentTab === tab.key;
               return (
                 <button
@@ -922,7 +962,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onDismiss={() => setErrorState(null)}
       />
 
-      {loading ? (
+      {loading && currentTab !== 'integracoes' && currentTab !== 'equipe' ? (
         <GemaCard padding="md" className="text-center py-8">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-muted">
             <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -2285,6 +2325,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* Preferência de abertura inicial por usuário */}
           <StartupPrefsCard currentUser={currentUser} />
 
+          {/* Alteração segura da própria senha */}
+          {currentUser && <SelfPasswordCard />}
+
           {/* Identidade visual do sistema (isolada das empresas clientes) */}
           <SystemBrandingCard />
 
@@ -2483,6 +2526,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </GemaCard>
         </div>
+      )}
+
+      {/* TAB: INTEGRAÇÕES E APIS (GOOGLE GEMINI) */}
+      {currentTab === 'integracoes' && (
+        canAccessIntegracoes ? (
+          <IntegrationsSettingsTab currentUser={currentUser} />
+        ) : (
+          <GemaCard padding="md">
+            <div className="text-sm font-bold text-ink">Acesso restrito</div>
+            <p className="text-xs text-muted mt-1">
+              Apenas administradores autorizados ou usuários com permissão de integrações podem gerenciar chaves de API.
+            </p>
+          </GemaCard>
+        )
+      )}
+
+      {/* TAB: EQUIPE E PERMISSÕES (RBAC GRANULAR & AUDITORIA) */}
+      {currentTab === 'equipe' && (
+        canAccessEquipe ? (
+          <TeamPermissionsManager
+            currentUser={currentUser}
+            onTeamChanged={onConfigChanged}
+          />
+        ) : (
+          <GemaCard padding="md">
+            <div className="text-sm font-bold text-ink">Acesso restrito</div>
+            <p className="text-xs text-muted mt-1">
+              Apenas administradores autorizados ou o superadministrador SaaS podem administrar a equipe e permissões.
+            </p>
+          </GemaCard>
+        )
       )}
 
       {/* Chat Simulation Modal */}
