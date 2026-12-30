@@ -160,10 +160,16 @@ async function startServer() {
 
   const isSafeHttpUrlServer = (raw: unknown): string => {
     const val = String(raw || '').trim();
-    if (!val) return '';
+    if (!val || /^data:/i.test(val) || /^blob:/i.test(val)) return '';
     if (/^https?:\/\//i.test(val)) return val;
     if (val.startsWith('/') && !val.startsWith('//')) return val;
     return '';
+  };
+
+  const resolvePublicImageUrlServer = (raw: unknown, origin: string): string => {
+    const safe = isSafeHttpUrlServer(raw);
+    if (!safe) return '';
+    return safe.startsWith('/') ? `${origin}${safe}` : safe;
   };
 
   const resolveRequestTenantMeta = async (req: express.Request) => {
@@ -260,9 +266,11 @@ async function startServer() {
       }
     }
 
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
       .split(',')[0]
       .trim();
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHostHeader);
+    const proto = isLocalHost ? rawProto : 'https';
     const origin = `${proto}://${rawHostHeader || `www.${baseDomain}`}`;
     const fallbackSlug = pathSlug || querySlug || hostSubdomain;
     const storeName =
@@ -279,14 +287,20 @@ async function startServer() {
       subtitle: description.slice(0, 120),
       color: themeColor,
     });
-    const rawSeoImage = isSafeHttpUrlServer(empresa?.seo_imagem_url);
-    const imageUrl = rawSeoImage
-      ? rawSeoImage.startsWith('/')
-        ? `${origin}${rawSeoImage}`
-        : rawSeoImage
-      : `${origin}/api/og-placeholder.svg?${ogParams.toString()}`;
-    const rawFavicon = isSafeHttpUrlServer(empresa?.favicon_url);
-    const rawLogo = isSafeHttpUrlServer(empresa?.logo_url);
+    const aparencia =
+      empresa?.loja_aparencia_config && typeof empresa.loja_aparencia_config === 'object'
+        ? (empresa.loja_aparencia_config as Record<string, any>)
+        : {};
+    const rawSeoImage = resolvePublicImageUrlServer(empresa?.seo_imagem_url, origin);
+    const rawLogo = resolvePublicImageUrlServer(empresa?.logo_url, origin);
+    const rawBanner = resolvePublicImageUrlServer(aparencia?.banner_url, origin);
+    const rawFavicon = resolvePublicImageUrlServer(empresa?.favicon_url, origin);
+    const imageUrl =
+      rawSeoImage ||
+      rawLogo ||
+      rawBanner ||
+      rawFavicon ||
+      `${origin}/api/og-placeholder.svg?${ogParams.toString()}`;
     const faviconUrl =
       rawFavicon ||
       rawLogo ||
@@ -345,6 +359,10 @@ async function startServer() {
       `<meta property="og:description" content="${d}" />`,
       `<meta property="og:url" content="${u}" />`,
       `<meta property="og:image" content="${img}" />`,
+      /^https:\/\//i.test(meta.imageUrl)
+        ? `<meta property="og:image:secure_url" content="${img}" />`
+        : '',
+      `<meta property="og:image:alt" content="${name}" />`,
       `<meta name="twitter:card" content="summary_large_image" />`,
       `<meta name="twitter:title" content="${t}" />`,
       `<meta name="twitter:description" content="${d}" />`,
@@ -352,7 +370,7 @@ async function startServer() {
       `<link rel="icon" href="${fav}" />`,
       `<link rel="apple-touch-icon" href="${fav}" />`,
       `<script type="application/ld+json">${jsonLd}</script>`,
-    ].join('\n    ');
+    ].filter(Boolean).join('\n    ');
 
     return out.replace('</head>', `    ${tags}\n  </head>`);
   };

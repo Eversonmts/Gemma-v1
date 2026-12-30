@@ -133,8 +133,34 @@ function applyEmpresaBranding(emp: EmpresaAtiva) {
     setMetaContent('meta[name="twitter:description"]', 'name', 'twitter:description', shareDesc);
   }
 
-  if (isSafeBrandingUrl(emp.seo_imagem_url) && !/^data:/i.test(emp.seo_imagem_url!.trim())) {
-    const imgUrl = emp.seo_imagem_url!.trim();
+  const resolvePublicMetaImg = (raw?: string | null): string => {
+    if (!isSafeBrandingUrl(raw)) return '';
+    const trimmed = String(raw || '').trim();
+    if (/^data:/i.test(trimmed) || /^blob:/i.test(trimmed)) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      return `${window.location.origin}${trimmed}`;
+    }
+    return '';
+  };
+
+  const aparencia =
+    emp.loja_aparencia_config && typeof emp.loja_aparencia_config === 'object'
+      ? (emp.loja_aparencia_config as Record<string, any>)
+      : {};
+  const imgUrl =
+    resolvePublicMetaImg(emp.seo_imagem_url) ||
+    resolvePublicMetaImg(emp.logo_url) ||
+    resolvePublicMetaImg(aparencia.banner_url) ||
+    resolvePublicMetaImg(emp.favicon_url);
+
+  setMetaContent(
+    'meta[property="og:url"]',
+    'property',
+    'og:url',
+    `${window.location.origin}${window.location.pathname}`
+  );
+  if (imgUrl) {
     setMetaContent('meta[property="og:image"]', 'property', 'og:image', imgUrl);
     setMetaContent('meta[name="twitter:image"]', 'name', 'twitter:image', imgUrl);
     setMetaContent('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary_large_image');

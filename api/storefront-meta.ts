@@ -60,10 +60,16 @@ function sanitizeHexColor(raw: unknown, fallback = '#1F513F'): string {
 
 function isSafeHttpUrl(raw: unknown): string {
   const val = String(raw || '').trim();
-  if (!val) return '';
+  if (!val || /^data:/i.test(val) || /^blob:/i.test(val)) return '';
   if (/^https?:\/\//i.test(val)) return val;
   if (val.startsWith('/') && !val.startsWith('//')) return val;
   return '';
+}
+
+function resolvePublicImageUrl(raw: unknown, origin: string): string {
+  const safe = isSafeHttpUrl(raw);
+  if (!safe) return '';
+  return safe.startsWith('/') ? `${origin}${safe}` : safe;
 }
 
 function safeJsonLd(obj: unknown): string {
@@ -169,6 +175,10 @@ function injectStorefrontMetadata(
     `<meta property="og:description" content="${d}" />`,
     `<meta property="og:url" content="${u}" />`,
     meta.imageUrl ? `<meta property="og:image" content="${img}" />` : '',
+    meta.imageUrl && /^https:\/\//i.test(meta.imageUrl)
+      ? `<meta property="og:image:secure_url" content="${img}" />`
+      : '',
+    meta.imageUrl ? `<meta property="og:image:alt" content="${name}" />` : '',
     `<meta name="twitter:card" content="${meta.imageUrl ? 'summary_large_image' : 'summary'}" />`,
     `<meta name="twitter:title" content="${t}" />`,
     `<meta name="twitter:description" content="${d}" />`,
@@ -185,8 +195,10 @@ function injectStorefrontMetadata(
 
 export default async function handler(req: any, res: any) {
   const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
-  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
   const hostForUrl = rawHost.split(',')[0].trim() || `www.${SAAS_BASE_DOMAIN}`;
+  const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(hostForUrl);
+  const rawProto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+  const proto = isLocalHost ? rawProto : 'https';
   const origin = `${proto}://${hostForUrl}`;
 
   const reqUrl = new URL(req.url || '/', origin);
@@ -217,22 +229,31 @@ export default async function handler(req: any, res: any) {
     `Confira os produtos e faça seu pedido online em ${storeName}.`;
   const themeColor = sanitizeHexColor(empresa?.cor_primaria, '#1F513F');
 
-  const rawSeoImage = isSafeHttpUrl(empresa?.seo_imagem_url);
-  const rawLogo = isSafeHttpUrl(empresa?.logo_url);
-  const rawFavicon = isSafeHttpUrl(empresa?.favicon_url);
+  const aparencia =
+    empresa?.loja_aparencia_config && typeof empresa.loja_aparencia_config === 'object'
+      ? (empresa.loja_aparencia_config as Record<string, any>)
+      : {};
+  const rawSeoImage = resolvePublicImageUrl(empresa?.seo_imagem_url, origin);
+  const rawLogo = resolvePublicImageUrl(empresa?.logo_url, origin);
+  const rawBanner = resolvePublicImageUrl(aparencia?.banner_url, origin);
+  const rawFavicon = resolvePublicImageUrl(empresa?.favicon_url, origin);
 
   const fallbackOgParams = new URLSearchParams({
     title: storeName.slice(0, 72),
     subtitle: description.slice(0, 120),
     color: themeColor,
   });
-  const resolvedImageUrl = rawSeoImage
-    ? rawSeoImage.startsWith('/')
-      ? `${origin}${rawSeoImage}`
-      : rawSeoImage
-    : `${origin}/api/og-placeholder.svg?${fallbackOgParams.toString()}`;
+  const resolvedImageUrl =
+    rawSeoImage ||
+    rawLogo ||
+    rawBanner ||
+    rawFavicon ||
+    `${origin}/api/og-placeholder.svg?${fallbackOgParams.toString()}`;
 
-  const resolvedFavicon = rawFavicon || rawLogo || `${origin}/api/og-placeholder.svg?${fallbackOgParams.toString()}`;
+  const resolvedFavicon =
+    rawFavicon ||
+    rawLogo ||
+    `${origin}/api/og-placeholder.svg?${fallbackOgParams.toString()}`;
   const canonicalPath = empresa?.slug
     ? `/lojavirtual/${encodeURIComponent(String(empresa.slug))}`
     : querySlug

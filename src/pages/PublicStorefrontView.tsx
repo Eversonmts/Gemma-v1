@@ -119,9 +119,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [settings, setSettings] = useState<StorefrontSettings>(
     DEFAULT_STOREFRONT_SETTINGS
   );
-  const [seller, setSeller] = useState<{ id: string; nome: string; slug: string } | null>(
-    null
-  );
+  const [seller, setSeller] = useState<{
+    id: string;
+    nome: string;
+    slug: string;
+    telefone?: string | null;
+  } | null>(null);
   const [allProducts, setAllProducts] = useState<Produto[]>([]);
   const [products, setProducts] = useState<Produto[]>([]);
   const [deliveryFees, setDeliveryFees] = useState<TaxaEntregaBairro[]>([]);
@@ -173,6 +176,72 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   useEffect(() => {
     setLogoError(false);
   }, [logoImageUrl]);
+
+  // Sincroniza meta tags Open Graph / Twitter no client-side com URL pública absoluta válida (sem data:/blob:)
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const resolvePublicMetaUrl = (raw?: string | null): string => {
+      const val = String(raw || '').trim();
+      if (!val || /^data:/i.test(val) || /^blob:/i.test(val)) return '';
+      if (/^https?:\/\//i.test(val)) return val;
+      if (val.startsWith('/') && !val.startsWith('//')) {
+        return `${window.location.origin}${val}`;
+      }
+      return '';
+    };
+    const setMeta = (selector: string, attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.querySelector(selector) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    const storeTitle =
+      String(empresa?.seo_titulo || empresa?.nome || settings.nome_loja || '').trim() ||
+      'Loja Virtual';
+    const storeDesc =
+      String(
+        empresa?.seo_descricao || empresa?.loja_descricao || settings.slogan || ''
+      ).trim() || `Confira os produtos e faça seu pedido online em ${storeTitle}.`;
+    const metaImg =
+      resolvePublicMetaUrl(empresa?.seo_imagem_url) ||
+      resolvePublicMetaUrl(empresa?.logo_url) ||
+      resolvePublicMetaUrl(settings.logo_url) ||
+      resolvePublicMetaUrl(settings.banner_url) ||
+      resolvePublicMetaUrl(empresa?.favicon_url);
+    const pageUrl = `${window.location.origin}${window.location.pathname}`;
+
+    document.title = storeTitle;
+    setMeta('meta[name="description"]', 'name', 'description', storeDesc);
+    setMeta('meta[property="og:type"]', 'property', 'og:type', 'website');
+    setMeta('meta[property="og:title"]', 'property', 'og:title', storeTitle);
+    setMeta('meta[property="og:description"]', 'property', 'og:description', storeDesc);
+    setMeta('meta[property="og:url"]', 'property', 'og:url', pageUrl);
+    setMeta('meta[name="twitter:title"]', 'name', 'twitter:title', storeTitle);
+    setMeta('meta[name="twitter:description"]', 'name', 'twitter:description', storeDesc);
+    if (metaImg) {
+      setMeta('meta[property="og:image"]', 'property', 'og:image', metaImg);
+      setMeta('meta[name="twitter:image"]', 'name', 'twitter:image', metaImg);
+      setMeta('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary_large_image');
+    } else {
+      setMeta('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary');
+    }
+  }, [
+    empresa?.seo_titulo,
+    empresa?.nome,
+    empresa?.seo_descricao,
+    empresa?.loja_descricao,
+    empresa?.seo_imagem_url,
+    empresa?.logo_url,
+    empresa?.favicon_url,
+    settings.nome_loja,
+    settings.slogan,
+    settings.logo_url,
+    settings.banner_url,
+  ]);
 
   // Formulário simplificado de cadastro/checkout
   const [nome, setNome] = useState('');
@@ -471,20 +540,32 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     [settings.taxa_entrega_padrao]
   );
 
-  const whatsappDigits = useMemo(() => {
-    const digits = cleanPhoneDigits(settings.whatsapp_contato || '');
+  const normalizeWhatsappDigits = (raw?: string | null): string => {
+    let digits = cleanPhoneDigits(raw || '');
     if (!digits) return '';
-    return digits.startsWith('55') ? digits : `55${digits}`;
-  }, [settings.whatsapp_contato]);
+    // Remove zeros à esquerda (ex.: 011999999999 -> 11999999999)
+    digits = digits.replace(/^0+/, '');
+    if (digits.length < 10) return '';
+    if (digits.startsWith('55') && digits.length >= 12) return digits;
+    if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+    return digits;
+  };
+
+  const whatsappDigits = useMemo(() => {
+    const sellerDigits = normalizeWhatsappDigits(seller?.telefone || '');
+    if (sellerDigits) return sellerDigits;
+    return normalizeWhatsappDigits(settings.whatsapp_contato || '');
+  }, [seller?.telefone, settings.whatsapp_contato]);
 
   const whatsappHref = useMemo(() => {
     const storeTitle = empresa?.nome || settings.nome_loja || 'sua loja';
-    const msg = encodeURIComponent(
-      `Olá! Gostaria de tirar uma dúvida sobre os produtos de ${storeTitle}.`
-    );
+    const greeting = seller?.nome
+      ? `Olá, ${seller.nome}! Vim pelo link da loja ${storeTitle} e gostaria de tirar uma dúvida ou fazer um pedido.`
+      : `Olá! Gostaria de tirar uma dúvida sobre os produtos de ${storeTitle}.`;
+    const msg = encodeURIComponent(greeting);
     if (!whatsappDigits) return null;
     return `https://wa.me/${whatsappDigits}?text=${msg}`;
-  }, [whatsappDigits, empresa?.nome, settings.nome_loja]);
+  }, [whatsappDigits, empresa?.nome, settings.nome_loja, seller?.nome]);
 
   const monogram = useMemo(() => {
     return (
@@ -1160,9 +1241,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#DCFCE7] text-[#166534] text-[10px] font-bold shrink-0">
-                            <span>Em Estoque</span>
-                            <span className="font-mono opacity-80">· {maxStock}</span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                              maxStock > 0
+                                ? 'bg-[#DCFCE7] text-[#166534]'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            <span>{maxStock > 0 ? 'Em Estoque' : 'Esgotado'}</span>
                           </span>
 
                           {/* Stepper */}

@@ -625,16 +625,27 @@ export async function fetchStorefrontSellers(): Promise<
 }
 
 export async function resolveSellerByStoreSlug(
-  rawSlug: string | null | undefined
-): Promise<{ id: string; nome: string; slug: string } | null> {
+  rawSlug: string | null | undefined,
+  empresaId?: string | null
+): Promise<{ id: string; nome: string; slug: string; telefone: string | null } | null> {
   const target = slugifySellerName(String(rawSlug || '').trim());
   if (!target) return null;
 
+  const pickPhone = (row: Record<string, any>): string | null => {
+    const raw = row.telefone ?? row.whatsapp ?? row.celular ?? null;
+    const cleaned = raw ? String(raw).trim() : '';
+    return cleaned || null;
+  };
+
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('usuarios_equipe')
-      .select('id, nome, perfil, ativo, slug_loja')
+      .select('id, nome, perfil, ativo, slug_loja, telefone')
       .eq('ativo', true);
+    if (empresaId) {
+      query = query.eq('empresa_id', empresaId);
+    }
+    const { data, error } = await query;
 
     if (!error && Array.isArray(data)) {
       for (const row of data as Record<string, any>[]) {
@@ -645,16 +656,21 @@ export async function resolveSellerByStoreSlug(
             id: String(row.id),
             nome: String(row.nome || 'Equipe'),
             slug: explicitSlug || nameSlug || target,
+            telefone: pickPhone(row),
           };
         }
       }
     }
 
     if (error && isMissingColumnOrSchemaError(error)) {
-      const retry = await supabase
+      let retryQuery = supabase
         .from('usuarios_equipe')
-        .select('id, nome, perfil, ativo')
+        .select('id, nome, perfil, ativo, telefone')
         .eq('ativo', true);
+      if (empresaId) {
+        retryQuery = retryQuery.eq('empresa_id', empresaId);
+      }
+      const retry = await retryQuery;
 
       if (!retry.error && Array.isArray(retry.data)) {
         for (const row of retry.data as Record<string, any>[]) {
@@ -664,7 +680,32 @@ export async function resolveSellerByStoreSlug(
               id: String(row.id),
               nome: String(row.nome || 'Equipe'),
               slug: nameSlug || target,
+              telefone: pickPhone(row),
             };
+          }
+        }
+      }
+
+      if (retry.error && isMissingColumnOrSchemaError(retry.error)) {
+        let legacyQuery = supabase
+          .from('usuarios_equipe')
+          .select('id, nome, perfil, ativo')
+          .eq('ativo', true);
+        if (empresaId) {
+          legacyQuery = legacyQuery.eq('empresa_id', empresaId);
+        }
+        const legacyRetry = await legacyQuery;
+        if (!legacyRetry.error && Array.isArray(legacyRetry.data)) {
+          for (const row of legacyRetry.data as Record<string, any>[]) {
+            const nameSlug = slugifySellerName(String(row.nome || ''));
+            if (nameSlug === target || String(row.id) === target) {
+              return {
+                id: String(row.id),
+                nome: String(row.nome || 'Equipe'),
+                slug: nameSlug || target,
+                telefone: null,
+              };
+            }
           }
         }
       }
@@ -685,7 +726,7 @@ export interface LojaCatalogoRpcData {
   produtos: Produto[];
   variacoes: ProdutoVariacao[];
   taxas: TaxaEntregaBairro[];
-  vendedores: Array<{ id: string; nome: string; slug: string }>;
+  vendedores: Array<{ id: string; nome: string; slug: string; telefone?: string | null }>;
 }
 
 /**
@@ -744,10 +785,12 @@ export async function fetchLojaCatalogoRPC(
 
     const vendedores = rawVendedores.map((v: any) => {
       const explicit = String(v?.slug_loja || v?.slug || '').trim();
+      const rawPhone = v?.telefone ?? v?.whatsapp ?? v?.celular ?? null;
       return {
         id: String(v?.id || ''),
         nome: String(v?.nome || 'Vendedor'),
         slug: slugifySellerName(explicit || String(v?.nome || '')) || String(v?.id || ''),
+        telefone: rawPhone ? String(rawPhone).trim() || null : null,
       };
     });
 
@@ -780,7 +823,7 @@ export async function fetchPublicStorefrontContext(params: {
   empresaSlug?: string | null;
 }): Promise<{
   settings: StorefrontSettings;
-  seller: { id: string; nome: string; slug: string } | null;
+  seller: { id: string; nome: string; slug: string; telefone?: string | null } | null;
   allProducts: Produto[];
   visibleProducts: Produto[];
   variacoes: ProdutoVariacao[];
@@ -875,7 +918,12 @@ export async function fetchPublicStorefrontContext(params: {
     };
 
     const targetSellerSlug = slugifySellerName(String(params.sellerSlug || '').trim());
-    const matchedSeller = targetSellerSlug
+    let matchedSeller: {
+      id: string;
+      nome: string;
+      slug: string;
+      telefone?: string | null;
+    } | null = targetSellerSlug
       ? vendedores.find(
           (v) =>
             slugifySellerName(v.slug) === targetSellerSlug ||
@@ -883,6 +931,18 @@ export async function fetchPublicStorefrontContext(params: {
             v.id === targetSellerSlug
         ) || null
       : null;
+
+    if (targetSellerSlug && (!matchedSeller || !matchedSeller.telefone)) {
+      const resolvedWithPhone = await resolveSellerByStoreSlug(params.sellerSlug, cfgEmpId);
+      if (resolvedWithPhone) {
+        matchedSeller = matchedSeller
+          ? {
+              ...matchedSeller,
+              telefone: matchedSeller.telefone || resolvedWithPhone.telefone || null,
+            }
+          : resolvedWithPhone;
+      }
+    }
 
     const visibleProducts = produtos.filter((p) =>
       isProductVisibleInStorefront(p, produtos, params.isResellerMode)
@@ -911,7 +971,7 @@ export async function fetchPublicStorefrontContext(params: {
 
   const [settings, seller, initialProdRes, feesRes] = await Promise.all([
     fetchStorefrontSettings(activeEmpresaId),
-    resolveSellerByStoreSlug(params.sellerSlug),
+    resolveSellerByStoreSlug(params.sellerSlug, activeEmpresaId),
     prodQuery,
     fetchTaxasEntregaBairros(),
   ]);
