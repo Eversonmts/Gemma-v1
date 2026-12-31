@@ -1215,7 +1215,31 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   return (
                     <article
                       key={p.id}
+                      role={maxStock > 0 ? 'button' : undefined}
+                      tabIndex={maxStock > 0 ? 0 : undefined}
+                      aria-label={
+                        maxStock > 0
+                          ? `Adicionar ${p.nome} ao pedido`
+                          : `${p.nome} esgotado`
+                      }
+                      onClick={() => {
+                        if (maxStock > 0 && qty < maxStock) {
+                          updateQty(p, 1);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (maxStock > 0 && qty < maxStock) {
+                            updateQty(p, 1);
+                          }
+                        }
+                      }}
                       className={`bg-white rounded-2xl p-3 border transition-all flex items-stretch gap-3 shadow-[0_2px_10px_rgba(31,36,33,0.04)] ${
+                        maxStock > 0
+                          ? 'cursor-pointer hover:border-[#166534]/70 hover:shadow-[0_4px_14px_rgba(22,101,52,0.08)] active:scale-[0.99]'
+                          : 'opacity-75 cursor-not-allowed'
+                      } ${
                         qty > 0
                           ? 'border-[#166534] ring-1 ring-[#166534]/20'
                           : 'border-[#EAE5DC]'
@@ -1286,10 +1310,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           </span>
 
                           {/* Stepper */}
-                          <div className="inline-flex items-center bg-[#FAF8F5] border border-[#DFD8CC] rounded-full p-0.5 gap-1 shrink-0">
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center bg-[#FAF8F5] border border-[#DFD8CC] rounded-full p-0.5 gap-1 shrink-0"
+                          >
                             <button
                               type="button"
-                              onClick={() => updateQty(p, -1)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateQty(p, -1);
+                              }}
                               disabled={qty <= 0}
                               aria-label={`Remover uma unidade de ${p.nome}`}
                               className="w-7 h-7 rounded-full flex items-center justify-center text-[#1F2421] hover:bg-white disabled:opacity-35 cursor-pointer transition-colors"
@@ -1301,7 +1331,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() => updateQty(p, 1)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateQty(p, 1);
+                              }}
                               disabled={qty >= maxStock}
                               aria-label={`Adicionar uma unidade de ${p.nome}`}
                               className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors disabled:opacity-35 ${
