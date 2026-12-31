@@ -28,6 +28,7 @@ import {
   DEFAULT_CHAT_CONFIG,
   DEFAULT_SALES_PROMPT,
   DEFAULT_WA_TEMPLATES,
+  WA_TEMPLATE_VARIABLES,
   deleteTaxaEntregaBairro,
   fetchAdminChatConfig,
   fetchSellersForChatLinks,
@@ -816,15 +817,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {[
-                      { token: '{nome}', desc: 'Nome do cliente' },
-                      { token: '{itens}', desc: 'Resumo dos itens' },
-                      { token: '{total}', desc: 'Valor total em R$' },
-                      { token: '{taxa}', desc: 'Taxa de entrega' },
-                      { token: '{endereco}', desc: 'Endereço completo' },
-                      { token: '{pagamento}', desc: 'Forma de pagamento' },
-                      { token: '{observacoes}', desc: 'Data/horário ou obs' },
-                    ].map((v) => (
+                    {WA_TEMPLATE_VARIABLES.map((v) => (
                       <button
                         key={v.token}
                         type="button"

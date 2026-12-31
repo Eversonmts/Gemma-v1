@@ -242,6 +242,9 @@ export interface Pedido {
   cancelado_em?: string | null;
   origem?: OrderOrigin | null;
   empresa_id?: string | null;
+  codigo_curto?: string | null;
+  tracking_token?: string | null;
+  tracking_token_expires_at?: string | null;
   forma_pagamento: PaymentMethod;
   status_pagamento?: PaymentStatus | null;
   valor_produtos: number;

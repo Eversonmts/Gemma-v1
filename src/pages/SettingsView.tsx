@@ -34,6 +34,7 @@ import {
   DEFAULT_CHAT_CONFIG,
   DEFAULT_SALES_PROMPT,
   DEFAULT_WA_TEMPLATES,
+  WA_TEMPLATE_VARIABLES,
   deleteTaxaEntregaBairro,
   fetchAdminChatConfig,
   fetchSellersForChatLinks,
@@ -158,15 +159,7 @@ const MODEL_OPTIONS = [
   { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Avançado)' },
 ];
 
-const WA_VARIABLES = [
-  { token: '{nome}', desc: 'Nome do cliente' },
-  { token: '{itens}', desc: 'Resumo dos itens' },
-  { token: '{total}', desc: 'Valor total em R$' },
-  { token: '{taxa}', desc: 'Taxa de entrega' },
-  { token: '{endereco}', desc: 'Endereço completo' },
-  { token: '{pagamento}', desc: 'Forma de pagamento' },
-  { token: '{observacoes}', desc: 'Data/horário ou obs' },
-];
+const WA_VARIABLES = WA_TEMPLATE_VARIABLES;
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser = null,

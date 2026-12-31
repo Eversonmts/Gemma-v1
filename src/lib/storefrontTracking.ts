@@ -469,6 +469,104 @@ export async function rastrearPedidosPorTelefone(
   return { orders, error: null };
 }
 
+export type TrackingTokenInvalidReason = 'TOKEN_INVALIDO' | 'TOKEN_EXPIRADO' | null;
+
+/**
+ * Valida token individual de acompanhamento + empresa_slug via RPC segura
+ * `rpc_rastrear_pedido_por_token`. Retorna APENAS o pedido correspondente.
+ * NUNCA realiza SELECT direto em clientes, pedidos ou pedido_itens.
+ */
+export async function rastrearPedidoPorToken(
+  empresaSlug: string,
+  pedidoId: string,
+  token: string
+): Promise<{
+  order: TrackedOrder | null;
+  invalidReason: TrackingTokenInvalidReason;
+  error: any | null;
+}> {
+  const slug = String(empresaSlug || '').trim().toLowerCase();
+  const cleanId = String(pedidoId || '').trim();
+  const cleanToken = String(token || '').trim();
+
+  if (!slug || !cleanId || cleanToken.length < 16) {
+    return { order: null, invalidReason: 'TOKEN_INVALIDO', error: null };
+  }
+
+  const { data, error } = await supabase.rpc('rpc_rastrear_pedido_por_token', {
+    p_empresa_slug: slug,
+    p_pedido_id: cleanId,
+    p_token: cleanToken,
+  });
+
+  if (error) {
+    return { order: null, invalidReason: null, error };
+  }
+
+  const payload = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
+  if (!payload.ok || !payload.pedido) {
+    const motivo = String(payload.motivo || '').toUpperCase();
+    return {
+      order: null,
+      invalidReason: motivo === 'TOKEN_EXPIRADO' ? 'TOKEN_EXPIRADO' : 'TOKEN_INVALIDO',
+      error: null,
+    };
+  }
+
+  return {
+    order: normalizeTrackedOrderRow(payload.pedido),
+    invalidReason: null,
+    error: null,
+  };
+}
+
+/**
+ * Consulta manual segura de fallback: código do pedido + últimos dígitos do telefone
+ * no escopo da empresa via RPC `rpc_rastrear_pedido_por_codigo_telefone`.
+ * NUNCA realiza SELECT direto em clientes, pedidos ou pedido_itens.
+ */
+export async function rastrearPedidoPorCodigoETelefone(
+  empresaSlug: string,
+  codigoPedido: string,
+  ultimosDigitosTelefone: string
+): Promise<{
+  order: TrackedOrder | null;
+  notFound: boolean;
+  error: any | null;
+}> {
+  const slug = String(empresaSlug || '').trim().toLowerCase();
+  const codigo = String(codigoPedido || '').trim().replace(/^#+/, '').toUpperCase();
+  const digits = cleanPhoneDigits(ultimosDigitosTelefone);
+
+  if (!slug || codigo.length < 4 || digits.length < 4) {
+    return { order: null, notFound: true, error: null };
+  }
+
+  const { data, error } = await supabase.rpc(
+    'rpc_rastrear_pedido_por_codigo_telefone',
+    {
+      p_empresa_slug: slug,
+      p_codigo: codigo,
+      p_ultimos_digitos: digits,
+    }
+  );
+
+  if (error) {
+    return { order: null, notFound: false, error };
+  }
+
+  const payload = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
+  if (!payload.ok || !payload.pedido) {
+    return { order: null, notFound: true, error: null };
+  }
+
+  return {
+    order: normalizeTrackedOrderRow(payload.pedido),
+    notFound: false,
+    error: null,
+  };
+}
+
 /**
  * `public.clientes` permanece bloqueada para `anon`.
  * Dados básicos do cliente são obtidos exclusivamente via RPCs seguras ou sessão autenticada.

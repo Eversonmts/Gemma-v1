@@ -164,24 +164,41 @@ Conduza o cliente passo a passo até o fechamento do pedido:
 5. Antes de finalizar, apresente um resumo claro com produto, quantidade, endereço, taxa de entrega, valor total e pagamento, pedindo a confirmação final do cliente.
 Nunca invente produtos, preços ou taxas fora dos dados informados.`;
 
+export const WA_TEMPLATE_VARIABLES: Array<{ token: string; desc: string }> = [
+  { token: '{{link_acompanhamento}}', desc: 'Link direto para acompanhar o pedido' },
+  { token: '{{pedido_codigo}}', desc: 'Código curto do pedido' },
+  { token: '{{status_pedido}}', desc: 'Status atual do pedido' },
+  { token: '{{cliente_nome}}', desc: 'Nome do cliente' },
+  { token: '{{valor_total}}', desc: 'Valor total em R$' },
+  { token: '{nome}', desc: 'Nome do cliente (atalho)' },
+  { token: '{itens}', desc: 'Resumo dos itens' },
+  { token: '{total}', desc: 'Valor total em R$ (atalho)' },
+  { token: '{taxa}', desc: 'Taxa de entrega' },
+  { token: '{endereco}', desc: 'Endereço completo' },
+  { token: '{pagamento}', desc: 'Forma de pagamento' },
+  { token: '{observacoes}', desc: 'Data/horário ou obs' },
+];
+
 export const DEFAULT_WA_TEMPLATES: WhatsAppTemplatesConfig = {
   msg_whatsapp_aprovado:
-    'Olá {nome}! Seu pedido foi aprovado ✅ e já foi inserido na nossa próxima rota de entrega (prazo de até 2 dias via motoboy/Uber Moto).\n*Itens:* {itens}',
-  msg_whatsapp_confirmacao: `Olá {nome}! Seu pedido foi confirmado ✅
+    'Olá {{cliente_nome}}! Seu pedido {{pedido_codigo}} foi aprovado ✅ e já foi inserido na nossa próxima rota de entrega (prazo de até 2 dias via motoboy/Uber Moto).\n*Itens:* {itens}\n*Acompanhe seu pedido:* {{link_acompanhamento}}',
+  msg_whatsapp_confirmacao: `Olá {{cliente_nome}}! Seu pedido {{pedido_codigo}} foi confirmado ✅
 *Itens:* {itens}
 *Endereço:* {endereco}
 *Taxa de entrega:* {taxa}
-*Total:* {total} ({pagamento})
-*Entrega / Obs:* {observacoes}`,
-  msg_whatsapp_em_rota: `Olá {nome}! Seu pedido acabou de sair para entrega 🚚💨
+*Total:* {{valor_total}} ({pagamento})
+*Entrega / Obs:* {observacoes}
+*Acompanhe seu pedido:* {{link_acompanhamento}}`,
+  msg_whatsapp_em_rota: `Olá {{cliente_nome}}! Seu pedido {{pedido_codigo}} acabou de sair para entrega 🚚💨
 *Itens:* {itens}
 *Endereço:* {endereco}
-*Valor a pagar:* {total} ({pagamento})`,
+*Valor a pagar:* {{valor_total}} ({pagamento})
+*Acompanhe em tempo real:* {{link_acompanhamento}}`,
   msg_whatsapp_proxima:
-    'Olá {nome}! Sua entrega é a PRÓXIMA da nossa rota! 📍 Endereço: {endereco} | 💰 Total: {total} ({pagamento}). Já estamos chegando!',
-  msg_whatsapp_entregue: `Olá {nome}! Seu pedido foi entregue com sucesso 🎉
+    'Olá {{cliente_nome}}! Sua entrega {{pedido_codigo}} é a PRÓXIMA da nossa rota! 📍 Endereço: {endereco} | 💰 Total: {{valor_total}} ({pagamento}). Acompanhe aqui: {{link_acompanhamento}}',
+  msg_whatsapp_entregue: `Olá {{cliente_nome}}! Seu pedido {{pedido_codigo}} foi entregue com sucesso 🎉
 *Itens:* {itens}
-*Total:* {total} ({pagamento})
+*Total:* {{valor_total}} ({pagamento})
 Obrigado pela preferência! Qualquer dúvida estamos à disposição.`,
 };
 
@@ -711,9 +728,25 @@ export async function saveWhatsappTemplates(
   }
 }
 
+const ORDER_STATUS_DISPLAY: Record<string, string> = {
+  analise: 'Em Análise',
+  pendente: 'Pendente',
+  em_rota: 'Em Rota',
+  proxima: 'Próxima Entrega',
+  remarcar: 'Remarcar',
+  entregue: 'Entregue',
+  cancelado: 'Cancelado',
+};
+
+export interface RenderWhatsAppMessageExtras {
+  trackingUrl?: string | null;
+  codigoCurto?: string | null;
+}
+
 export function renderOrderWhatsAppMessage(
   template: string,
-  order: Pedido
+  order: Pedido,
+  extras?: RenderWhatsAppMessageExtras
 ): string {
   const nome = (order.cliente_nome || '').trim() || 'Cliente';
   const itensArr = (order.pedido_itens || []).map(
@@ -741,7 +774,28 @@ export function renderOrderWhatsAppMessage(
       ? `${dateLabel} · ${obsClean}`
       : obsClean || (order.data_entrega ? formatScheduleLabel(order.data_entrega) : 'Entrega imediata');
 
+  const rawCode = String(extras?.codigoCurto || order.codigo_curto || '')
+    .trim()
+    .replace(/^#+/, '')
+    .toUpperCase();
+  const shortCode =
+    rawCode ||
+    String(order.id || '')
+      .replace(/-/g, '')
+      .slice(0, 8)
+      .toUpperCase();
+  const pedidoCodigo = shortCode ? `#${shortCode}` : '';
+  const statusPedido =
+    ORDER_STATUS_DISPLAY[String(order.status || '').toLowerCase()] ||
+    String(order.status || 'Pendente');
+  const linkAcompanhamento = String(extras?.trackingUrl || '').trim();
+
   const vars: Record<string, string> = {
+    '{{link_acompanhamento}}': linkAcompanhamento,
+    '{{pedido_codigo}}': pedidoCodigo,
+    '{{status_pedido}}': statusPedido,
+    '{{cliente_nome}}': nome,
+    '{{valor_total}}': total,
     '{nome}': nome,
     '{itens}': itens,
     '{total}': total,
@@ -751,10 +805,19 @@ export function renderOrderWhatsAppMessage(
     '{observacoes}': observacoes,
   };
 
-  return Object.entries(vars).reduce(
+  let rendered = Object.entries(vars).reduce(
     (acc, [token, val]) => acc.split(token).join(val),
     template || ''
   );
+
+  // Remove eventual linha vazia caso o link ainda não tenha sido gerado
+  if (!linkAcompanhamento) {
+    rendered = rendered
+      .replace(/\n\*Acompanhe[^:\n]*:\*\s*$/gm, '')
+      .replace(/\s*Acompanhe aqui:\s*$/gm, '');
+  }
+
+  return rendered.trim();
 }
 
 function normalizeRegionText(value: string): string {

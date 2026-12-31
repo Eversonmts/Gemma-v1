@@ -142,6 +142,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     useState<IdentifiedStorefrontClient | null>(null);
   const [identifiedPhone, setIdentifiedPhone] = useState('');
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
+  const [trackingTokenParam, setTrackingTokenParam] = useState<string | null>(null);
   const [recentOrderBanner, setRecentOrderBanner] = useState<{
     pedidoId: string;
     phone: string;
@@ -427,13 +428,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [empresaSlug]);
 
-  // Lê ?tab=acompanhar e/ou ?pedido=<id> (e opcional ?tel=<digits>) ao redirecionar do chat de pedidos
+  // Lê ?tab=acompanhar e/ou ?pedido=<id> (+ opcional ?tk=<token> ou ?tel=<digits>)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search || '');
     const tabParam = String(params.get('tab') || '').trim().toLowerCase();
     const pedidoId = String(params.get('pedido') || '').trim();
-    const wantsTracker = tabParam === 'acompanhar' || Boolean(pedidoId);
+    const tkParam = String(params.get('tk') || '').trim();
+    const wantsTracker = tabParam === 'acompanhar' || Boolean(pedidoId) || Boolean(tkParam);
     if (!wantsTracker) return;
 
     const telParam = normalizeBrazilianWhatsApp(params.get('tel') || '');
@@ -450,6 +452,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     if (pedidoId) {
       setRecentOrderBanner({ pedidoId, phone: effectivePhone });
     }
+    if (tkParam) {
+      setTrackingTokenParam(tkParam);
+      setIsTrackerOpen(true);
+      return;
+    }
     if (effectivePhone) {
       setIsTrackerOpen(true);
     } else if (tabParam === 'acompanhar') {
@@ -460,17 +467,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
   const handleCloseTracker = () => {
     setIsTrackerOpen(false);
+    setTrackingTokenParam(null);
     if (typeof window === 'undefined') return;
     try {
       const url = new URL(window.location.href);
       const changed =
         url.searchParams.has('tab') ||
         url.searchParams.has('pedido') ||
-        url.searchParams.has('tel');
+        url.searchParams.has('tel') ||
+        url.searchParams.has('tk');
       if (changed) {
         url.searchParams.delete('tab');
         url.searchParams.delete('pedido');
         url.searchParams.delete('tel');
+        url.searchParams.delete('tk');
         const cleanSearch = url.searchParams.toString();
         const cleanUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`;
         window.history.replaceState({}, '', cleanUrl);
@@ -2249,6 +2259,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         clienteNome={identifiedClient?.nome || nome || undefined}
         initialClient={identifiedClient}
         highlightedOrderId={recentOrderBanner?.pedidoId || confirmation?.pedidoId || null}
+        trackingToken={trackingTokenParam}
         whatsappHref={whatsappHref}
         onClientUpdated={(updated) => {
           setIdentifiedClient(updated);

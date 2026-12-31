@@ -28,8 +28,11 @@ import {
   IdentifiedStorefrontClient,
   inferUfFromCity,
   normalizeBrazilianWhatsApp,
+  rastrearPedidoPorCodigoETelefone,
+  rastrearPedidoPorToken,
   rastrearPedidosPorTelefone,
   TrackedOrder,
+  TrackingTokenInvalidReason,
 } from '../lib/storefrontTracking';
 import { LiveDeliveryMap } from './LiveDeliveryMap';
 import {
@@ -80,6 +83,7 @@ interface StorefrontOrderTrackerProps {
   clienteNome?: string;
   initialClient?: IdentifiedStorefrontClient | null;
   highlightedOrderId?: string | null;
+  trackingToken?: string | null;
   whatsappHref?: string | null;
   onClientUpdated?: (client: IdentifiedStorefrontClient) => void;
 }
@@ -96,6 +100,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   clienteNome,
   initialClient = null,
   highlightedOrderId = null,
+  trackingToken = null,
   whatsappHref = null,
   onClientUpdated,
 }) => {
@@ -107,6 +112,13 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [servidorAgora, setServidorAgora] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<SupabaseErrorState | null>(null);
+  const [tokenInvalidReason, setTokenInvalidReason] =
+    useState<TrackingTokenInvalidReason>(null);
+  const [manualCode, setManualCode] = useState('');
+  const [manualLastDigits, setManualLastDigits] = useState('');
+  const [manualLoading, setManualLoading] = useState(false);
+  const [manualNotFound, setManualNotFound] = useState(false);
+  const [manualMatchedOrder, setManualMatchedOrder] = useState<TrackedOrder | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   // Estado do modal "Editar endereço"
@@ -136,13 +148,51 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     }
   }, [initialClient]);
 
+  const cleanToken = String(trackingToken || '').trim();
+  const isTokenMode = Boolean(highlightedOrderId && cleanToken);
+
   const loadOrders = useCallback(
     async (isBackground = false) => {
-      if (!open || normalizedPhone.length < 10) return;
+      if (!open) return;
+
+      // Se o usuário já consultou manualmente um pedido após token inválido, mantém atualização dele
+      if (isTokenMode && manualMatchedOrder && isBackground) {
+        return;
+      }
+
       if (!isBackground) setLoading(true);
       else setRefreshing(true);
 
       try {
+        // Modo direto por link individual com token (NÃO exige telefone, login ou senha)
+        if (isTokenMode && highlightedOrderId) {
+          const tokenRes = await rastrearPedidoPorToken(
+            empresaSlug,
+            highlightedOrderId,
+            cleanToken
+          );
+          if (tokenRes.error) {
+            if (!isBackground) {
+              setErrorState(extractSupabaseError(tokenRes.error));
+            }
+            return;
+          }
+          setErrorState(null);
+          if (!tokenRes.order) {
+            setOrders([]);
+            setTokenInvalidReason(tokenRes.invalidReason || 'TOKEN_INVALIDO');
+            return;
+          }
+          setTokenInvalidReason(null);
+          setOrders([tokenRes.order]);
+          if (tokenRes.order.servidor_agora) {
+            setServidorAgora(tokenRes.order.servidor_agora);
+          }
+          return;
+        }
+
+        if (normalizedPhone.length < 10) return;
+
         const res = await rastrearPedidosPorTelefone(empresaSlug, normalizedPhone);
         if (res.error) {
           if (!isBackground) {
@@ -151,6 +201,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           return;
         }
         setErrorState(null);
+        setTokenInvalidReason(null);
 
         const scopedOrders = res.orders.filter(
           (o) => !empresaId || !o.empresa_id || o.empresa_id === empresaId
@@ -228,6 +279,9 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     },
     [
       open,
+      isTokenMode,
+      cleanToken,
+      manualMatchedOrder,
       empresaId,
       empresaSlug,
       normalizedPhone,
@@ -237,20 +291,69 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     ]
   );
 
+  const handleManualLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualNotFound(false);
+    setErrorState(null);
+    const cleanCode = manualCode.trim().replace(/^#+/, '');
+    const cleanDigits = manualLastDigits.replace(/\D/g, '');
+    if (cleanCode.length < 4 || cleanDigits.length < 4) {
+      setErrorState({
+        code: 'INVALID_MANUAL_LOOKUP',
+        message: 'Informe o código do pedido e pelo menos os últimos 4 dígitos do WhatsApp.',
+        details: null,
+        hint: 'Exemplo: código A1B2C3D4 e últimos 4 dígitos 5829.',
+      });
+      return;
+    }
+
+    setManualLoading(true);
+    try {
+      const res = await rastrearPedidoPorCodigoETelefone(
+        empresaSlug,
+        cleanCode,
+        cleanDigits
+      );
+      if (res.error) {
+        setErrorState(extractSupabaseError(res.error));
+        return;
+      }
+      if (!res.order) {
+        setManualNotFound(true);
+        return;
+      }
+      setManualMatchedOrder(res.order);
+      setTokenInvalidReason(null);
+      setOrders([res.order]);
+      if (res.order.servidor_agora) {
+        setServidorAgora(res.order.servidor_agora);
+      }
+    } catch (err: any) {
+      setErrorState(extractSupabaseError(err));
+    } finally {
+      setManualLoading(false);
+    }
+  };
+
   // Carrega ao abrir e rola para o topo
   useEffect(() => {
     if (!open) return;
     if (containerRef.current) {
       containerRef.current.scrollTop = 0;
     }
+    setManualMatchedOrder(null);
+    setManualNotFound(false);
     void loadOrders(false);
   }, [open, loadOrders]);
 
   // Atualização em tempo real (supabase.channel em rota_localizacao_atual e pedidos) + polling 15s
   useEffect(() => {
-    if (!open || normalizedPhone.length < 10) return;
+    if (!open || (!isTokenMode && normalizedPhone.length < 10)) return;
 
-    const channelName = `storefront-track-${empresaSlug}-${normalizedPhone.slice(-4)}-${Date.now()}`;
+    const channelSuffix = isTokenMode
+      ? cleanToken.slice(0, 8)
+      : normalizedPhone.slice(-4);
+    const channelName = `storefront-track-${empresaSlug}-${channelSuffix}-${Date.now()}`;
     const channel = supabase
       .channel(channelName)
       .on(
@@ -417,11 +520,18 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               Acompanhar Pedido
             </h1>
             <p className="text-xs text-[#5C645E]">
-              {empresaNome} · WhatsApp{' '}
-              <strong className="font-mono text-[#1F2421]">
-                {formattedPhone}
-              </strong>
-              {(clientData?.nome || clienteNome)
+              {empresaNome}
+              {!isTokenMode && normalizedPhone.length >= 10 ? (
+                <>
+                  {' '}· WhatsApp{' '}
+                  <strong className="font-mono text-[#1F2421]">
+                    {formattedPhone}
+                  </strong>
+                </>
+              ) : (
+                <> · Link individual seguro</>
+              )}
+              {(clientData?.nome || clienteNome) && !isTokenMode
                 ? ` · ${clientData?.nome || clienteNome}`
                 : ''}
             </p>
@@ -445,8 +555,86 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           <div className="py-16 flex flex-col items-center justify-center gap-3">
             <div className="w-8 h-8 border-2 border-[#166534] border-t-transparent rounded-full animate-spin" />
             <p className="text-xs font-semibold text-[#5C645E]">
-              Buscando seus pedidos...
+              {isTokenMode ? 'Validando link do seu pedido...' : 'Buscando seus pedidos...'}
             </p>
+          </div>
+        ) : tokenInvalidReason && orders.length === 0 ? (
+          <div className="bg-white border border-amber-300 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xs">
+            <div className="space-y-1.5 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
+                <Package className="w-6 h-6" />
+              </div>
+              <h2 className="text-sm font-extrabold text-[#1F2421]">
+                {tokenInvalidReason === 'TOKEN_EXPIRADO'
+                  ? 'Este link de acompanhamento expirou'
+                  : 'Link de acompanhamento inválido'}
+              </h2>
+              <p className="text-xs text-[#5C645E] max-w-sm mx-auto leading-relaxed">
+                Por segurança, consulte seu pedido informando o código curto dele e os últimos 4 dígitos do seu WhatsApp cadastrado em <strong>{empresaNome}</strong>.
+              </p>
+            </div>
+
+            <form onSubmit={handleManualLookup} className="space-y-2.5 max-w-sm mx-auto">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-[#1F2421]">
+                    Código do pedido
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={manualCode}
+                    onChange={(e) => {
+                      setManualCode(e.target.value.toUpperCase());
+                      setManualNotFound(false);
+                    }}
+                    placeholder="Ex.: A1B2C3D4"
+                    className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm font-mono uppercase text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-[#1F2421]">
+                    Últimos 4 dígitos
+                  </span>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    required
+                    maxLength={6}
+                    value={manualLastDigits}
+                    onChange={(e) => {
+                      setManualLastDigits(e.target.value.replace(/\D/g, ''));
+                      setManualNotFound(false);
+                    }}
+                    placeholder="Ex.: 5829"
+                    className="w-full h-10 px-3 rounded-xl border border-[#DDD6C9] bg-[#FAF8F5] text-sm font-mono text-[#1F2421] focus:outline-none focus:border-[#166534] focus:bg-white"
+                  />
+                </label>
+              </div>
+
+              {manualNotFound && (
+                <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 text-center">
+                  Nenhum pedido encontrado com esse código e esses dígitos nesta loja.
+                </p>
+              )}
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={manualLoading}
+                  className="flex-1 h-10 rounded-xl bg-[#166534] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {manualLoading ? 'Consultando...' : 'Consultar pedido'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-10 px-4 rounded-xl border border-[#DDD6C9] bg-white text-[#5C645E] text-xs font-bold cursor-pointer"
+                >
+                  Voltar
+                </button>
+              </div>
+            </form>
           </div>
         ) : orders.length === 0 ? (
           <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 text-center space-y-3 shadow-xs">
@@ -605,20 +793,22 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
                         Dados do Cliente e Endereço
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => openEditAddressModal(order)}
-                        disabled={isClosedForEdit}
-                        title={
-                          isClosedForEdit
-                            ? 'Não é possível editar o endereço de um pedido entregue ou cancelado.'
-                            : 'Editar apenas o endereço de entrega'
-                        }
-                        className="h-7 px-2.5 rounded-lg border border-[#166534]/30 bg-white text-[#166534] hover:bg-[#DCFCE7]/50 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        <span>Editar endereço</span>
-                      </button>
+                      {!isTokenMode && normalizedPhone.length >= 10 && (
+                        <button
+                          type="button"
+                          onClick={() => openEditAddressModal(order)}
+                          disabled={isClosedForEdit}
+                          title={
+                            isClosedForEdit
+                              ? 'Não é possível editar o endereço de um pedido entregue ou cancelado.'
+                              : 'Editar apenas o endereço de entrega'
+                          }
+                          className="h-7 px-2.5 rounded-lg border border-[#166534]/30 bg-white text-[#166534] hover:bg-[#DCFCE7]/50 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Editar endereço</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="space-y-1.5 text-xs text-[#1F2421]">
@@ -626,10 +816,12 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         <User className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
                         <span className="font-bold">{displayClientName}</span>
                       </p>
-                      <p className="flex items-center gap-2">
-                        <Phone className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
-                        <span className="font-mono font-semibold">{formattedPhone}</span>
-                      </p>
+                      {!isTokenMode && normalizedPhone.length >= 10 && (
+                        <p className="flex items-center gap-2">
+                          <Phone className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
+                          <span className="font-mono font-semibold">{formattedPhone}</span>
+                        </p>
+                      )}
                       <div className="flex items-start gap-2">
                         <MapPin className="w-3.5 h-3.5 text-[#166534] shrink-0 mt-0.5" />
                         <div className="space-y-0.5 min-w-0">

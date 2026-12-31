@@ -1,16 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Check, MessageCircle, Phone, Save } from 'lucide-react';
+import { Check, Copy, Link2, MessageCircle, Phone, Save } from 'lucide-react';
 import { buildWhatsAppUrl } from '../lib/format';
 import {
   DEFAULT_WA_TEMPLATES,
   renderOrderWhatsAppMessage,
   saveWhatsappTemplates,
+  WA_TEMPLATE_VARIABLES,
   WhatsAppTemplateKey,
   WhatsAppTemplatesConfig,
 } from '../lib/publicChatApi';
+import {
+  deriveOrderShortCode,
+  ensureOrderTrackingToken,
+} from '../lib/orderTrackingLink';
 import { Pedido } from '../types/gema';
 import { ModalShell } from './ui/Modal';
+import { SupabaseErrorAlert, SupabaseErrorState } from './SupabaseErrorAlert';
 
 interface WhatsAppTemplateModalProps {
   open: boolean;
@@ -89,15 +95,60 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
   const [messageText, setMessageText] = useState('');
   const [savingDefault, setSavingDefault] = useState(false);
   const [savedDefaultOk, setSavedDefaultOk] = useState(false);
+  const [trackingUrl, setTrackingUrl] = useState<string | null>(null);
+  const [trackingCode, setTrackingCode] = useState<string>('');
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingError, setTrackingError] = useState<SupabaseErrorState | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!open || !order) return;
+    let active = true;
+
     setSelectedKey(initialTemplateKey);
     setPhoneInput(order.clientes?.telefone || '');
-    const tpl = getTemplateString(templates, initialTemplateKey);
-    setMessageText(renderOrderWhatsAppMessage(tpl, order));
     setSavedDefaultOk(false);
-  }, [open, order, initialTemplateKey, templates]);
+    setTrackingError(null);
+    setCopiedLink(false);
+
+    const shortCode = deriveOrderShortCode(order);
+    setTrackingCode(shortCode);
+
+    const tpl = getTemplateString(templates, initialTemplateKey);
+    setMessageText(
+      renderOrderWhatsAppMessage(tpl, order, {
+        codigoCurto: shortCode,
+        trackingUrl: null,
+      })
+    );
+
+    setTrackingLoading(true);
+    ensureOrderTrackingToken(order)
+      .then((res) => {
+        if (!active) return;
+        if (!res.ok || !res.trackingUrl) {
+          setTrackingUrl(null);
+          if (res.error) setTrackingError(res.error);
+          return;
+        }
+        setTrackingUrl(res.trackingUrl);
+        setTrackingCode(res.codigoCurto);
+        setMessageText(
+          renderOrderWhatsAppMessage(tpl, order, {
+            codigoCurto: res.codigoCurto,
+            trackingUrl: res.trackingUrl,
+          })
+        );
+      })
+      .finally(() => {
+        if (active) setTrackingLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [open, order?.id, initialTemplateKey, templates]);
 
   if (!open || !order) return null;
 
@@ -105,7 +156,41 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setSelectedKey(key);
     setSavedDefaultOk(false);
     const tpl = getTemplateString(templates, key);
-    setMessageText(renderOrderWhatsAppMessage(tpl, order));
+    setMessageText(
+      renderOrderWhatsAppMessage(tpl, order, {
+        codigoCurto: trackingCode || deriveOrderShortCode(order),
+        trackingUrl,
+      })
+    );
+  };
+
+  const handleInsertVariable = (token: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setMessageText((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}${token}`);
+      return;
+    }
+    const start = el.selectionStart ?? messageText.length;
+    const end = el.selectionEnd ?? messageText.length;
+    const next = `${messageText.slice(0, start)}${token}${messageText.slice(end)}`;
+    setMessageText(next);
+    setSavedDefaultOk(false);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + token.length, start + token.length);
+    });
+  };
+
+  const handleCopyTrackingLink = async () => {
+    if (!trackingUrl) return;
+    try {
+      await navigator.clipboard.writeText(trackingUrl);
+      setCopiedLink(true);
+      toast.success('Link de acompanhamento copiado!');
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      toast.error('Não foi possível copiar o link.');
+    }
   };
 
   const handleSaveAsDefault = async () => {
@@ -119,8 +204,13 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setSavingDefault(false);
 
     if (!res.ok || !res.data) {
-      toast.error(
-        res.error?.message || 'Não foi possível salvar como novo padrão.'
+      setTrackingError(
+        res.error || {
+          code: 'WA_TEMPLATE_SAVE_ERROR',
+          message: 'Não foi possível salvar como novo padrão.',
+          details: null,
+          hint: null,
+        }
       );
       return;
     }
@@ -131,7 +221,12 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setTimeout(() => setSavedDefaultOk(false), 2500);
   };
 
-  const waUrl = buildWhatsAppUrl(phoneInput, messageText);
+  // Resolve quaisquer variáveis inseridas manualmente na pré-visualização antes de gerar URL do WhatsApp
+  const resolvedMessage = renderOrderWhatsAppMessage(messageText, order, {
+    codigoCurto: trackingCode || deriveOrderShortCode(order),
+    trackingUrl,
+  });
+  const waUrl = buildWhatsAppUrl(phoneInput, resolvedMessage);
 
   return (
     <ModalShell
@@ -142,11 +237,9 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
       zIndexClass="z-[65]"
       icon={<MessageCircle className="w-5 h-5" />}
       title={`Enviar WhatsApp · ${order.cliente_nome}`}
-      subtitle={
-        phoneInput.trim()
-          ? `WhatsApp: ${phoneInput.trim()}`
-          : 'Informe o telefone do cliente abaixo'
-      }
+      subtitle={`Pedido #${trackingCode || deriveOrderShortCode(order)}${
+        phoneInput.trim() ? ` · ${phoneInput.trim()}` : ' · Informe o telefone abaixo'
+      }`}
     >
       <div className="p-3.5 sm:p-4 space-y-3 overflow-x-hidden">
         {/* Quick Template Switcher */}
@@ -170,6 +263,48 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
           })}
         </div>
 
+        {/* Tracking link status */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-2 border border-border text-[11px]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Link2 className="w-3.5 h-3.5 text-primary shrink-0" />
+            {trackingLoading ? (
+              <span className="text-muted">Gerando link individual do pedido...</span>
+            ) : trackingUrl ? (
+              <span className="font-mono text-ink truncate" title={trackingUrl}>
+                {trackingUrl}
+              </span>
+            ) : (
+              <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                Link individual indisponível (verifique o erro abaixo)
+              </span>
+            )}
+          </div>
+          {trackingUrl && (
+            <button
+              type="button"
+              onClick={() => void handleCopyTrackingLink()}
+              className="h-7 px-2.5 rounded-lg bg-surface border border-border hover:border-primary/40 text-ink font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-600" />
+                  <span className="text-emerald-600">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3 text-primary" />
+                  <span>Copiar link</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+
+        <SupabaseErrorAlert
+          error={trackingError}
+          onDismiss={() => setTrackingError(null)}
+        />
+
         {/* Phone field if missing or needs quick tweak */}
         {!order.clientes?.telefone && (
           <div className="space-y-1">
@@ -188,6 +323,27 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
           </div>
         )}
 
+        {/* Clickable Variable Chips */}
+        <div className="space-y-1">
+          <span className="block text-[10px] font-bold text-muted uppercase tracking-wide">
+            Inserir variável dinâmica:
+          </span>
+          <div className="flex flex-wrap gap-1">
+            {WA_TEMPLATE_VARIABLES.slice(0, 7).map((v) => (
+              <button
+                key={v.token}
+                type="button"
+                title={v.desc}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleInsertVariable(v.token)}
+                className="h-6 px-1.5 rounded-md bg-surface-2 hover:bg-primary-soft border border-border hover:border-primary/40 text-[10px] font-mono font-bold text-primary cursor-pointer transition-colors"
+              >
+                {v.token}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Editable Message Preview */}
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
@@ -199,6 +355,7 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
             </span>
           </div>
           <textarea
+            ref={textareaRef}
             rows={6}
             value={messageText}
             onChange={(e) => {

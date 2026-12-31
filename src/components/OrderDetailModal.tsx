@@ -6,9 +6,13 @@ import {
   Bike,
   Calendar,
   CalendarClock,
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   Edit2,
+  ExternalLink,
+  Link2,
   MapPin,
   MessageCircle,
   Navigation,
@@ -21,6 +25,7 @@ import {
   User,
   Wallet,
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import {
   buildMapsUrl,
   buildWazeUrl,
@@ -47,6 +52,10 @@ import {
 } from '../lib/orderPaymentHelpers';
 import { fetchOrderPaymentLedgerSummary } from '../lib/financeApi';
 import { getActiveEmpresaId } from '../lib/empresaTenant';
+import {
+  deriveOrderShortCode,
+  ensureOrderTrackingToken,
+} from '../lib/orderTrackingLink';
 import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
 import { FullScreenDetailOverlay } from './ui/FullScreenDetailOverlay';
 import { Button } from './ui/Button';
@@ -145,6 +154,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const [ledgerError, setLedgerError] = useState<SupabaseErrorState | null>(null);
   const [localError, setLocalError] = useState<SupabaseErrorState | null>(null);
   const [ledgerReloadKey, setLedgerReloadKey] = useState(0);
+  const [trackingLinkUrl, setTrackingLinkUrl] = useState<string | null>(null);
+  const [trackingLinkLoading, setTrackingLinkLoading] = useState(false);
+  const [trackingLinkCopied, setTrackingLinkCopied] = useState(false);
+  const [trackingLinkError, setTrackingLinkError] =
+    useState<SupabaseErrorState | null>(null);
 
   // Hidrata controles a partir do pedido aberto
   useEffect(() => {
@@ -167,6 +181,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     setActiveEntriesCount(0);
     setLedgerError(null);
     setLocalError(null);
+    setTrackingLinkUrl(null);
+    setTrackingLinkCopied(false);
+    setTrackingLinkError(null);
   }, [order?.id, order?.status_pagamento, order?.forma_pagamento, order?.valor_pago, order?.valor_total]);
 
   // Busca valor real conciliado em movimentacoes_financeiras filtrado pelo empresa_id do pedido
@@ -420,6 +437,31 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
   };
 
+  const shortCode = deriveOrderShortCode(order);
+
+  const handleGenerateAndCopyTrackingLink = async () => {
+    setTrackingLinkLoading(true);
+    setTrackingLinkError(null);
+    try {
+      const res = await ensureOrderTrackingToken(order);
+      if (!res.ok || !res.trackingUrl) {
+        if (res.error) setTrackingLinkError(res.error);
+        return;
+      }
+      setTrackingLinkUrl(res.trackingUrl);
+      try {
+        await navigator.clipboard.writeText(res.trackingUrl);
+        setTrackingLinkCopied(true);
+        toast.success('Link individual de acompanhamento copiado!');
+        setTimeout(() => setTrackingLinkCopied(false), 2200);
+      } catch {
+        toast.success('Link gerado! Use o botão Abrir ou copie manualmente.');
+      }
+    } finally {
+      setTrackingLinkLoading(false);
+    }
+  };
+
   return (
     <FullScreenDetailOverlay
       open={Boolean(order)}
@@ -429,9 +471,76 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       headerTone="gradient"
       icon={<Package className="w-4 h-4" />}
       title={order.cliente_nome}
-      subtitle={`${STATUS_LABELS[order.status]} · ${formatBRL(order.valor_total)}`}
+      subtitle={`#${shortCode} · ${STATUS_LABELS[order.status]} · ${formatBRL(order.valor_total)}`}
     >
       <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border shadow-sm space-y-4 text-sm text-ink overflow-x-hidden">
+        {/* Código curto & Link individual de acompanhamento */}
+        <div className="rounded-xl border border-border bg-surface-2/70 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Link2 className="w-4 h-4 text-primary shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-muted">
+                  Código e link de rastreio
+                </p>
+                <p className="text-xs font-mono font-extrabold text-ink truncate">
+                  #{shortCode}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={trackingLinkLoading}
+                onClick={() => void handleGenerateAndCopyTrackingLink()}
+                className="h-8 px-2.5 rounded-lg bg-primary text-white text-[11px] font-bold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer disabled:opacity-60"
+              >
+                {trackingLinkCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>
+                      {trackingLinkLoading
+                        ? 'Gerando...'
+                        : trackingLinkUrl
+                          ? 'Copiar link'
+                          : 'Gerar link'}
+                    </span>
+                  </>
+                )}
+              </button>
+              {trackingLinkUrl && (
+                <a
+                  href={trackingLinkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-8 px-2.5 rounded-lg bg-surface border border-border text-ink text-[11px] font-bold inline-flex items-center gap-1 hover:border-primary/40"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-primary" />
+                  <span>Abrir</span>
+                </a>
+              )}
+            </div>
+          </div>
+
+          {trackingLinkUrl && (
+            <p className="text-[10.5px] font-mono text-muted break-all bg-surface border border-border rounded-lg px-2.5 py-1.5">
+              {trackingLinkUrl}
+            </p>
+          )}
+
+          {trackingLinkError && (
+            <SupabaseErrorAlert
+              error={trackingLinkError}
+              onDismiss={() => setTrackingLinkError(null)}
+            />
+          )}
+        </div>
+
         {/* Quick GPS & WhatsApp Row */}
         <div className={`grid gap-2.5 ${wazeUrl ? 'grid-cols-3' : 'grid-cols-2'}`}>
           {mapsUrl ? (
