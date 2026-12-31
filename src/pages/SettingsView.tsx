@@ -293,7 +293,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Links & Seller slugs
   const [sellers, setSellers] = useState<SellerChatLinkItem[]>([]);
-  const [linkParamMode, setLinkParamMode] = useState<'loja' | 'atendimento'>('loja');
+  const [linkParamMode, setLinkParamMode] = useState<'pedido' | 'atendimento'>('pedido');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Personalização do Painel Inicial (localStorage: gema_dashboard_prefs)
@@ -877,8 +877,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     toast.success('Painel inicial restaurado para a visão operacional padrão.');
   };
 
-  const buildPublicLink = (slug: string, param: 'loja' | 'atendimento') =>
-    `${appOrigin}/?${param}=${encodeURIComponent(slug)}`;
+  const buildPublicLink = (slug: string, param: 'pedido' | 'atendimento') =>
+    param === 'pedido'
+      ? slug === 'loja'
+        ? `${appOrigin}/pedido`
+        : `${appOrigin}/pedido?v=${encodeURIComponent(slug)}`
+      : `${appOrigin}/?atendimento=${encodeURIComponent(slug)}`;
 
   const storePublicUrl = buildPublicLink('loja', linkParamMode);
 
@@ -1523,9 +1527,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Format switch: ?loja= vs ?atendimento= */}
+                {/* Format switch: /pedido vs ?atendimento= (legado) */}
                 <div className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-border">
-                  {(['loja', 'atendimento'] as const).map((mode) => (
+                  {(['pedido', 'atendimento'] as const).map((mode) => (
                     <button
                       key={mode}
                       type="button"
@@ -1536,7 +1540,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'text-muted hover:text-ink'
                       }`}
                     >
-                      ?{mode}=
+                      {mode === 'pedido' ? '/pedido' : '?atendimento='}
                     </button>
                   ))}
                 </div>
@@ -1604,9 +1608,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ) : (
                 <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
                   {sellers.map((seller) => {
-                    const urlLoja = buildPublicLink(seller.slug, 'loja');
+                    const urlPedido = buildPublicLink(seller.slug, 'pedido');
                     const urlAtend = buildPublicLink(seller.slug, 'atendimento');
-                    const activeUrl = linkParamMode === 'loja' ? urlLoja : urlAtend;
+                    const activeUrl = linkParamMode === 'pedido' ? urlPedido : urlAtend;
                     const copyKey = `${seller.id}-${linkParamMode}`;
                     const isCopied = copiedKey === copyKey;
                     return (
@@ -1636,7 +1640,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               Simular
                             </button>
                             <a
-                              href={`${activeUrl}&teste=1`}
+                              href={`${activeUrl}${activeUrl.includes('?') ? '&' : '?'}teste=1`}
                               target="_blank"
                               rel="noopener noreferrer"
                               title="Abrir teste em nova aba"
@@ -2557,7 +2561,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
         title="Simulação Interna do Chat de Vendas"
-        subtitle={`Link ativo: /?${linkParamMode}=${previewSlug}&teste=1`}
+        subtitle={
+          linkParamMode === 'pedido'
+            ? `Link ativo: /pedido${previewSlug && previewSlug !== 'loja' ? `?v=${previewSlug}&teste=1` : '?teste=1'}`
+            : `Link ativo: /?atendimento=${previewSlug}&teste=1`
+        }
         icon={<FlaskConical className="w-5 h-5" />}
         headerTone="gradient"
         maxWidth="2xl"
@@ -2566,6 +2574,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           atendimentoSlug={previewSlug}
           isTestMode={true}
           embedded={true}
+          quickOrderOnly={linkParamMode === 'pedido'}
           onClosePreview={() => setPreviewOpen(false)}
         />
       </ModalShell>

@@ -1117,6 +1117,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         <Truck className="w-3.5 h-3.5" />
                         <span>Acompanhar</span>
                       </button>
+                      <a
+                        href={(() => {
+                          const onSubdomain =
+                            typeof window !== 'undefined' &&
+                            Boolean(empresaSlug) &&
+                            window.location.hostname
+                              .toLowerCase()
+                              .startsWith(`${empresaSlug}.`);
+                          const base =
+                            empresaSlug && !onSubdomain
+                              ? `/pedido/${encodeURIComponent(empresaSlug)}`
+                              : '/pedido';
+                          return sellerSlug
+                            ? `${base}?v=${encodeURIComponent(sellerSlug)}`
+                            : base;
+                        })()}
+                        className="h-8 px-3 rounded-lg border border-[#25D366]/60 bg-[#E7FCEB] hover:bg-[#D9FDD3] text-[#075E54] text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-[#16A34A]" />
+                        <span>Pedido Rápido</span>
+                      </a>
                     </div>
                   </div>
                 ) : (
@@ -1146,6 +1167,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       <Truck className="w-3.5 h-3.5" />
                       <span>Acompanhar</span>
                     </button>
+                    <a
+                      href={(() => {
+                        const onSubdomain =
+                          typeof window !== 'undefined' &&
+                          Boolean(empresaSlug) &&
+                          window.location.hostname
+                            .toLowerCase()
+                            .startsWith(`${empresaSlug}.`);
+                        const base =
+                          empresaSlug && !onSubdomain
+                            ? `/pedido/${encodeURIComponent(empresaSlug)}`
+                            : '/pedido';
+                        return sellerSlug
+                          ? `${base}?v=${encodeURIComponent(sellerSlug)}`
+                          : base;
+                      })()}
+                      className="h-9 px-3 rounded-xl border border-[#25D366]/60 bg-[#E7FCEB] hover:bg-[#D9FDD3] text-[#075E54] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 text-[#16A34A]" />
+                      <span>Pedido Rápido</span>
+                    </a>
                   </div>
                 )}
               </div>

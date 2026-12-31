@@ -209,7 +209,7 @@ async function startServer() {
     }
 
     const reqPath = String(req.path || '/');
-    const pathMatch = /^\/(?:loja|lojavirtual)\/([^/?#]+)/i.exec(reqPath);
+    const pathMatch = /^\/(?:loja|lojavirtual|pedido)\/([^/?#]+)/i.exec(reqPath);
     const pathSlug = pathMatch?.[1]
       ? sanitizeSlugServer(decodeURIComponent(pathMatch[1]))
       : '';
@@ -217,7 +217,9 @@ async function startServer() {
       reqPath === '/loja' ||
       reqPath.startsWith('/loja/') ||
       reqPath === '/lojavirtual' ||
-      reqPath.startsWith('/lojavirtual/');
+      reqPath.startsWith('/lojavirtual/') ||
+      reqPath === '/pedido' ||
+      reqPath.startsWith('/pedido/');
     const hasPublicChatQuery = Boolean(
       String(req.query?.atendimento || '').trim() ||
         String(req.query?.loja || '').trim()
@@ -4621,7 +4623,7 @@ REGRAS OBRIGATÓRIAS:
     });
     // Em desenvolvimento, injeta metadados e manifest dinâmicos para rotas públicas das lojas antes do SPA
     app.get(
-      ['/', '/loja', '/loja/:slug', '/lojavirtual', '/lojavirtual/:slug'],
+      ['/', '/loja', '/loja/:slug', '/lojavirtual', '/lojavirtual/:slug', '/pedido', '/pedido/:slug'],
       async (req, res, next) => {
         try {
           const meta = await resolveRequestTenantMeta(req);
@@ -4630,7 +4632,10 @@ REGRAS OBRIGATÓRIAS:
           const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
           res
             .status(200)
-            .set({ 'Content-Type': 'text/html; charset=utf-8' })
+            .set({
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+            })
             .send(injectMetaIntoHtml(transformed, meta));
         } catch {
           next();
@@ -4652,13 +4657,17 @@ REGRAS OBRIGATÓRIAS:
           const rawHtml = fs.readFileSync(indexPath, 'utf-8');
           res
             .status(200)
-            .set({ 'Content-Type': 'text/html; charset=utf-8' })
+            .set({
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+            })
             .send(injectMetaIntoHtml(rawHtml, meta));
           return;
         }
       } catch {
         // fallback para index.html padrão
       }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(indexPath);
     });
   }

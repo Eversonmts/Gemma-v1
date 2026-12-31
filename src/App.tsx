@@ -1821,7 +1821,7 @@ export default function App() {
     };
   }, []);
 
-  const publicChatRoute = useMemo(() => {
+  const quickOrderRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     if (
@@ -1832,16 +1832,65 @@ export default function App() {
     ) {
       return null;
     }
+
     const params = new URLSearchParams(window.location.search);
-    const slug =
+    const pedidoSlugMatch = /^\/pedido\/([^/?#]+)/i.exec(normalizedPath);
+    const isPedidoPath =
+      normalizedPath === '/pedido' || Boolean(pedidoSlugMatch);
+    const legacySlug =
       params.get('atendimento')?.trim() || params.get('loja')?.trim() || '';
-    if (!slug) return null;
+    const isLegacyLaunch =
+      !isPedidoPath &&
+      Boolean(legacySlug) &&
+      !(
+        params.get('source')?.toLowerCase() === 'pwa' ||
+        (isStandalonePwa() && !params.get('atendimento')?.trim())
+      );
+
+    if (!isPedidoPath && !isLegacyLaunch) return null;
+
+    const sellerParam =
+      params.get('v')?.trim() ||
+      (params.get('atendimento')?.trim() &&
+      params.get('atendimento')?.trim().toLowerCase() !== 'loja'
+        ? params.get('atendimento')?.trim()
+        : '') ||
+      (isLegacyLaunch &&
+      params.get('loja')?.trim() &&
+      params.get('loja')?.trim().toLowerCase() !== 'loja'
+        ? params.get('loja')?.trim()
+        : '') ||
+      '';
+
     return {
       empresaSlug: resolveUrlEmpresaSlug(),
-      slug,
+      atendimentoSlug: sellerParam || 'loja',
       isTestMode: params.get('teste') === '1' || params.get('teste') === 'true',
+      shouldNormalizeUrl: isLegacyLaunch,
     };
   }, []);
+
+  useEffect(() => {
+    if (!quickOrderRoute?.shouldNormalizeUrl || typeof window === 'undefined') return;
+    try {
+      const nextParams = new URLSearchParams();
+      if (quickOrderRoute.atendimentoSlug && quickOrderRoute.atendimentoSlug !== 'loja') {
+        nextParams.set('v', quickOrderRoute.atendimentoSlug);
+      }
+      if (quickOrderRoute.isTestMode) {
+        nextParams.set('teste', '1');
+      }
+      const onSubdomain = Boolean(resolveUrlEmpresaHostname());
+      const basePath =
+        !onSubdomain && quickOrderRoute.empresaSlug
+          ? `/pedido/${encodeURIComponent(quickOrderRoute.empresaSlug)}`
+          : '/pedido';
+      const qs = nextParams.toString();
+      window.history.replaceState({}, '', `${basePath}${qs ? `?${qs}` : ''}`);
+    } catch {
+      // ignora erro de history API
+    }
+  }, [quickOrderRoute]);
 
   const todayLocalISO = useMemo(() => getHojeServidorISO(), [serverTimeTick]);
 
@@ -1866,15 +1915,16 @@ export default function App() {
     );
   }
 
-  if (publicChatRoute && recoveryMode === 'none') {
+  if (quickOrderRoute && recoveryMode === 'none') {
     return (
       <>
         <Toaster position="top-center" toastOptions={toasterOptions} />
         <OfflineIndicator />
         <PublicChatOrderView
-          empresaSlug={publicChatRoute.empresaSlug}
-          atendimentoSlug={publicChatRoute.slug}
-          isTestMode={publicChatRoute.isTestMode}
+          empresaSlug={quickOrderRoute.empresaSlug}
+          atendimentoSlug={quickOrderRoute.atendimentoSlug}
+          isTestMode={quickOrderRoute.isTestMode}
+          quickOrderOnly={true}
         />
       </>
     );

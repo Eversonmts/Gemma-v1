@@ -1,4 +1,4 @@
-const STATIC_CACHE_NAME = 'lojaky-static-assets-v1';
+const STATIC_CACHE_NAME = 'lojaky-static-assets-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -36,12 +36,14 @@ self.addEventListener('fetch', (event) => {
   const acceptHeader = request.headers.get('accept') || '';
   const path = url.pathname.toLowerCase();
 
-  // Nunca cacheia HTML, navegações, manifests dinâmicos ou APIs — evita vazar outra loja no start_url
+  // Nunca cacheia HTML, navegações, manifests dinâmicos, /pedido ou APIs — evita vazar outra loja ou HTML antigo no celular
   if (
     request.mode === 'navigate' ||
     acceptHeader.includes('text/html') ||
     path === '/' ||
     path === '/index.html' ||
+    path === '/pedido' ||
+    path.startsWith('/pedido/') ||
     path.endsWith('.webmanifest') ||
     path === '/manifest.json' ||
     path.startsWith('/api/') ||

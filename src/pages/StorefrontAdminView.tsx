@@ -265,6 +265,17 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
   // Submenu 3: Links dos Vendedores
   if (section === 'links') {
     const resellerUrl = buildTenantStoreUrl(empresa, { revenda: true });
+    const quickOrderOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : '';
+    const quickOrderPath =
+      empresa?.slug &&
+      typeof window !== 'undefined' &&
+      !window.location.hostname.startsWith(`${empresa.slug}.`)
+        ? `/pedido/${empresa.slug}`
+        : '/pedido';
+    const quickOrderUrl = `${quickOrderOrigin}${quickOrderPath}`;
 
     return (
       <div className="w-full max-w-3xl space-y-3">
@@ -278,8 +289,8 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
           </p>
         </div>
 
-        {/* Atalho geral + Revenda */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        {/* Atalho geral + Revenda + Pedido Rápido */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <GemaCard padding="sm" className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-xs font-bold text-ink">Loja Consumidor Final</p>
@@ -302,6 +313,36 @@ export const StorefrontAdminView: React.FC<StorefrontAdminViewProps> = ({
                 rel="noopener noreferrer"
                 className="h-8 w-8 rounded-lg bg-surface-2 border border-border flex items-center justify-center text-ink hover:border-primary/40"
                 title="Abrir loja pública"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </GemaCard>
+
+          <GemaCard padding="sm" className="flex items-center justify-between gap-2 border-emerald-500/35">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                Pedido Rápido (/pedido)
+              </p>
+              <p className="text-[11px] text-muted truncate font-mono-num">
+                {quickOrderUrl}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleCopy(quickOrderUrl, 'quick_order', 'Link de Pedido Rápido copiado!')}
+                className="h-8 px-2.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedKey === 'quick_order' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copiar</span>
+              </button>
+              <a
+                href={quickOrderPath}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-8 w-8 rounded-lg bg-surface-2 border border-border flex items-center justify-center text-ink hover:border-emerald-400"
+                title="Abrir Pedido Rápido"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>

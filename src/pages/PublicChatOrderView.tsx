@@ -56,6 +56,7 @@ interface PublicChatOrderViewProps {
   atendimentoSlug?: string;
   isTestMode?: boolean;
   embedded?: boolean;
+  quickOrderOnly?: boolean;
   onClosePreview?: () => void;
 }
 
@@ -214,6 +215,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   atendimentoSlug = 'loja',
   isTestMode = false,
   embedded = false,
+  quickOrderOnly = false,
   onClosePreview,
 }) => {
   const [loading, setLoading] = useState(true);
@@ -414,17 +416,34 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setTaxas(loadedTaxas);
 
       let serverGeminiReady = false;
-      if (loadedConfig.usar_ia_google) {
+      if (!quickOrderOnly && loadedConfig.usar_ia_google) {
         serverGeminiReady = await fetchServerGeminiStatus();
       }
 
-      const nextEngineMode: 'gemini' | 'guided' = serverGeminiReady ? 'gemini' : 'guided';
+      const nextEngineMode: 'gemini' | 'guided' =
+        quickOrderOnly || !serverGeminiReady ? 'guided' : 'gemini';
       setEngineMode(nextEngineMode);
 
       const initialWelcome =
         nextEngineMode === 'guided'
           ? GUIDED_WELCOME_MESSAGE
           : loadedConfig.mensagem_boas_vindas;
+
+      if (quickOrderOnly) {
+        // No modo /pedido (Pedido Rápido), nunca restaura conversa antiga de atendente/suporte
+        setConversa(null);
+        conversaRef.current = null;
+        setMessages([
+          {
+            id: `welcome-${Date.now()}`,
+            role: 'assistant',
+            text: GUIDED_WELCOME_MESSAGE,
+            timestamp: nowTimeLabel(),
+          },
+        ]);
+        setLoading(false);
+        return;
+      }
 
       const sessaoToken = getOrCreatePublicSessionToken(
         atendimentoSlug || 'loja',
@@ -479,7 +498,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
       setLoading(false);
     },
-    [atendimentoSlug, empresaSlug]
+    [atendimentoSlug, empresaSlug, quickOrderOnly]
   );
 
   useEffect(() => {
@@ -1255,7 +1274,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
   }, [confirmedOrder, contactDigits]);
 
   const isHumanModeActive = Boolean(
-    conversa &&
+    !quickOrderOnly &&
+      conversa &&
       (conversa.modo_humano ||
         conversa.status === 'aguardando_humano' ||
         conversa.status === 'humano_ativo')
@@ -1263,7 +1283,9 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
   // Hide typing bar whenever an interactive card/form is active (unless customer is talking to a human attendant)
   const hasActiveInteractiveCard =
-    Boolean(confirmedOrder) || (engineMode === 'guided' && !isHumanModeActive);
+    Boolean(confirmedOrder) ||
+    quickOrderOnly ||
+    (engineMode === 'guided' && !isHumanModeActive);
 
   const hasProfilePhoto = Boolean(config.foto_perfil_url && !avatarError);
 
@@ -1336,20 +1358,24 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
           </div>
 
           <div className="relative flex items-center gap-1 shrink-0 text-white/90">
-            {!loading && !loadError && !confirmedOrder && !isHumanModeActive && (
-              <button
-                type="button"
-                disabled={callingHuman}
-                onClick={() => void handleRequestHumanClick()}
-                title="Falar com Atendente"
-                aria-label="Falar com Atendente"
-                className="h-7 px-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
-              >
-                <Headset className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Falar com Atendente</span>
-                <span className="sm:hidden">Atendente</span>
-              </button>
-            )}
+            {!quickOrderOnly &&
+              !loading &&
+              !loadError &&
+              !confirmedOrder &&
+              !isHumanModeActive && (
+                <button
+                  type="button"
+                  disabled={callingHuman}
+                  onClick={() => void handleRequestHumanClick()}
+                  title="Falar com Atendente"
+                  aria-label="Falar com Atendente"
+                  className="h-7 px-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <Headset className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Falar com Atendente</span>
+                  <span className="sm:hidden">Atendente</span>
+                </button>
+              )}
 
             {telHref && (
               <a
@@ -1365,8 +1391,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
             <button
               type="button"
               onClick={() => void initConversation(true)}
-              title="Reiniciar conversa"
-              aria-label="Reiniciar conversa"
+              title="Reiniciar pedido"
+              aria-label="Reiniciar pedido"
               className="w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
             >
               <RefreshCw className="w-4 h-4" />
@@ -1393,7 +1419,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                 </button>
                 {headerMenuOpen && (
                   <div className="absolute right-0 top-9 w-48 max-h-[70vh] overflow-y-auto rounded-xl bg-white text-slate-800 shadow-lg border border-slate-200 py-1 z-50">
-                    {!isHumanModeActive && (
+                    {!quickOrderOnly && !isHumanModeActive && (
                       <button
                         type="button"
                         onClick={() => void handleRequestHumanClick()}
@@ -1616,8 +1642,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                         </div>
                       )}
 
-                      <div className="pt-1 border-t border-slate-100">
-                        {supportWhatsappUrl ? (
+                      {supportWhatsappUrl ? (
+                        <div className="pt-1 border-t border-slate-100">
                           <a
                             href={supportWhatsappUrl}
                             target="_blank"
@@ -1627,7 +1653,9 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                             <MessageCircle className="w-4 h-4 text-[#25D366]" />
                             Falar no WhatsApp
                           </a>
-                        ) : (
+                        </div>
+                      ) : !quickOrderOnly ? (
+                        <div className="pt-1 border-t border-slate-100">
                           <button
                             type="button"
                             onClick={() => void handleRequestHumanClick()}
@@ -1636,8 +1664,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                             <MessageCircle className="w-4 h-4 text-[#25D366]" />
                             Falar no WhatsApp
                           </button>
-                        )}
-                      </div>
+                        </div>
+                      ) : null}
                     </div>
                   )}
 
@@ -1788,7 +1816,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                               <MessageCircle className="w-4 h-4" />
                               Falar no WhatsApp
                             </a>
-                          ) : (
+                          ) : !quickOrderOnly ? (
                             <button
                               type="button"
                               onClick={() => void handleRequestHumanClick()}
@@ -1797,6 +1825,10 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                               <MessageCircle className="w-4 h-4" />
                               Falar no WhatsApp
                             </button>
+                          ) : (
+                            <p className="text-[11px] font-semibold text-amber-800 bg-white/70 rounded-lg px-2.5 py-2 border border-amber-200">
+                              WhatsApp da loja não configurado no momento.
+                            </p>
                           )}
                           <button
                             type="button"

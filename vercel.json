@@ -14,6 +14,14 @@
       "destination": "/api/storefront-meta"
     },
     {
+      "source": "/pedido/:slug",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/pedido",
+      "destination": "/index.html"
+    },
+    {
       "source": "/",
       "has": [
         {
@@ -26,6 +34,26 @@
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/pedido",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/pedido/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
     }
   ]
 }

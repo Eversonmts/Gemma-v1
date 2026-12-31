@@ -439,8 +439,8 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
     setPreviewOpen(true);
   };
 
-  const storePublicUrl = `${appOrigin}/?atendimento=loja`;
-  const storeTestUrl = `${appOrigin}/?atendimento=loja&teste=1`;
+  const storePublicUrl = `${appOrigin}/pedido`;
+  const storeTestUrl = `${appOrigin}/pedido?teste=1`;
 
   return (
     <div className="space-y-6">
@@ -1129,7 +1129,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
               ) : (
                 <div className="space-y-2.5 max-h-[320px] overflow-y-auto pr-0.5">
                   {sellers.map((seller) => {
-                    const sellerUrl = `${appOrigin}/?atendimento=${encodeURIComponent(
+                    const sellerUrl = `${appOrigin}/pedido?v=${encodeURIComponent(
                       seller.slug
                     )}`;
                     const sellerTestUrl = `${sellerUrl}&teste=1`;
@@ -1219,7 +1219,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
         title="Simulação Interna do Chat de Vendas"
-        subtitle={`Link ativo: /?atendimento=${previewSlug}&teste=1`}
+        subtitle={`Link ativo: /pedido${previewSlug && previewSlug !== 'loja' ? `?v=${previewSlug}&teste=1` : '?teste=1'}`}
         icon={<FlaskConical className="w-5 h-5" />}
         headerTone="gradient"
         maxWidth="2xl"
@@ -1228,6 +1228,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
           atendimentoSlug={previewSlug}
           isTestMode={true}
           embedded={true}
+          quickOrderOnly={true}
           onClosePreview={() => setPreviewOpen(false)}
         />
       </ModalShell>
