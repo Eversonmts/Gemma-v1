@@ -1,6 +1,14 @@
 import { supabase } from './supabase';
 import { getActiveEmpresaId } from './empresaTenant';
-import { extractLocalISODate, getHojeLocalISO } from './format';
+import { extractLocalISODate, formatBRL, getHojeLocalISO } from './format';
+import { recordAuditLog } from './auditLog';
+import {
+  buildOrderPaymentIdempotencyKey,
+  calcSaldoPendente,
+  EditablePaymentMethod,
+  EditablePaymentStatus,
+  roundMoney2,
+} from './orderPaymentHelpers';
 import {
   Cliente,
   DeliveryOwnerType,
@@ -1285,6 +1293,7 @@ export async function lancarMovimentacaoManual(
 
 export interface OrderCompletionParams {
   pedidoId: string;
+  empresaId?: string | null;
   modoPagamento?: OrderCompletionMode;
   formaPagamento?: PaymentMethod;
   tipoEntregador?: DeliveryOwnerType;
@@ -1302,10 +1311,626 @@ export interface OrderCompletionResult {
   forma_pagamento: PaymentMethod;
   status_pagamento: PaymentStatus;
   valor_total: number;
+  valor_pago?: number;
+  saldo_pendente?: number;
   data_entrega?: string;
   mercadorias_caixa?: number;
   entregas_caixa?: number;
   custo_entrega?: number;
+}
+
+export interface OrderPaymentLedgerSummary {
+  totalEntradas: number;
+  totalEstornosEntrada: number;
+  netPaid: number;
+  activeEntryRows: FinanceiroExtratoRow[];
+  hasEstornos: boolean;
+  existingIdempotencyKeys: string[];
+}
+
+export interface AdjustOrderPaymentInput {
+  pedidoId: string;
+  empresaId?: string | null;
+  formaPagamento: EditablePaymentMethod;
+  statusPagamento: EditablePaymentStatus;
+  valorPago: number;
+  motivo?: string | null;
+  confirmarFiadoNaoRevenda?: boolean;
+  dataMovimentacao?: string | null;
+}
+
+export interface AdjustOrderPaymentResult {
+  pedidoId: string;
+  empresaId: string;
+  formaPagamento: EditablePaymentMethod;
+  statusPagamento: EditablePaymentStatus;
+  valorTotal: number;
+  valorPago: number;
+  saldoPendente: number;
+  deltaFinanceiro: number;
+  missingValorPagoColumn?: boolean;
+  sanitizedLegacyStatus?: string | null;
+}
+
+function splitAmountAcrossAccounts(
+  amount: number,
+  valorProdutos: number,
+  taxaEntrega: number
+): { mercadorias: number; entregas: number } {
+  const cleanAmount = roundMoney2(Math.max(0, amount));
+  const prod = Math.max(0, roundMoney2(valorProdutos));
+  const taxa = Math.max(0, roundMoney2(taxaEntrega));
+  const total = roundMoney2(prod + taxa);
+
+  if (cleanAmount <= 0) return { mercadorias: 0, entregas: 0 };
+  if (taxa <= 0 || total <= 0) return { mercadorias: cleanAmount, entregas: 0 };
+  if (prod <= 0) return { mercadorias: 0, entregas: cleanAmount };
+
+  const entregasShare = roundMoney2(
+    Math.min(cleanAmount, (cleanAmount * taxa) / total)
+  );
+  const mercadoriasShare = roundMoney2(Math.max(0, cleanAmount - entregasShare));
+  return { mercadorias: mercadoriasShare, entregas: entregasShare };
+}
+
+async function insertMovimentacoesIdempotent(
+  rows: Array<Record<string, any>>
+): Promise<{ ok: boolean; skippedDuplicate?: boolean; error?: SupabaseErrorState }> {
+  if (rows.length === 0) return { ok: true };
+
+  let { error } = await supabase.from('movimentacoes_financeiras').insert(rows);
+
+  if (error) {
+    const code = String(error.code || '');
+    const msg = String(error.message || '').toLowerCase();
+
+    // Conflito de idempotency_key -> já existe lançamento equivalente (não duplica)
+    if (code === '23505' && msg.includes('idempotency')) {
+      return { ok: true, skippedDuplicate: true };
+    }
+
+    // Fallback seguro apenas se a coluna idempotency_key ainda não existir na base
+    if (code === '42703' || msg.includes('idempotency_key')) {
+      const stripped = rows.map(({ idempotency_key: _ignored, ...rest }) => rest);
+      const retry = await supabase.from('movimentacoes_financeiras').insert(stripped);
+      error = retry.error;
+    }
+  }
+
+  if (error) {
+    return { ok: false, error: extractSupabaseError(error) };
+  }
+  return { ok: true };
+}
+
+async function updatePedidoScopedWithOptionalValorPago(
+  pedidoId: string,
+  empresaId: string | null | undefined,
+  payload: Record<string, any>
+): Promise<{
+  ok: boolean;
+  missingValorPagoColumn?: boolean;
+  error?: SupabaseErrorState;
+}> {
+  let query = supabase.from('pedidos').update(payload).eq('id', pedidoId);
+  if (empresaId) {
+    query = query.eq('empresa_id', empresaId);
+  }
+  let { error } = await query;
+  let missingValorPagoColumn = false;
+
+  if (error) {
+    const msg = String(error.message || '').toLowerCase();
+    const code = String(error.code || '');
+    if (
+      'valor_pago' in payload &&
+      (code === '42703' || msg.includes('valor_pago'))
+    ) {
+      missingValorPagoColumn = true;
+      const { valor_pago: _omit, ...retryPayload } = payload;
+      let retryQuery = supabase
+        .from('pedidos')
+        .update(retryPayload)
+        .eq('id', pedidoId);
+      if (empresaId) {
+        retryQuery = retryQuery.eq('empresa_id', empresaId);
+      }
+      const retryRes = await retryQuery;
+      error = retryRes.error;
+    }
+  }
+
+  if (error) {
+    return { ok: false, missingValorPagoColumn, error: extractSupabaseError(error) };
+  }
+  return { ok: true, missingValorPagoColumn };
+}
+
+export async function fetchOrderPaymentLedgerSummary(
+  pedidoId: string,
+  empresaId?: string | null
+): Promise<FinanceApiResult<OrderPaymentLedgerSummary>> {
+  const activeEmpresaId = empresaId || getActiveEmpresaId();
+  try {
+    let query = supabase
+      .from('movimentacoes_financeiras')
+      .select('*')
+      .eq('pedido_id', pedidoId);
+    if (activeEmpresaId) {
+      query = query.eq('empresa_id', activeEmpresaId);
+    }
+
+    let { data, error } = await query;
+    if (
+      error &&
+      activeEmpresaId &&
+      (String(error.code || '') === '42703' ||
+        String(error.message || '').toLowerCase().includes('empresa_id'))
+    ) {
+      const retry = await supabase
+        .from('movimentacoes_financeiras')
+        .select('*')
+        .eq('pedido_id', pedidoId);
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    const rows = (data || []) as FinanceiroExtratoRow[];
+    const reversedIds = new Set(
+      rows
+        .map((r) => r.estornado_de_id)
+        .filter((id): id is string => Boolean(id))
+    );
+    const byId = new Map<string, FinanceiroExtratoRow>();
+    const existingIdempotencyKeys: string[] = [];
+
+    for (const r of rows) {
+      if (r.id) byId.set(String(r.id), r);
+      if (r.idempotency_key) existingIdempotencyKeys.push(String(r.idempotency_key));
+    }
+
+    let totalEntradas = 0;
+    let totalEstornosEntrada = 0;
+    let hasEstornos = false;
+    const activeEntryRows: FinanceiroExtratoRow[] = [];
+
+    for (const r of rows) {
+      const val = Math.max(0, Number(r.valor) || 0);
+      if (r.tipo === 'entrada') {
+        totalEntradas = roundMoney2(totalEntradas + val);
+        if (!reversedIds.has(r.id)) {
+          activeEntryRows.push(r);
+        }
+      } else if (r.tipo === 'estorno') {
+        hasEstornos = true;
+        const orig = r.estornado_de_id ? byId.get(String(r.estornado_de_id)) : undefined;
+        if (orig) {
+          if (orig.tipo === 'entrada') {
+            totalEstornosEntrada = roundMoney2(totalEstornosEntrada + val);
+          }
+        } else {
+          const desc = String(r.descricao || '').toLowerCase();
+          if (!desc.includes('custo') && !desc.includes('despesa')) {
+            totalEstornosEntrada = roundMoney2(totalEstornosEntrada + val);
+          }
+        }
+      }
+    }
+
+    const netPaid = Math.max(0, roundMoney2(totalEntradas - totalEstornosEntrada));
+    return {
+      ok: true,
+      data: {
+        totalEntradas,
+        totalEstornosEntrada,
+        netPaid,
+        activeEntryRows,
+        hasEstornos,
+        existingIdempotencyKeys,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao consultar ledger financeiro do pedido'),
+    };
+  }
+}
+
+export async function ajustarPagamentoPedido(
+  input: AdjustOrderPaymentInput,
+  currentUser?: UsuarioEquipe | null
+): Promise<FinanceApiResult<AdjustOrderPaymentResult>> {
+  const activeEmpresaId = input.empresaId || getActiveEmpresaId();
+  if (!activeEmpresaId) {
+    return {
+      ok: false,
+      error: {
+        code: 'MISSING_EMPRESA_ID',
+        message: 'Empresa ativa não identificada para ajustar o pagamento.',
+        details: 'Toda operação financeira exige o empresa_id da loja selecionada.',
+        hint: 'Selecione uma empresa ativa e tente novamente.',
+      },
+    };
+  }
+
+  try {
+    let orderRes = await supabase
+      .from('pedidos')
+      .select(
+        'id, empresa_id, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, valor_pago, data_entrega'
+      )
+      .eq('id', input.pedidoId)
+      .eq('empresa_id', activeEmpresaId)
+      .limit(1)
+      .maybeSingle();
+
+    if (
+      orderRes.error &&
+      (String(orderRes.error.code || '') === '42703' ||
+        String(orderRes.error.message || '').toLowerCase().includes('valor_pago'))
+    ) {
+      orderRes = await supabase
+        .from('pedidos')
+        .select(
+          'id, empresa_id, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega'
+        )
+        .eq('id', input.pedidoId)
+        .eq('empresa_id', activeEmpresaId)
+        .limit(1)
+        .maybeSingle() as any;
+    }
+
+    if (orderRes.error) {
+      return { ok: false, error: extractSupabaseError(orderRes.error) };
+    }
+    if (!orderRes.data) {
+      return {
+        ok: false,
+        error: {
+          code: 'ORDER_NOT_FOUND',
+          message: 'Pedido não encontrado nesta empresa.',
+          details: `pedido_id=${input.pedidoId} | empresa_id=${activeEmpresaId}`,
+          hint: 'Verifique se o pedido pertence à empresa ativa.',
+        },
+      };
+    }
+
+    const order = orderRes.data as Record<string, any>;
+    const valorTotal = Math.max(0, roundMoney2(Number(order.valor_total) || 0));
+    const valorProdutos = Math.max(0, roundMoney2(Number(order.valor_produtos) || 0));
+    const taxaEntrega = Math.max(0, roundMoney2(Number(order.taxa_entrega) || 0));
+    const prevStatusRaw = String(order.status_pagamento || 'pendente').toLowerCase();
+    const prevForma = String(order.forma_pagamento || 'nao_informado').toLowerCase();
+    const prevValorPagoCol =
+      order.valor_pago !== undefined && order.valor_pago !== null
+        ? Math.max(0, roundMoney2(Number(order.valor_pago)))
+        : null;
+
+    let isReseller = false;
+    if (order.cliente_id) {
+      const cliRes = await supabase
+        .from('clientes')
+        .select('tipo_cliente')
+        .eq('id', order.cliente_id)
+        .eq('empresa_id', activeEmpresaId)
+        .limit(1)
+        .maybeSingle();
+      if (!cliRes.error && cliRes.data?.tipo_cliente === 'revenda') {
+        isReseller = true;
+      }
+    }
+
+    if (
+      input.formaPagamento === 'fiado' &&
+      !isReseller &&
+      !input.confirmarFiadoNaoRevenda
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'FIADO_CONFIRMATION_REQUIRED',
+          message: 'Confirmação necessária para definir Fiado em cliente não-revenda.',
+          details:
+            'Clientes avulsos não devem ser misturados com a carteira de revenda sem confirmação explícita.',
+          hint: 'Marque a caixa de confirmação para prosseguir.',
+        },
+      };
+    }
+
+    const requestedPago = roundMoney2(Number(input.valorPago) || 0);
+    if (!Number.isFinite(requestedPago) || requestedPago < 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_PAYMENT_AMOUNT',
+          message: 'Informe um valor pago válido (maior ou igual a zero).',
+          details: null,
+          hint: null,
+        },
+      };
+    }
+
+    let nextValorPago = requestedPago;
+    let nextStatusPagamento: EditablePaymentStatus = input.statusPagamento;
+
+    if (nextStatusPagamento === 'pago') {
+      nextValorPago = valorTotal;
+    } else if (nextStatusPagamento === 'estornado') {
+      nextValorPago = 0;
+    } else if (nextStatusPagamento === 'pendente' && nextValorPago > 0.009) {
+      nextStatusPagamento =
+        valorTotal > 0 && nextValorPago + 0.009 >= valorTotal ? 'pago' : 'parcial';
+    } else if (nextStatusPagamento === 'parcial' && nextValorPago <= 0.009) {
+      nextStatusPagamento = input.formaPagamento === 'fiado' ? 'fiado' : 'pendente';
+    } else if (
+      nextStatusPagamento === 'parcial' &&
+      valorTotal > 0 &&
+      nextValorPago + 0.009 >= valorTotal
+    ) {
+      nextValorPago = valorTotal;
+      nextStatusPagamento = 'pago';
+    }
+
+    const saldoPendente = calcSaldoPendente(valorTotal, nextValorPago);
+
+    const ledgerRes = await fetchOrderPaymentLedgerSummary(
+      input.pedidoId,
+      activeEmpresaId
+    );
+    if (!ledgerRes.ok || !ledgerRes.data) {
+      return { ok: false, error: ledgerRes.error };
+    }
+
+    const currentNetPaid = ledgerRes.data.netPaid;
+    const delta = roundMoney2(nextValorPago - currentNetPaid);
+    const movDate =
+      extractLocalISODate(input.dataMovimentacao) ||
+      extractLocalISODate(order.data_entrega) ||
+      getHojeLocalISO();
+    const motivoText = String(input.motivo || '').trim();
+    const shortId = input.pedidoId.slice(0, 8).toUpperCase();
+
+    if (nextStatusPagamento === 'estornado' && ledgerRes.data.activeEntryRows.length > 0) {
+      const estRes = await estornarPedidoNoFinanceiro(
+        input.pedidoId,
+        motivoText || 'Estorno manual no ajuste do pedido',
+        currentUser,
+        { onlyEntries: true, empresaId: activeEmpresaId }
+      );
+      if (!estRes.ok) {
+        return { ok: false, error: estRes.error };
+      }
+    } else if (delta > 0.009) {
+      const split = splitAmountAcrossAccounts(delta, valorProdutos, taxaEntrega);
+      const kind =
+        nextStatusPagamento === 'pago' && currentNetPaid <= 0.009
+          ? 'quitacao_total'
+          : nextStatusPagamento === 'parcial'
+            ? 'pagamento_parcial'
+            : 'ajuste';
+      const baseKey = buildOrderPaymentIdempotencyKey(
+        input.pedidoId,
+        kind,
+        delta,
+        `${Math.round(currentNetPaid * 100)}`
+      );
+
+      const newRows: Array<Record<string, any>> = [];
+      if (split.mercadorias > 0.009) {
+        const keyMerc = `${baseKey}:merc`;
+        if (!ledgerRes.data.existingIdempotencyKeys.includes(keyMerc)) {
+          newRows.push({
+            empresa_id: activeEmpresaId,
+            tipo: 'entrada',
+            conta_financeira: 'mercadorias',
+            componente: 'mercadorias',
+            categoria:
+              nextStatusPagamento === 'parcial'
+                ? 'Pagamento Parcial'
+                : 'Recebimento de Pedido',
+            descricao: `Pgto Pedido #${shortId} - ${order.cliente_nome}${
+              motivoText ? ` (${motivoText})` : ''
+            }`,
+            valor: split.mercadorias,
+            data_movimentacao: movDate,
+            pedido_id: input.pedidoId,
+            origem_lancamento: 'ajuste_pagamento',
+            idempotency_key: keyMerc,
+            estornado_de_id: null,
+            usuario_id: currentUser?.id || null,
+          });
+        }
+      }
+      if (split.entregas > 0.009) {
+        const keyEnt = `${baseKey}:ent`;
+        if (!ledgerRes.data.existingIdempotencyKeys.includes(keyEnt)) {
+          newRows.push({
+            empresa_id: activeEmpresaId,
+            tipo: 'entrada',
+            conta_financeira: 'entregas',
+            componente: 'taxa_entrega',
+            categoria: 'Taxa de Entrega',
+            descricao: `Taxa entrega Pedido #${shortId} - ${order.cliente_nome}${
+              motivoText ? ` (${motivoText})` : ''
+            }`,
+            valor: split.entregas,
+            data_movimentacao: movDate,
+            pedido_id: input.pedidoId,
+            origem_lancamento: 'ajuste_pagamento',
+            idempotency_key: keyEnt,
+            estornado_de_id: null,
+            usuario_id: currentUser?.id || null,
+          });
+        }
+      }
+
+      if (newRows.length > 0) {
+        const insRes = await insertMovimentacoesIdempotent(newRows);
+        if (!insRes.ok) {
+          return { ok: false, error: insRes.error };
+        }
+      }
+    } else if (delta < -0.009) {
+      let remainingToReverse = roundMoney2(Math.abs(delta));
+      const estornosRows: Array<Record<string, any>> = [];
+      const sortedActives = [...ledgerRes.data.activeEntryRows].sort(
+        (a, b) => (Number(b.valor) || 0) - (Number(a.valor) || 0)
+      );
+
+      for (const orig of sortedActives) {
+        if (remainingToReverse <= 0.009) break;
+        const origVal = roundMoney2(Math.max(0, Number(orig.valor) || 0));
+        if (origVal <= 0.009) continue;
+        const reverseAmt = roundMoney2(Math.min(origVal, remainingToReverse));
+        const keyEst = buildOrderPaymentIdempotencyKey(
+          input.pedidoId,
+          'estorno',
+          reverseAmt,
+          orig.id.slice(0, 8)
+        );
+        if (ledgerRes.data.existingIdempotencyKeys.includes(keyEst)) {
+          remainingToReverse = roundMoney2(remainingToReverse - reverseAmt);
+          continue;
+        }
+        estornosRows.push({
+          empresa_id: activeEmpresaId,
+          tipo: 'estorno',
+          conta_financeira: orig.conta_financeira ?? 'mercadorias',
+          componente:
+            orig.conta_financeira === 'entregas' ? 'taxa_entrega' : 'mercadorias',
+          categoria: 'Estorno / Ajuste',
+          descricao: `Estorno/ajuste Pedido #${shortId}: ${orig.descricao}${
+            motivoText ? ` — ${motivoText}` : ''
+          }`,
+          valor: reverseAmt,
+          data_movimentacao: getHojeLocalISO(),
+          pedido_id: input.pedidoId,
+          origem_lancamento: 'estorno_ajuste_pagamento',
+          idempotency_key: keyEst,
+          estornado_de_id: orig.id,
+          usuario_id: currentUser?.id || null,
+        });
+        remainingToReverse = roundMoney2(remainingToReverse - reverseAmt);
+      }
+
+      if (remainingToReverse > 0.009) {
+        const keyExtra = buildOrderPaymentIdempotencyKey(
+          input.pedidoId,
+          'estorno',
+          remainingToReverse,
+          `comp_${Math.round(currentNetPaid * 100)}`
+        );
+        estornosRows.push({
+          empresa_id: activeEmpresaId,
+          tipo: 'estorno',
+          conta_financeira: 'mercadorias',
+          componente: 'mercadorias',
+          categoria: 'Estorno / Ajuste',
+          descricao: `Ajuste compensatório Pedido #${shortId} - ${order.cliente_nome}${
+            motivoText ? ` — ${motivoText}` : ''
+          }`,
+          valor: remainingToReverse,
+          data_movimentacao: getHojeLocalISO(),
+          pedido_id: input.pedidoId,
+          origem_lancamento: 'estorno_ajuste_pagamento',
+          idempotency_key: keyExtra,
+          estornado_de_id: null,
+          usuario_id: currentUser?.id || null,
+        });
+      }
+
+      const estInsRes = await insertMovimentacoesIdempotent(estornosRows);
+      if (!estInsRes.ok) {
+        return { ok: false, error: estInsRes.error };
+      }
+    }
+
+    const updRes = await updatePedidoScopedWithOptionalValorPago(
+      input.pedidoId,
+      activeEmpresaId,
+      {
+        forma_pagamento: input.formaPagamento,
+        status_pagamento: nextStatusPagamento,
+        valor_pago: nextValorPago,
+      }
+    );
+
+    if (!updRes.ok) {
+      return { ok: false, error: updRes.error };
+    }
+
+    const sanitizedLegacyStatus =
+      prevStatusRaw === 'faturado' ? prevStatusRaw : null;
+
+    if (currentUser) {
+      const changes: string[] = [];
+      if (prevForma !== input.formaPagamento) {
+        changes.push(`Forma de pagamento: ${prevForma} -> ${input.formaPagamento}`);
+      }
+      if (prevStatusRaw !== nextStatusPagamento) {
+        changes.push(
+          sanitizedLegacyStatus
+            ? `Saneamento legado status_pagamento: ${prevStatusRaw} -> ${nextStatusPagamento}`
+            : `Status pagamento: ${prevStatusRaw} -> ${nextStatusPagamento}`
+        );
+      }
+      if (
+        prevValorPagoCol === null ||
+        Math.abs(prevValorPagoCol - nextValorPago) > 0.009
+      ) {
+        changes.push(
+          `Valor pago: ${formatBRL(prevValorPagoCol ?? currentNetPaid)} -> ${formatBRL(
+            nextValorPago
+          )} (Saldo pendente: ${formatBRL(saldoPendente)})`
+        );
+      }
+      if (Math.abs(delta) > 0.009) {
+        changes.push(
+          `Conciliação financeira (movimentacoes_financeiras): ${
+            delta > 0 ? `+${formatBRL(delta)}` : `-${formatBRL(Math.abs(delta))}`
+          }`
+        );
+      }
+      if (motivoText) {
+        changes.push(`Motivo do ajuste: ${motivoText}`);
+      }
+      if (changes.length > 0) {
+        await recordAuditLog({
+          currentUser,
+          entidade: 'pedido',
+          registroId: input.pedidoId,
+          registroReferencia: String(order.cliente_nome || ''),
+          changes,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        pedidoId: input.pedidoId,
+        empresaId: activeEmpresaId,
+        formaPagamento: input.formaPagamento,
+        statusPagamento: nextStatusPagamento,
+        valorTotal,
+        valorPago: nextValorPago,
+        saldoPendente,
+        deltaFinanceiro: delta,
+        missingValorPagoColumn: updRes.missingValorPagoColumn,
+        sanitizedLegacyStatus,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: extractSupabaseError(err, 'Erro ao ajustar pagamento do pedido'),
+    };
+  }
 }
 
 export async function syncOrderDeliveryDateInSupabase(params: {
@@ -1369,7 +1994,7 @@ export async function syncOrderDeliveryDateInSupabase(params: {
 
 export async function concluirPedidoNoFinanceiro(
   params: OrderCompletionParams,
-  _currentUser?: UsuarioEquipe | null
+  currentUser?: UsuarioEquipe | null
 ): Promise<FinanceApiResult<OrderCompletionResult>> {
   if (inFlightOrderCompletions.has(params.pedidoId)) {
     return {
@@ -1384,14 +2009,37 @@ export async function concluirPedidoNoFinanceiro(
   inFlightOrderCompletions.add(params.pedidoId);
 
   try {
-    const { data: orderData, error: orderErr } = await supabase
+    const contextEmpresaId = params.empresaId || getActiveEmpresaId();
+
+    let orderQuery = supabase
       .from('pedidos')
       .select(
-        'id, cliente_id, status, data_entrega, forma_pagamento, status_pagamento, valor_total, tipo_entregador, custo_entrega, entregador_id'
+        'id, empresa_id, cliente_id, cliente_nome, status, data_entrega, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, valor_pago, tipo_entregador, custo_entrega, entregador_id'
       )
-      .eq('id', params.pedidoId)
-      .limit(1)
-      .maybeSingle();
+      .eq('id', params.pedidoId);
+    if (contextEmpresaId) {
+      orderQuery = orderQuery.eq('empresa_id', contextEmpresaId);
+    }
+    let { data: orderData, error: orderErr } = await orderQuery.limit(1).maybeSingle();
+
+    if (
+      orderErr &&
+      (String(orderErr.code || '') === '42703' ||
+        String(orderErr.message || '').toLowerCase().includes('valor_pago'))
+    ) {
+      let retryOrderQuery = supabase
+        .from('pedidos')
+        .select(
+          'id, empresa_id, cliente_id, cliente_nome, status, data_entrega, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, tipo_entregador, custo_entrega, entregador_id'
+        )
+        .eq('id', params.pedidoId);
+      if (contextEmpresaId) {
+        retryOrderQuery = retryOrderQuery.eq('empresa_id', contextEmpresaId);
+      }
+      const retryRes = await retryOrderQuery.limit(1).maybeSingle();
+      orderData = retryRes.data as any;
+      orderErr = retryRes.error;
+    }
 
     if (orderErr) {
       return { ok: false, error: extractSupabaseError(orderErr) };
@@ -1399,31 +2047,57 @@ export async function concluirPedidoNoFinanceiro(
     if (!orderData) {
       return {
         ok: false,
-        error: { message: 'Pedido não encontrado.', details: null },
+        error: { message: 'Pedido não encontrado na empresa ativa.', details: null },
       };
     }
 
     const order = orderData as Pick<
       Pedido,
       | 'id'
+      | 'empresa_id'
       | 'cliente_id'
+      | 'cliente_nome'
       | 'status'
       | 'data_entrega'
       | 'forma_pagamento'
       | 'status_pagamento'
+      | 'valor_produtos'
+      | 'taxa_entrega'
       | 'valor_total'
+      | 'valor_pago'
       | 'tipo_entregador'
       | 'custo_entrega'
       | 'entregador_id'
     >;
 
+    const activeEmpresaId = order.empresa_id || contextEmpresaId || null;
+
+    let isReseller = false;
+    if (order.cliente_id) {
+      let cliQuery = supabase
+        .from('clientes')
+        .select('tipo_cliente')
+        .eq('id', order.cliente_id);
+      if (activeEmpresaId) {
+        cliQuery = cliQuery.eq('empresa_id', activeEmpresaId);
+      }
+      const cliRes = await cliQuery.limit(1).maybeSingle();
+      if (!cliRes.error && cliRes.data?.tipo_cliente === 'revenda') {
+        isReseller = true;
+      }
+    }
+
+    const isExplicitFiado =
+      params.modoPagamento === 'fiado' ||
+      params.formaPagamento === 'fiado' ||
+      (!params.formaPagamento && order.forma_pagamento === 'fiado') ||
+      (!params.modoPagamento &&
+        (order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado'));
+
+    // Regra global: revenda ou forma_pagamento = 'fiado' permanece fiado;
+    // não-revenda e não-fiado quita automaticamente como 'pago' com idempotência.
     const resolvedModo: OrderCompletionMode =
-      params.modoPagamento ??
-      (params.formaPagamento === 'fiado' ||
-      order.status_pagamento === 'fiado' ||
-      order.forma_pagamento === 'fiado'
-        ? 'fiado'
-        : 'total');
+      isReseller || isExplicitFiado ? 'fiado' : 'total';
 
     const effectivePayStatus: PaymentStatus =
       resolvedModo === 'fiado' ? 'fiado' : 'pago';
@@ -1474,12 +2148,16 @@ export async function concluirPedidoNoFinanceiro(
       extractLocalISODate(order.data_entrega) ||
       getHojeLocalISO();
 
-    // Garante que pedidos.data_entrega reflita a data escolhida antes da RPC caso a função do banco leia pedidos.data_entrega
+    // Garante que pedidos.data_entrega reflita a data escolhida antes da RPC
     if (extractLocalISODate(order.data_entrega) !== chosenDeliveryDate) {
-      const { error: preDateErr } = await supabase
+      let preDateQuery = supabase
         .from('pedidos')
         .update({ data_entrega: chosenDeliveryDate })
         .eq('id', order.id);
+      if (activeEmpresaId) {
+        preDateQuery = preDateQuery.eq('empresa_id', activeEmpresaId);
+      }
+      const { error: preDateErr } = await preDateQuery;
       if (preDateErr) {
         return { ok: false, error: extractSupabaseError(preDateErr) };
       }
@@ -1495,6 +2173,86 @@ export async function concluirPedidoNoFinanceiro(
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
+    }
+
+    const valorTotal = roundMoney(Math.max(0, Number(order.valor_total) || 0));
+    const valorProdutos = roundMoney(Math.max(0, Number(order.valor_produtos) || 0));
+    const taxaEntrega = roundMoney(Math.max(0, Number(order.taxa_entrega) || 0));
+    let finalValorPago = effectivePayStatus === 'pago' ? valorTotal : Math.max(0, roundMoney(Number(order.valor_pago) || 0));
+
+    // Reconciliação global pós-RPC (idempotente): nunca duplica entradas em movimentacoes_financeiras
+    const ledgerRes = await fetchOrderPaymentLedgerSummary(order.id, activeEmpresaId);
+    if (ledgerRes.ok && ledgerRes.data) {
+      if (effectivePayStatus === 'pago') {
+        const missingAmount = roundMoney2(valorTotal - ledgerRes.data.netPaid);
+        if (missingAmount > 0.009) {
+          const split = splitAmountAcrossAccounts(missingAmount, valorProdutos, taxaEntrega);
+          const baseKey = buildOrderPaymentIdempotencyKey(
+            order.id,
+            'entrega_auto_pago',
+            missingAmount,
+            `${Math.round(ledgerRes.data.netPaid * 100)}`
+          );
+          const shortId = order.id.slice(0, 8).toUpperCase();
+          const autoRows: Array<Record<string, any>> = [];
+          if (split.mercadorias > 0.009 && !ledgerRes.data.existingIdempotencyKeys.includes(`${baseKey}:merc`)) {
+            autoRows.push({
+              ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
+              tipo: 'entrada',
+              conta_financeira: 'mercadorias',
+              componente: 'mercadorias',
+              categoria: 'Recebimento de Pedido',
+              descricao: `Quitação entrega Pedido #${shortId} - ${order.cliente_nome}`,
+              valor: split.mercadorias,
+              data_movimentacao: chosenDeliveryDate,
+              pedido_id: order.id,
+              origem_lancamento: 'entrega_auto_pago',
+              idempotency_key: `${baseKey}:merc`,
+              estornado_de_id: null,
+              usuario_id: currentUser?.id || null,
+            });
+          }
+          if (split.entregas > 0.009 && !ledgerRes.data.existingIdempotencyKeys.includes(`${baseKey}:ent`)) {
+            autoRows.push({
+              ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
+              tipo: 'entrada',
+              conta_financeira: 'entregas',
+              componente: 'taxa_entrega',
+              categoria: 'Taxa de Entrega',
+              descricao: `Taxa entrega Pedido #${shortId} - ${order.cliente_nome}`,
+              valor: split.entregas,
+              data_movimentacao: chosenDeliveryDate,
+              pedido_id: order.id,
+              origem_lancamento: 'entrega_auto_pago',
+              idempotency_key: `${baseKey}:ent`,
+              estornado_de_id: null,
+              usuario_id: currentUser?.id || null,
+            });
+          }
+          if (autoRows.length > 0) {
+            const insRes = await insertMovimentacoesIdempotent(autoRows);
+            if (!insRes.ok) {
+              return { ok: false, error: insRes.error };
+            }
+          }
+        }
+        finalValorPago = valorTotal;
+      } else {
+        finalValorPago = ledgerRes.data.netPaid;
+      }
+    }
+
+    const alignRes = await updatePedidoScopedWithOptionalValorPago(
+      order.id,
+      activeEmpresaId,
+      {
+        status_pagamento: effectivePayStatus,
+        forma_pagamento: effectiveMethod,
+        valor_pago: finalValorPago,
+      }
+    );
+    if (!alignRes.ok && alignRes.error) {
+      return { ok: false, error: alignRes.error };
     }
 
     // Garante pós-RPC que pedidos.data_entrega e movimentações financeiras fiquem exatamente na data escolhida
@@ -1520,7 +2278,9 @@ export async function concluirPedidoNoFinanceiro(
         modo: resolvedModo,
         forma_pagamento: effectiveMethod,
         status_pagamento: effectivePayStatus,
-        valor_total: roundMoney(Number(order.valor_total) || 0),
+        valor_total: valorTotal,
+        valor_pago: finalValorPago,
+        saldo_pendente: calcSaldoPendente(valorTotal, finalValorPago),
         data_entrega: chosenDeliveryDate,
         custo_entrega: custoEntrega,
       },
@@ -1542,14 +2302,33 @@ export async function estornarPedidoNoFinanceiro(
   pedidoId: string,
   motivo = 'Cancelamento ou alteração de pedido',
   currentUser?: UsuarioEquipe | null,
-  options?: { onlyEntries?: boolean }
+  options?: { onlyEntries?: boolean; empresaId?: string | null }
 ): Promise<FinanceApiResult<{ reversedCount: number }>> {
   const cleanMotivo = motivo.trim() || 'Cancelamento ou alteração de pedido';
+  const activeEmpresaId = options?.empresaId || getActiveEmpresaId();
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('financeiro_extrato')
       .select('*')
       .eq('pedido_id', pedidoId);
+    if (activeEmpresaId) {
+      query = query.eq('empresa_id', activeEmpresaId);
+    }
+
+    let { data, error } = await query;
+    if (
+      error &&
+      activeEmpresaId &&
+      (String(error.code || '') === '42703' ||
+        String(error.message || '').toLowerCase().includes('empresa_id'))
+    ) {
+      const retry = await supabase
+        .from('financeiro_extrato')
+        .select('*')
+        .eq('pedido_id', pedidoId);
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
@@ -1578,6 +2357,7 @@ export async function estornarPedidoNoFinanceiro(
 
     const today = getHojeLocalISO();
     const estornosPayload = activeMovements.map((orig) => ({
+      ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
       tipo: 'estorno' as const,
       conta_financeira: orig.conta_financeira ?? null,
       componente:
@@ -1592,16 +2372,19 @@ export async function estornarPedidoNoFinanceiro(
       data_movimentacao: today,
       pedido_id: orig.pedido_id || pedidoId,
       origem_lancamento: 'estorno_manual',
+      idempotency_key: buildOrderPaymentIdempotencyKey(
+        pedidoId,
+        'estorno',
+        roundMoney(Number(orig.valor) || 0),
+        orig.id.slice(0, 8)
+      ),
       estornado_de_id: orig.id,
       usuario_id: currentUser?.id || null,
     }));
 
-    const { error: insErr } = await supabase
-      .from('movimentacoes_financeiras')
-      .insert(estornosPayload);
-
-    if (insErr) {
-      return { ok: false, error: extractSupabaseError(insErr) };
+    const insRes = await insertMovimentacoesIdempotent(estornosPayload);
+    if (!insRes.ok) {
+      return { ok: false, error: insRes.error };
     }
 
     return { ok: true, data: { reversedCount: estornosPayload.length } };
@@ -1708,19 +2491,28 @@ async function recalculatePedidoPaymentStatus(
   const totalPago = Math.max(0, roundMoney(totalEntradas - totalEstornosEntrada));
   const valorTotal = roundMoney(Math.max(0, Number(orderData.valor_total) || 0));
 
+  const isFiadoContext =
+    String(orderData.forma_pagamento || '').toLowerCase() === 'fiado' ||
+    String(orderData.status_pagamento || '').toLowerCase() === 'fiado';
+
   const nextStatusPagamento: PaymentStatus =
     totalPago <= 0.009
-      ? 'fiado'
+      ? isFiadoContext
+        ? 'fiado'
+        : totalEstornosEntrada > 0.009
+          ? 'estornado'
+          : 'pendente'
       : valorTotal > 0 && totalPago + 0.009 < valorTotal
         ? 'parcial'
         : 'pago';
 
-  const { error: updErr } = await supabase
-    .from('pedidos')
-    .update({ status_pagamento: nextStatusPagamento })
-    .eq('id', pedidoId);
+  const updRes = await updatePedidoScopedWithOptionalValorPago(
+    pedidoId,
+    getActiveEmpresaId(),
+    { status_pagamento: nextStatusPagamento, valor_pago: totalPago }
+  );
 
-  if (updErr) {
+  if (!updRes.ok) {
     return {
       ok: false,
       totalPago,
@@ -1728,7 +2520,7 @@ async function recalculatePedidoPaymentStatus(
       nextStatusPagamento,
       orderFormaPagamento: orderData.forma_pagamento ?? null,
       orderClienteId: orderData.cliente_id ?? null,
-      error: extractSupabaseError(updErr),
+      error: updRes.error,
     };
   }
 
@@ -2223,6 +3015,7 @@ export async function classificarLancamentoExtrato(
 export async function syncDeliveredOrderDeliveryCost(params: {
   order: Pick<Pedido, 'id' | 'cliente_nome' | 'status'> & {
     data_entrega?: string | null;
+    empresa_id?: string | null;
   };
   tipoEntregador: DeliveryOwnerType;
   custoEntrega: number;
@@ -2237,13 +3030,33 @@ export async function syncDeliveredOrderDeliveryCost(params: {
     tipoEntregador === 'proprio'
       ? 0
       : roundMoney(Math.max(0, Number(params.custoEntrega) || 0));
+  const empIdCusto = order.empresa_id || getActiveEmpresaId();
 
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('financeiro_extrato')
       .select('*')
       .eq('pedido_id', order.id)
       .eq('conta_financeira', 'entregas');
+    if (empIdCusto) {
+      query = query.eq('empresa_id', empIdCusto);
+    }
+
+    let { data, error } = await query;
+    if (
+      error &&
+      empIdCusto &&
+      (String(error.code || '') === '42703' ||
+        String(error.message || '').toLowerCase().includes('empresa_id'))
+    ) {
+      const retry = await supabase
+        .from('financeiro_extrato')
+        .select('*')
+        .eq('pedido_id', order.id)
+        .eq('conta_financeira', 'entregas');
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
@@ -2268,6 +3081,7 @@ export async function syncDeliveredOrderDeliveryCost(params: {
 
     if (activeCosts.length > 0) {
       const estornos = activeCosts.map((orig) => ({
+        ...(empIdCusto ? { empresa_id: empIdCusto } : {}),
         tipo: 'estorno' as const,
         conta_financeira: 'entregas' as const,
         componente: 'custo_entrega' as const,
@@ -2290,7 +3104,6 @@ export async function syncDeliveredOrderDeliveryCost(params: {
     }
 
     if (nextCost > 0) {
-      const empIdCusto = getActiveEmpresaId();
       const { error: insErr } = await supabase.from('movimentacoes_financeiras').insert([
         {
           ...(empIdCusto ? { empresa_id: empIdCusto } : {}),

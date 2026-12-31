@@ -32,6 +32,7 @@ import {
   formatShortDate,
   getOrderAddressParts,
   getOrderEffectiveDateISO,
+  getOrderQuantitySummary,
   NO_CITY_LABEL,
   shiftISO,
 } from '../lib/format';
@@ -51,6 +52,7 @@ import {
 } from '../lib/orderTransitions';
 import { notifyOrderEnteredRoute } from '../hooks/useRouteGps';
 import {
+  ajustarPagamentoPedido,
   fetchFinanceiroResultadoEntregas,
   syncDeliveredOrderDeliveryCost,
 } from '../lib/financeApi';
@@ -86,6 +88,7 @@ import {
   DeliveryConfigPayload,
   DriverOption,
   OrderAdjustSheet,
+  PaymentAdjustmentPayload,
 } from '../components/OrderAdjustSheet';
 import { OrderDetailModal } from '../components/OrderDetailModal';
 import {
@@ -382,6 +385,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [adjustingOrder, setAdjustingOrder] = useState<Pedido | null>(null);
   const [adjustSaving, setAdjustSaving] = useState(false);
+  const [paymentSaving, setPaymentSaving] = useState(false);
+  const [paymentError, setPaymentError] = useState<SupabaseErrorState | null>(null);
   const [deletingOrder, setDeletingOrder] = useState<Pedido | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [completingOrder, setCompletingOrder] = useState<Pedido | null>(null);
@@ -1090,6 +1095,32 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     return sortByRegion ? [...list].sort(compareOrdersByCityAndBairro) : list;
   }, [filteredBaseOrders, pendingDateGroups, queueFilter, sortByRegion]);
 
+  // KPIs globais da aba Pedidos:
+  // "Total de pedidos" = COUNT(DISTINCT id) no escopo ativo (sem kits/itens e sem taxa de entrega).
+  // "Kits / unidades" = volume físico separado, sem misturar taxa_entrega.
+  const ordersKpis = useMemo(() => {
+    const uniqueIds = new Set<string>();
+    let totalVolumes = 0;
+    let totalUnidadesFisicas = 0;
+    let totalValorPedidos = 0;
+
+    for (const o of visibleOrders) {
+      if (uniqueIds.has(o.id)) continue;
+      uniqueIds.add(o.id);
+      const qty = getOrderQuantitySummary(o, productUnitsById);
+      totalVolumes += qty.totalVolumes;
+      totalUnidadesFisicas += qty.totalUnidadesFisicas;
+      totalValorPedidos += Number(o.valor_total) || 0;
+    }
+
+    return {
+      totalPedidos: uniqueIds.size,
+      totalVolumes,
+      totalUnidadesFisicas,
+      totalValorPedidos: Number(totalValorPedidos.toFixed(2)),
+    };
+  }, [visibleOrders, productUnitsById]);
+
   const activeAdvancedFilterCount =
     (sellerFilter ? 1 : 0) +
     (cityFilter ? 1 : 0) +
@@ -1448,15 +1479,22 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         : 'Pedido concluído e integrado ao financeiro'
     );
 
+    const isResellerOrFiado =
+      targetOrder.clientes?.tipo_cliente === 'revenda' ||
+      submission.modoPagamento === 'fiado';
+    const orderTotal = Number((Number(targetOrder.valor_total) || 0).toFixed(2));
     const completedSnapshot: Pedido = {
       ...targetOrder,
       status: 'entregue',
       data_entrega: submission.dataEntrega,
-      forma_pagamento:
-        submission.modoPagamento === 'fiado'
-          ? 'fiado'
-          : submission.formaPagamento || targetOrder.forma_pagamento,
-      status_pagamento: submission.modoPagamento === 'fiado' ? 'fiado' : 'pago',
+      forma_pagamento: isResellerOrFiado
+        ? 'fiado'
+        : submission.formaPagamento || targetOrder.forma_pagamento,
+      status_pagamento: isResellerOrFiado ? 'fiado' : 'pago',
+      valor_pago: isResellerOrFiado ? Number(targetOrder.valor_pago || 0) : orderTotal,
+      saldo_pendente: isResellerOrFiado
+        ? Math.max(0, Number((orderTotal - Number(targetOrder.valor_pago || 0)).toFixed(2)))
+        : 0,
     };
     openWhatsAppPreview(completedSnapshot, 'entregue');
 
@@ -1503,6 +1541,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       config.tipoEntregador === 'proprio' ? null : config.entregadorId || null;
 
     try {
+      const targetEmpresaId = order.empresa_id || getActiveEmpresaId();
+      if (!targetEmpresaId) {
+        setSupabaseError({
+          code: 'NO_TENANT',
+          message: 'Empresa ativa não identificada para atualizar este pedido.',
+          details: 'Selecione uma empresa válida antes de salvar.',
+          hint: 'Recarregue a página ou faça login novamente.',
+        });
+        return;
+      }
+
       const { error } = await supabase
         .from('pedidos')
         .update({
@@ -1510,7 +1559,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           custo_entrega: nextCusto,
           entregador_id: nextDriverId,
         })
-        .eq('id', order.id);
+        .eq('id', order.id)
+        .eq('empresa_id', targetEmpresaId);
 
       if (error) {
         setSupabaseError(extractSupabaseError(error));
@@ -1571,6 +1621,71 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       setSupabaseError(extractSupabaseError(err, 'Erro ao salvar modo de entrega'));
     } finally {
       setAdjustSaving(false);
+    }
+  };
+
+  const handleSavePaymentAdjustment = async (
+    order: Pedido,
+    payload: PaymentAdjustmentPayload
+  ): Promise<boolean> => {
+    setPaymentSaving(true);
+    setPaymentError(null);
+
+    try {
+      const res = await ajustarPagamentoPedido(
+        {
+          pedidoId: order.id,
+          empresaId: order.empresa_id || getActiveEmpresaId(),
+          formaPagamento: payload.formaPagamento,
+          statusPagamento: payload.statusPagamento,
+          valorPago: payload.valorPago,
+          motivo: payload.motivo,
+          confirmarFiadoNaoRevenda: payload.confirmarFiadoNaoRevenda,
+        },
+        currentUser
+      );
+
+      if (!res.ok || !res.data) {
+        if (res.error) setPaymentError(res.error);
+        return false;
+      }
+
+      const nextSnapshot: Pedido = {
+        ...order,
+        empresa_id: res.data.empresaId,
+        forma_pagamento: res.data.formaPagamento,
+        status_pagamento: res.data.statusPagamento,
+        valor_pago: res.data.valorPago,
+        saldo_pendente: res.data.saldoPendente,
+      };
+      setAdjustingOrder(nextSnapshot);
+      if (detailOrder?.id === order.id) {
+        setDetailOrder(nextSnapshot);
+      }
+
+      if (res.data.sanitizedLegacyStatus) {
+        toast.success(
+          `Registro legado "${res.data.sanitizedLegacyStatus}" saneado e pagamento atualizado!`
+        );
+      } else {
+        toast.success('Pagamento do pedido atualizado e conciliado!');
+      }
+
+      if (res.data.missingValorPagoColumn) {
+        toast(
+          'Atenção: coluna valor_pago ainda não existe no banco; execute a migration para persistir valor_pago diretamente em pedidos.',
+          { icon: '⚠️', duration: 6000 }
+        );
+      }
+
+      await loadOrders();
+      onOrderUpdated();
+      return true;
+    } catch (err: any) {
+      setPaymentError(extractSupabaseError(err, 'Erro ao ajustar pagamento do pedido'));
+      return false;
+    } finally {
+      setPaymentSaving(false);
     }
   };
 
@@ -1719,6 +1834,56 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             </button>
           )}
         </nav>
+      )}
+
+      {/* KPI Strip Global — Total de pedidos (COUNT DISTINCT id) separado de Kits / unidades */}
+      {!driverMode && (
+        <section
+          aria-label="Resumo da aba Pedidos"
+          className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+        >
+          <div className="p-2.5 sm:px-3.5 sm:py-3 rounded-xl bg-surface border border-border gema-card-shadow">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-muted">
+              Total de pedidos
+            </p>
+            <p className="mt-0.5 text-xl sm:text-2xl font-black font-mono-num tabular-nums text-ink leading-tight">
+              {ordersKpis.totalPedidos}
+            </p>
+            <p className="text-[10px] text-muted truncate">
+              Contagem única · sem taxa de entrega
+            </p>
+          </div>
+
+          <div className="p-2.5 sm:px-3.5 sm:py-3 rounded-xl bg-surface border border-border gema-card-shadow">
+            <p className="text-[10.5px] font-bold uppercase tracking-wide text-muted">
+              Kits / unidades
+            </p>
+            <p className="mt-0.5 text-xl sm:text-2xl font-black font-mono-num tabular-nums text-ink leading-tight">
+              {ordersKpis.totalVolumes}
+            </p>
+            <p className="text-[10px] text-muted truncate">
+              {ordersKpis.totalUnidadesFisicas !== ordersKpis.totalVolumes
+                ? `${ordersKpis.totalUnidadesFisicas} unid. físicas · só produtos`
+                : 'Volume físico · sem taxa de entrega'}
+            </p>
+          </div>
+
+          {(isAdmin || Boolean(currentUser?.ver_financeiro)) && (
+            <div className="col-span-2 sm:col-span-1 p-2.5 sm:px-3.5 sm:py-3 rounded-xl bg-surface border border-border gema-card-shadow">
+              <p className="text-[10.5px] font-bold uppercase tracking-wide text-muted">
+                Valor dos pedidos
+              </p>
+              <p className="mt-0.5 text-xl sm:text-2xl font-black font-mono-num tabular-nums text-primary leading-tight">
+                {formatBRL(ordersKpis.totalValorPedidos)}
+              </p>
+              <p className="text-[10px] text-muted truncate">
+                {queueFilter === 'todos'
+                  ? 'No filtro e período ativos'
+                  : `Aba ${STATUS_TABS.find((t) => t.key === queueFilter)?.label || queueFilter}`}
+              </p>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Sticky 1-Line Status Tabs + Compact Search & Advanced Filter Button */}
@@ -2550,7 +2715,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                     }}
                                     onOpenDetails={(ord) => setDetailOrder(ord)}
                                     onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
-                                    onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+                                    onOpenAdjust={(ord) => {
+                                      setPaymentError(null);
+                                      setAdjustingOrder(ord);
+                                    }}
                                     onEditOrder={onEditOrder}
                                     onChangeDeliveryDate={(ord) => {
                                       setDateError(null);
@@ -2709,7 +2877,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                 }}
                                 onOpenDetails={(ord) => setDetailOrder(ord)}
                                 onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
-                                onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+                                onOpenAdjust={(ord) => {
+                                  setPaymentError(null);
+                                  setAdjustingOrder(ord);
+                                }}
                                 onEditOrder={onEditOrder}
                                 onChangeDeliveryDate={(ord) => {
                                   setDateError(null);
@@ -2766,7 +2937,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         updating={updatingId === detailOrder?.id}
         onClose={() => setDetailOrder(null)}
         onEditOrder={onEditOrder}
-        onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+        onOpenAdjust={(ord) => {
+          setPaymentError(null);
+          setAdjustingOrder(ord);
+        }}
         onChangeDeliveryDate={(ord) => {
           setDateError(null);
           setEditingDateOrder(ord);
@@ -2788,6 +2962,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         order={adjustingOrder}
         drivers={drivers}
         isAdmin={isAdmin}
+        canManagePayment={
+          isAdmin ||
+          Boolean(currentUser?.lancar_despesas) ||
+          (canEditOrders && (!isSeller || adjustingOrder?.vendedor_id === currentUser?.id))
+        }
         canEdit={
           canEditOrders &&
           (!isSeller || adjustingOrder?.vendedor_id === currentUser?.id)
@@ -2805,8 +2984,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               : canChangeStatus))
         }
         saving={adjustSaving || updatingId === adjustingOrder?.id}
-        onClose={() => setAdjustingOrder(null)}
+        paymentSaving={paymentSaving}
+        paymentError={paymentError}
+        onDismissPaymentError={() => setPaymentError(null)}
+        onClose={() => {
+          setPaymentError(null);
+          setAdjustingOrder(null);
+        }}
         onSaveDeliveryConfig={handleSaveDeliveryConfig}
+        onSavePaymentAdjustment={handleSavePaymentAdjustment}
         onEditOrder={onEditOrder}
         onChangeDeliveryDate={(ord) => {
           setDateError(null);

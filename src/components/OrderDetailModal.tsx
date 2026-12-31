@@ -32,6 +32,11 @@ import {
   getOrderEffectiveDateISO,
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
+import {
+  computeOrderPaymentSnapshot,
+  formatPaymentStatusLabel,
+  getPaymentStatusBadgeClass,
+} from '../lib/orderPaymentHelpers';
 import { FinanceiroResultadoEntrega, OrderStatus, Pedido } from '../types/gema';
 import { FullScreenDetailOverlay } from './ui/FullScreenDetailOverlay';
 import { Button } from './ui/Button';
@@ -119,6 +124,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const payLabel = isFiado
     ? 'Fiado (Revenda)'
     : PAYMENT_METHOD_DISPLAY[order.forma_pagamento || 'nao_informado'] || 'Pgto a definir';
+  const paySnap = computeOrderPaymentSnapshot(order);
 
   const motoUberCost = Math.max(
     Number(order.custo_entrega) || 0,
@@ -239,7 +245,28 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <CreditCard className="w-4 h-4 text-primary shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold text-muted">Pagamento</p>
-                <p className="text-xs font-semibold text-ink truncate">{payLabel}</p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <p className="text-xs font-semibold text-ink truncate">{payLabel}</p>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold border ${getPaymentStatusBadgeClass(
+                      order.status_pagamento
+                    )}`}
+                  >
+                    {formatPaymentStatusLabel(order.status_pagamento)}
+                  </span>
+                </div>
+                <p className="text-[10.5px] font-mono-num text-muted mt-0.5">
+                  Pago: <strong className="text-ink">{formatBRL(paySnap.valorPago)}</strong> · Saldo:{' '}
+                  <strong
+                    className={
+                      paySnap.saldoPendente > 0.009
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }
+                  >
+                    {formatBRL(paySnap.saldoPendente)}
+                  </strong>
+                </p>
               </div>
             </div>
 

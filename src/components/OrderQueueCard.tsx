@@ -78,7 +78,11 @@ interface OrderQueueCardProps {
 }
 
 function getPaymentShortCode(order: Pedido): string {
-  if (order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado') {
+  const payStatus = String(order.status_pagamento || '').toLowerCase();
+  if (payStatus === 'estornado') return 'ESTOR';
+  if (payStatus === 'faturado') return 'FATUR*';
+  if (payStatus === 'parcial') return 'PARC';
+  if (payStatus === 'fiado' || order.forma_pagamento === 'fiado') {
     return 'FIADO';
   }
   const method = (order.forma_pagamento || '').toLowerCase();
@@ -89,6 +93,15 @@ function getPaymentShortCode(order: Pedido): string {
 }
 
 function getPaymentBadgeClass(code: string): string {
+  if (code === 'ESTOR') {
+    return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35';
+  }
+  if (code === 'FATUR*') {
+    return 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/40';
+  }
+  if (code === 'PARC') {
+    return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/35';
+  }
   if (code === 'FIADO') {
     return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35';
   }

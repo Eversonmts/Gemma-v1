@@ -79,7 +79,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
     const isFiado =
       order.status_pagamento === 'fiado' || order.forma_pagamento === 'fiado';
 
-    if (isFiado && isResellerOrder) {
+    if (isResellerOrder || isFiado) {
       setModoPagamento('fiado');
       setFormaPagamento('fiado');
     } else {
@@ -121,12 +121,16 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
   const saldoEntregaSimulado = Number((taxaEntrega - effectiveCusto).toFixed(2));
   const saldoEntregaPositivo = saldoEntregaSimulado >= 0;
 
+  const isOrderFiado =
+    order?.forma_pagamento === 'fiado' || order?.status_pagamento === 'fiado';
+  const canKeepFiado = isReseller || isOrderFiado;
+
   const handleSelectPaymentOption = (
     method: 'pix' | 'dinheiro' | 'cartao' | 'fiado'
   ) => {
     setLocalValidationError(null);
     if (method === 'fiado') {
-      if (!isReseller) return;
+      if (!canKeepFiado) return;
       setModoPagamento('fiado');
       setFormaPagamento('fiado');
     } else {
@@ -153,8 +157,8 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
 
     setLocalValidationError(null);
 
-    if (modoPagamento === 'fiado' && !isReseller) {
-      setLocalValidationError('Pagamento em Fiado é exclusivo para clientes Revenda.');
+    if (modoPagamento === 'fiado' && !canKeepFiado) {
+      setLocalValidationError('Pagamento em Fiado é exclusivo para clientes Revenda ou pedidos já marcados como Fiado.');
       return;
     }
 
@@ -310,7 +314,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {PAYMENT_OPTIONS.map((pm) => {
               const isFiadoBtn = pm.id === 'fiado';
-              const disabled = isFiadoBtn && !isReseller;
+              const disabled = isFiadoBtn && !canKeepFiado;
               const selected =
                 (isFiadoBtn && modoPagamento === 'fiado') ||
                 (!isFiadoBtn && modoPagamento !== 'fiado' && formaPagamento === pm.id);
@@ -334,7 +338,7 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
                   <span className="block text-xs">{pm.label}</span>
                   {isFiadoBtn && (
                     <span className="block text-[10px] opacity-80 font-normal">
-                      {isReseller ? 'Revenda' : 'Só Revenda'}
+                      {canKeepFiado ? (isReseller ? 'Revenda' : 'Manter Fiado') : 'Só Revenda'}
                     </span>
                   )}
                 </button>
@@ -348,12 +352,12 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
           <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-start gap-2.5">
             <Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
             <div className="text-xs text-emerald-950 dark:text-emerald-200 space-y-0.5">
-              <p className="font-bold">Lançamento automático nas contas financeiras:</p>
+              <p className="font-bold">Quitação automática idempotente na entrega:</p>
               <p className="tabular-nums">
-                • Conta <strong>Mercadorias</strong>: +{formatBRL(valorProdutos)}
+                Status: <strong>Pago</strong> · Saldo pendente: <strong>R$ 0,00</strong> · Mercadorias: +{formatBRL(valorProdutos)}
                 {taxaEntrega > 0 && (
                   <>
-                    {' · '}Conta <strong>Entregas</strong>: +{formatBRL(taxaEntrega)}
+                    {' · '}Entregas: +{formatBRL(taxaEntrega)}
                   </>
                 )}
               </p>
@@ -365,9 +369,9 @@ export const OrderCompletionModal: React.FC<OrderCompletionModalProps> = ({
           <div className="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5">
             <Wallet className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
             <div className="text-xs text-amber-950 dark:text-amber-200 space-y-0.5">
-              <p className="font-bold">Sem entrada imediata no caixa</p>
+              <p className="font-bold">Mantém status Fiado (sem quitação automática)</p>
               <p>
-                Registra o pedido na carteira de fiado do revendedor até o recebimento.
+                Preserva o saldo pendente de <strong>{formatBRL(valorTotal)}</strong> na carteira até o recebimento.
               </p>
             </div>
           </div>

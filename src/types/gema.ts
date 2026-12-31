@@ -14,7 +14,16 @@ export type PaymentMethod =
   | 'crediario'
   | 'nao_informado'
   | '';
-export type PaymentStatus = 'pago' | 'parcial' | 'fiado' | 'crediario' | 'aguardando' | 'cancelado';
+export type PaymentStatus =
+  | 'pendente'
+  | 'pago'
+  | 'parcial'
+  | 'fiado'
+  | 'estornado'
+  | 'crediario'
+  | 'aguardando'
+  | 'cancelado'
+  | 'faturado';
 export type OrderOrigin =
   | 'nao_registrada'
   | 'painel'
@@ -232,11 +241,14 @@ export interface Pedido {
   cancelado_por?: string | null;
   cancelado_em?: string | null;
   origem?: OrderOrigin | null;
+  empresa_id?: string | null;
   forma_pagamento: PaymentMethod;
   status_pagamento?: PaymentStatus | null;
   valor_produtos: number;
   taxa_entrega: number;
   valor_total: number;
+  valor_pago?: number | null;
+  saldo_pendente?: number | null;
   custo_total_produtos?: number;
   lucro_estimado: number;
   data_entrega: string | null;
@@ -268,6 +280,8 @@ export interface FinanceiroExtratoRow {
   valor: number;
   data_movimentacao: string;
   pedido_id?: string | null;
+  empresa_id?: string | null;
+  idempotency_key?: string | null;
   estornado_de_id?: string | null;
   motivo_estorno?: string | null;
   usuario_id?: string | null;

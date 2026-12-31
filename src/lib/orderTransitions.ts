@@ -12,6 +12,7 @@ import {
   fetchPedidoFinanceiroInfo,
   syncOrderDeliveryDateInSupabase,
 } from './financeApi';
+import { getActiveEmpresaId } from './empresaTenant';
 import {
   DeliveryOwnerType,
   OrderCompletionMode,
@@ -128,13 +129,25 @@ export async function transitionOrderStatus(
         }
       }
 
-      const defaultMode: OrderCompletionMode = isFiado ? 'fiado' : 'total';
+      const isReseller = order.clientes?.tipo_cliente === 'revenda';
+      const isExplicitFiado =
+        completionOptions?.modoPagamento === 'fiado' ||
+        completionOptions?.formaPagamento === 'fiado' ||
+        (!completionOptions?.formaPagamento && order.forma_pagamento === 'fiado') ||
+        (!completionOptions?.modoPagamento && isFiado);
+      const defaultMode: OrderCompletionMode =
+        isReseller || isExplicitFiado ? 'fiado' : 'total';
+      const activeEmpresaId = order.empresa_id || getActiveEmpresaId();
 
       const finRes = await concluirPedidoNoFinanceiro(
         {
           pedidoId: order.id,
-          modoPagamento: completionOptions?.modoPagamento ?? defaultMode,
-          formaPagamento: completionOptions?.formaPagamento ?? order.forma_pagamento,
+          empresaId: activeEmpresaId,
+          modoPagamento: defaultMode,
+          formaPagamento:
+            defaultMode === 'fiado'
+              ? 'fiado'
+              : completionOptions?.formaPagamento ?? order.forma_pagamento,
           tipoEntregador: completionOptions?.tipoEntregador,
           custoEntrega: completionOptions?.custoEntrega ?? Number(order.custo_entrega) ?? 0,
           custoCategoria: completionOptions?.custoCategoria ?? 'MotoUber',
@@ -180,16 +193,26 @@ export async function transitionOrderStatus(
     // CAMINHO B: DEMAIS TRANSIÇÕES (PENDENTE / EM_ROTA / PROXIMA / CANCELADO)
     // Nunca geram receita em caixa e estornam lançamentos ao sair de entregue/cancelar
     // ------------------------------------------------------------------------
+    const activeEmpresaId = order.empresa_id || getActiveEmpresaId();
+    let hadActivePayment =
+      order.status_pagamento === 'pago' ||
+      order.status_pagamento === 'parcial' ||
+      (Number(order.valor_pago) || 0) > 0.009;
+
     if (wasDelivered || willCancel) {
       const estornoRes = await estornarPedidoNoFinanceiro(
         order.id,
         willCancel
           ? 'Cancelamento de pedido'
           : `Mudança de status (${order.status} -> ${nextStatus})`,
-        currentUser
+        currentUser,
+        { empresaId: activeEmpresaId }
       );
       if (!estornoRes.ok) {
         return { ok: false, error: estornoRes.error };
+      }
+      if ((estornoRes.data?.reversedCount || 0) > 0) {
+        hadActivePayment = true;
       }
     }
 
@@ -367,18 +390,30 @@ export async function transitionOrderStatus(
     };
 
     if (willCancel) {
-      updatePayload.status_pagamento = 'cancelado';
+      updatePayload.status_pagamento = hadActivePayment ? 'estornado' : 'cancelado';
+      updatePayload.valor_pago = 0;
       if (cleanReason) updatePayload.motivo_cancelamento = cleanReason;
       if (cancelAuthor) updatePayload.cancelado_por = cancelAuthor;
       if (cancelTimestamp) updatePayload.cancelado_em = cancelTimestamp;
     } else if (wasCanceled) {
       // Ao reabrir um pedido cancelado, restaura status_pagamento coerente
-      if (order.status_pagamento === 'cancelado') {
-        updatePayload.status_pagamento = isFiado ? 'fiado' : 'aguardando';
+      if (
+        order.status_pagamento === 'cancelado' ||
+        order.status_pagamento === 'estornado'
+      ) {
+        updatePayload.status_pagamento = isFiado ? 'fiado' : 'pendente';
+        updatePayload.valor_pago = 0;
       }
       updatePayload.motivo_cancelamento = null;
       updatePayload.cancelado_por = null;
       updatePayload.cancelado_em = null;
+    } else if (wasDelivered && order.status_pagamento === 'pago') {
+      updatePayload.status_pagamento = isFiado
+        ? 'fiado'
+        : hadActivePayment
+          ? 'estornado'
+          : 'pendente';
+      updatePayload.valor_pago = 0;
     }
 
     if (willReschedule) {
@@ -401,10 +436,14 @@ export async function transitionOrderStatus(
       updatePayload.is_proxima = false;
     }
 
-    let { error: statusErr } = await supabase
+    let statusUpdateQuery = supabase
       .from('pedidos')
       .update(updatePayload)
       .eq('id', order.id);
+    if (activeEmpresaId) {
+      statusUpdateQuery = statusUpdateQuery.eq('empresa_id', activeEmpresaId);
+    }
+    let { error: statusErr } = await statusUpdateQuery;
 
     // Fallback seguro caso colunas extras ainda não existam na tabela pedidos
     if (statusErr) {
@@ -416,12 +455,14 @@ export async function transitionOrderStatus(
       const missingRescheduleCol =
         errMsg.includes('motivo_remarcacao') || errMsg.includes('remarcado_em');
       const missingProximaCol = errMsg.includes('is_proxima');
+      const missingValorPagoCol = errMsg.includes('valor_pago');
       const badPayStatus = errMsg.includes('status_pagamento');
 
       if (
         missingCancelCol ||
         missingRescheduleCol ||
         missingProximaCol ||
+        missingValorPagoCol ||
         badPayStatus
       ) {
         const retryPayload: Record<string, any> = { ...updatePayload };
@@ -444,13 +485,20 @@ export async function transitionOrderStatus(
         if (missingProximaCol) {
           delete retryPayload.is_proxima;
         }
+        if (missingValorPagoCol) {
+          delete retryPayload.valor_pago;
+        }
         if (badPayStatus) {
           delete retryPayload.status_pagamento;
         }
-        const retryRes = await supabase
+        let retryQuery = supabase
           .from('pedidos')
           .update(retryPayload)
           .eq('id', order.id);
+        if (activeEmpresaId) {
+          retryQuery = retryQuery.eq('empresa_id', activeEmpresaId);
+        }
+        const retryRes = await retryQuery;
         statusErr = retryRes.error;
       }
     }
