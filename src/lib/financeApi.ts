@@ -294,10 +294,15 @@ export async function fetchResumoFiado(): Promise<
   FinanceApiResult<ResumoFiadoResult>
 > {
   try {
-    const { data, error } = await supabase
+    const activeEmpresaId = getActiveEmpresaId();
+    let vwQuery = supabase
       .from('vw_resumo_fiado')
       .select('*')
       .gt('saldo_devedor', 0);
+    if (activeEmpresaId) {
+      vwQuery = vwQuery.eq('empresa_id', activeEmpresaId);
+    }
+    const { data, error } = await vwQuery;
 
     if (!error && Array.isArray(data)) {
       const rows = (data as ResumoFiadoRow[]).filter(
@@ -323,12 +328,21 @@ export async function fetchResumoFiado(): Promise<
     }
 
     // Fallback caso vw_resumo_fiado não esteja acessível pelo perfil atual
+    if (error) {
+      console.error('[FinanceApi] Erro em vw_resumo_fiado:', error);
+    }
+    let fiadoViewQuery = supabase.from('financeiro_saldos_fiado').select('saldo_aberto');
+    let clientesQuery = supabase
+      .from('clientes')
+      .select('saldo_devedor')
+      .eq('tipo_cliente', 'revenda');
+    if (activeEmpresaId) {
+      fiadoViewQuery = fiadoViewQuery.eq('empresa_id', activeEmpresaId);
+      clientesQuery = clientesQuery.eq('empresa_id', activeEmpresaId);
+    }
     const [fiadoViewRes, clientesRes] = await Promise.all([
-      supabase.from('financeiro_saldos_fiado').select('saldo_aberto'),
-      supabase
-        .from('clientes')
-        .select('saldo_devedor')
-        .eq('tipo_cliente', 'revenda'),
+      fiadoViewQuery,
+      clientesQuery,
     ]);
 
     if (!fiadoViewRes.error && Array.isArray(fiadoViewRes.data)) {
@@ -390,13 +404,21 @@ export async function fetchVwResumoFiadoAll(): Promise<
   FinanceApiResult<ResumoFiadoRow[]>
 > {
   try {
-    const [vwRes, clientsRes] = await Promise.all([
-      supabase.from('vw_resumo_fiado').select('*'),
-      supabase.from('clientes').select('id, nome, telefone'),
-    ]);
+    const activeEmpresaId = getActiveEmpresaId();
+    let vwQuery = supabase.from('vw_resumo_fiado').select('*');
+    let clientsQuery = supabase.from('clientes').select('id, nome, telefone');
+    if (activeEmpresaId) {
+      vwQuery = vwQuery.eq('empresa_id', activeEmpresaId);
+      clientsQuery = clientsQuery.eq('empresa_id', activeEmpresaId);
+    }
+    const [vwRes, clientsRes] = await Promise.all([vwQuery, clientsQuery]);
 
     if (vwRes.error) {
+      console.error('[FinanceApi] Erro em fetchVwResumoFiadoAll (vw_resumo_fiado):', vwRes.error);
       return { ok: false, error: extractSupabaseError(vwRes.error) };
+    }
+    if (clientsRes.error) {
+      console.error('[FinanceApi] Erro em fetchVwResumoFiadoAll (clientes):', clientsRes.error);
     }
 
     const clientMap = new Map<string, { nome: string; telefone: string | null }>();
@@ -530,22 +552,38 @@ export async function fetchFinanceiroSaldos(): Promise<
   FinanceApiResult<FinanceiroSaldos>
 > {
   try {
+    const activeEmpresaId = getActiveEmpresaId();
+    let saldosViewQuery = supabase.from('financeiro_saldos').select('*');
+    let extratoQuery = supabase
+      .from('financeiro_extrato')
+      .select('id, tipo, conta_financeira, descricao, valor, estornado_de_id');
+    let clientesQuery = supabase
+      .from('clientes')
+      .select('saldo_devedor')
+      .eq('tipo_cliente', 'revenda');
+
+    if (activeEmpresaId) {
+      saldosViewQuery = saldosViewQuery.eq('empresa_id', activeEmpresaId);
+      extratoQuery = extratoQuery.eq('empresa_id', activeEmpresaId);
+      clientesQuery = clientesQuery.eq('empresa_id', activeEmpresaId);
+    }
+
     const [saldosViewRes, resumoFiadoRes, extratoRes, clientesRes] = await Promise.all([
-      supabase.from('financeiro_saldos').select('*'),
+      saldosViewQuery,
       fetchResumoFiado(),
-      supabase
-        .from('financeiro_extrato')
-        .select('id, tipo, conta_financeira, descricao, valor, estornado_de_id'),
-      supabase
-        .from('clientes')
-        .select('saldo_devedor')
-        .eq('tipo_cliente', 'revenda'),
+      extratoQuery,
+      clientesQuery,
     ]);
 
+    if (saldosViewRes.error) {
+      console.error('[FinanceApi] Erro em financeiro_saldos:', saldosViewRes.error);
+    }
     if (extratoRes.error) {
+      console.error('[FinanceApi] Erro em financeiro_extrato:', extratoRes.error);
       return { ok: false, error: extractSupabaseError(extratoRes.error) };
     }
     if (clientesRes.error) {
+      console.error('[FinanceApi] Erro em clientes (revenda):', clientesRes.error);
       return { ok: false, error: extractSupabaseError(clientesRes.error) };
     }
 

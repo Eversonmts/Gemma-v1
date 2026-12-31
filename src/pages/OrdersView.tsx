@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Car,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   History,
+  Info,
   MapPin,
   Package,
   Phone,
@@ -196,6 +198,52 @@ function formatGroupCountSummary(orders: Pedido[]): string {
   return `${pedLabel} • ${itemLabel}`;
 }
 
+const PRIORITY_CITY_ORDER = [
+  'curitiba',
+  'são josé dos pinhais',
+  'sao jose dos pinhais',
+  'piraquara',
+];
+
+function getCityPriorityRank(cityKey: string, hasCity: boolean): number {
+  if (!hasCity) return Number.MAX_SAFE_INTEGER;
+  const idx = PRIORITY_CITY_ORDER.indexOf(cityKey);
+  return idx >= 0 ? idx : PRIORITY_CITY_ORDER.length;
+}
+
+interface CityOrderGroup {
+  key: string;
+  label: string;
+  hasCity: boolean;
+  countSummary: string;
+  orders: Pedido[];
+}
+
+function groupOrdersByCity(orders: Pedido[]): CityOrderGroup[] {
+  const map = new Map<
+    string,
+    { key: string; label: string; hasCity: boolean; orders: Pedido[] }
+  >();
+  for (const order of orders) {
+    const info = extractOrderCity(order);
+    const existing = map.get(info.key);
+    if (existing) existing.orders.push(order);
+    else map.set(info.key, { ...info, orders: [order] });
+  }
+  return Array.from(map.values())
+    .sort((a, b) => {
+      const rankDiff =
+        getCityPriorityRank(a.key, a.hasCity) -
+        getCityPriorityRank(b.key, b.hasCity);
+      if (rankDiff !== 0) return rankDiff;
+      return a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' });
+    })
+    .map((g) => ({
+      ...g,
+      countSummary: formatGroupCountSummary(g.orders),
+    }));
+}
+
 function extractOrderCity(order: Pedido): { label: string; key: string; hasCity: boolean } {
   const { cidade } = getOrderAddressParts(order);
   if (!cidade) {
@@ -321,7 +369,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [openMenuOrderId, setOpenMenuOrderId] = useState<string | null>(null);
+  const [collapsedCities, setCollapsedCities] = useState<Record<string, boolean>>({});
   const [detailOrder, setDetailOrder] = useState<Pedido | null>(null);
+
+  const toggleCityCollapsed = useCallback((cityKey: string) => {
+    setCollapsedCities((prev) => ({
+      ...prev,
+      [cityKey]: !prev[cityKey],
+    }));
+  }, []);
 
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [adjustingOrder, setAdjustingOrder] = useState<Pedido | null>(null);
@@ -673,6 +729,21 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       ).length,
     [roleScopedOrders, today]
   );
+
+  const dispatchDivergenceParts = useMemo(() => {
+    const futureOrOtherActive = roleScopedOrders.filter(
+      (o) =>
+        (o.status === 'pendente' || o.status === 'em_rota' || o.status === 'proxima') &&
+        !matchesDispatchDate(o, 'hoje', today, today)
+    ).length;
+    const remarcarTotal = roleScopedOrders.filter((o) => o.status === 'remarcar').length;
+    const analiseTotal = roleScopedOrders.filter((o) => o.status === 'analise').length;
+    const parts: string[] = [];
+    if (remarcarTotal > 0) parts.push(`${remarcarTotal} em Remarcar`);
+    if (analiseTotal > 0) parts.push(`${analiseTotal} em Análise`);
+    if (futureOrOtherActive > 0) parts.push(`${futureOrOtherActive} para outras datas`);
+    return parts;
+  }, [roleScopedOrders, today]);
 
   const matchesDateForOrder = useCallback(
     (order: Pedido): boolean => {
@@ -1661,7 +1732,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         <div
           role="tablist"
           aria-label="Status dos pedidos"
-          className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar sm:grid sm:grid-cols-6"
+          className="flex items-center gap-1 p-1 rounded-xl bg-surface border border-border gema-card-shadow overflow-x-auto whitespace-nowrap no-scrollbar sm:grid sm:grid-cols-7"
         >
           {STATUS_TABS.map((tab) => {
             const active = queueFilter === tab.key;
@@ -2060,6 +2131,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           )}
         </div>
 
+        {/* Nota compacta explicando divergência entre total das abas e Ordem de Saída */}
+        {dispatchDivergenceParts.length > 0 && (
+          <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/8 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span>
+              <strong>Ordem de Saída ({todayActiveDispatchCount})</strong> inclui apenas Pendentes e Em Rota de hoje — fora dela:{' '}
+              {dispatchDivergenceParts.join(', ')}.
+            </span>
+          </div>
+        )}
+
         {/* Quick Cidade Filter Bar + Region/Manual Sort Toggle */}
         {(queueFilter === 'pendente' ||
           queueFilter === 'em_rota' ||
@@ -2345,6 +2427,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   : group.tone === 'today'
                     ? 'bg-primary/10 dark:bg-violet-500/15 border border-primary/25 text-primary dark:text-violet-300'
                     : 'bg-surface-2/80 dark:bg-white/5 border border-border/60 text-muted';
+              const cityGroups = groupOrdersByCity(group.orders);
+              const allCollapsed =
+                cityGroups.length > 1 &&
+                cityGroups.every((cg) => Boolean(collapsedCities[cg.key]));
 
               return (
                 <section key={group.key} className="space-y-1.5">
@@ -2352,84 +2438,140 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     className={`text-[11px] font-semibold uppercase tracking-wide py-1 px-2 rounded flex items-center justify-between gap-2 ${headerToneClass}`}
                   >
                     <span className="truncate">{group.label}</span>
-                    <span className="font-mono-num shrink-0 opacity-90">
-                      {group.countSummary}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono-num opacity-90">
+                        {group.countSummary}
+                      </span>
+                      {cityGroups.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollapsedCities((prev) => {
+                              const next = { ...prev };
+                              for (const cg of cityGroups) {
+                                next[cg.key] = !allCollapsed;
+                              }
+                              return next;
+                            });
+                          }}
+                          className="text-[10px] font-bold normal-case underline hover:opacity-80 cursor-pointer"
+                        >
+                          {allCollapsed ? 'Expandir' : 'Recolher'}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    {group.orders.map((order, groupIdx) => {
-                      const idx = runningIndex++;
-                      const allowOrderEdit =
-                        canEditOrders &&
-                        (!isSeller || order.vendedor_id === currentUser?.id);
-                      const allowOrderDelete =
-                        canDeleteOrders &&
-                        (!isSeller || order.vendedor_id === currentUser?.id);
-                      const allowOrderCancel =
-                        !isDriver &&
-                        (isAdmin ||
-                          (isSeller
-                            ? order.vendedor_id === currentUser?.id
-                            : canChangeStatus));
-                      const openUpward = totalVisible >= 4 && idx >= totalVisible - 2;
-
+                  <div className="space-y-2">
+                    {cityGroups.map((cityGroup) => {
+                      const isCityCollapsed = Boolean(collapsedCities[cityGroup.key]);
                       return (
-                        <OrderQueueCard
-                          key={order.id}
-                          order={order}
-                          driverMode={driverMode}
-                          isAdmin={isAdmin}
-                          isDriver={isDriver}
-                          isSeller={isSeller}
-                          canChangeStatus={canChangeStatus}
-                          canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
-                          canEdit={allowOrderEdit}
-                          canDelete={allowOrderDelete}
-                          canCancel={allowOrderCancel}
-                          canReorder={canReorderNow}
-                          positionNumber={idx + 1}
-                          canMoveUp={groupIdx > 0}
-                          canMoveDown={groupIdx < group.orders.length - 1}
-                          updating={updatingId === order.id}
-                          softCompleted={false}
-                          isExpanded={expandedOrderId === order.id}
-                          isMenuOpen={openMenuOrderId === order.id}
-                          openMenuUpward={openUpward}
-                          driverName={
-                            order.entregador_id
-                              ? driverNameMap.get(order.entregador_id) || 'Entregador'
-                              : null
-                          }
-                          deliveryResult={deliveryResultsMap[order.id]}
-                          productUnitsById={productUnitsById}
-                          onMoveUp={(id) => void handleMoveOrder(id, 'up')}
-                          onMoveDown={(id) => void handleMoveOrder(id, 'down')}
-                          onToggleExpand={handleToggleExpandCard}
-                          onAdvanceStatus={handleStatusChange}
-                          onToggleProxima={(ord) => void handleToggleProxima(ord)}
-                          onRequestReschedule={(ord) => {
-                            setRescheduleError(null);
-                            setReschedulingOrder(ord);
-                          }}
-                          onRequestCancel={(ord) => {
-                            setCancelError(null);
-                            setCancelingOrder(ord);
-                          }}
-                          onOpenDetails={(ord) => setDetailOrder(ord)}
-                          onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
-                          onOpenAdjust={(ord) => setAdjustingOrder(ord)}
-                          onEditOrder={onEditOrder}
-                          onChangeDeliveryDate={(ord) => {
-                            setDateError(null);
-                            setEditingDateOrder(ord);
-                          }}
-                          onRequestDelete={(ord) => setDeletingOrder(ord)}
-                          onToggleMenu={(id) =>
-                            setOpenMenuOrderId((prev) => (prev === id ? null : id))
-                          }
-                          onCloseMenu={() => setOpenMenuOrderId(null)}
-                        />
+                        <div key={`${group.key}-${cityGroup.key}`} className="space-y-1.5">
+                          <button
+                            type="button"
+                            aria-expanded={!isCityCollapsed}
+                            onClick={() => toggleCityCollapsed(cityGroup.key)}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface border border-border hover:border-primary/40 text-left transition-colors cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-1.5 min-w-0 text-xs font-bold text-ink">
+                              {isCityCollapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-primary shrink-0" />
+                              )}
+                              <MapPin className="w-3.5 h-3.5 text-primary/80 shrink-0" />
+                              <span className="truncate">{cityGroup.label}</span>
+                            </span>
+                            <span className="text-[11px] font-semibold font-mono-num text-muted shrink-0">
+                              {cityGroup.countSummary}
+                            </span>
+                          </button>
+
+                          {!isCityCollapsed ? (
+                            <div className="space-y-1.5">
+                              {cityGroup.orders.map((order) => {
+                                const idx = runningIndex++;
+                                const groupIdx = group.orders.findIndex((o) => o.id === order.id);
+                                const allowOrderEdit =
+                                  canEditOrders &&
+                                  (!isSeller || order.vendedor_id === currentUser?.id);
+                                const allowOrderDelete =
+                                  canDeleteOrders &&
+                                  (!isSeller || order.vendedor_id === currentUser?.id);
+                                const allowOrderCancel =
+                                  !isDriver &&
+                                  (isAdmin ||
+                                    (isSeller
+                                      ? order.vendedor_id === currentUser?.id
+                                      : canChangeStatus));
+                                const openUpward = totalVisible >= 4 && idx >= totalVisible - 2;
+
+                                return (
+                                  <OrderQueueCard
+                                    key={order.id}
+                                    order={order}
+                                    driverMode={driverMode}
+                                    isAdmin={isAdmin}
+                                    isDriver={isDriver}
+                                    isSeller={isSeller}
+                                    canChangeStatus={canChangeStatus}
+                                    canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
+                                    canEdit={allowOrderEdit}
+                                    canDelete={allowOrderDelete}
+                                    canCancel={allowOrderCancel}
+                                    canReorder={canReorderNow}
+                                    positionNumber={idx + 1}
+                                    canMoveUp={groupIdx > 0}
+                                    canMoveDown={groupIdx < group.orders.length - 1}
+                                    updating={updatingId === order.id}
+                                    softCompleted={false}
+                                    isExpanded={expandedOrderId === order.id}
+                                    isMenuOpen={openMenuOrderId === order.id}
+                                    openMenuUpward={openUpward}
+                                    driverName={
+                                      order.entregador_id
+                                        ? driverNameMap.get(order.entregador_id) || 'Entregador'
+                                        : null
+                                    }
+                                    deliveryResult={deliveryResultsMap[order.id]}
+                                    productUnitsById={productUnitsById}
+                                    onMoveUp={(id) => void handleMoveOrder(id, 'up')}
+                                    onMoveDown={(id) => void handleMoveOrder(id, 'down')}
+                                    onToggleExpand={handleToggleExpandCard}
+                                    onAdvanceStatus={handleStatusChange}
+                                    onToggleProxima={(ord) => void handleToggleProxima(ord)}
+                                    onRequestReschedule={(ord) => {
+                                      setRescheduleError(null);
+                                      setReschedulingOrder(ord);
+                                    }}
+                                    onRequestCancel={(ord) => {
+                                      setCancelError(null);
+                                      setCancelingOrder(ord);
+                                    }}
+                                    onOpenDetails={(ord) => setDetailOrder(ord)}
+                                    onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
+                                    onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+                                    onEditOrder={onEditOrder}
+                                    onChangeDeliveryDate={(ord) => {
+                                      setDateError(null);
+                                      setEditingDateOrder(ord);
+                                    }}
+                                    onRequestDelete={(ord) => setDeletingOrder(ord)}
+                                    onToggleMenu={(id) =>
+                                      setOpenMenuOrderId((prev) => (prev === id ? null : id))
+                                    }
+                                    onCloseMenu={() => setOpenMenuOrderId(null)}
+                                  />
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            (() => {
+                              runningIndex += cityGroup.orders.length;
+                              return null;
+                            })()
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -2439,90 +2581,156 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           })()}
         </div>
       ) : (
-        <div className="space-y-1.5 pb-20">
-          {visibleOrders.map((order, idx) => {
-            const allowOrderEdit =
-              canEditOrders && (!isSeller || order.vendedor_id === currentUser?.id);
-            const allowOrderDelete =
-              canDeleteOrders && (!isSeller || order.vendedor_id === currentUser?.id);
-            const allowOrderCancel =
-              !isDriver &&
-              (isAdmin ||
-                (isSeller
-                  ? order.vendedor_id === currentUser?.id
-                  : canChangeStatus));
-            const openUpward = visibleOrders.length >= 4 && idx >= visibleOrders.length - 2;
+        <div className="space-y-2 pb-20">
+          {(() => {
+            const cityGroups = groupOrdersByCity(visibleOrders);
+            const allCollapsed =
+              cityGroups.length > 1 &&
+              cityGroups.every((cg) => Boolean(collapsedCities[cg.key]));
 
             return (
-              <OrderQueueCard
-                key={order.id}
-                order={order}
-                driverMode={driverMode}
-                isAdmin={isAdmin}
-                isDriver={isDriver}
-                isSeller={isSeller}
-                canChangeStatus={canChangeStatus}
-                canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
-                canEdit={allowOrderEdit}
-                canDelete={allowOrderDelete}
-                canCancel={allowOrderCancel}
-                canReorder={
-                  canReorderNow &&
-                  (order.status === 'em_rota' || order.status === 'proxima')
-                }
-                positionNumber={queueFilter === 'em_rota' ? idx + 1 : undefined}
-                canMoveUp={
-                  queueFilter === 'em_rota' &&
-                  idx > 0 &&
-                  order.status !== 'proxima' &&
-                  visibleOrders[idx - 1]?.status !== 'proxima'
-                }
-                canMoveDown={
-                  queueFilter === 'em_rota' &&
-                  idx < visibleOrders.length - 1 &&
-                  order.status !== 'proxima'
-                }
-                updating={updatingId === order.id}
-                softCompleted={order.status === 'entregue'}
-                isExpanded={expandedOrderId === order.id}
-                isMenuOpen={openMenuOrderId === order.id}
-                openMenuUpward={openUpward}
-                driverName={
-                  order.entregador_id
-                    ? driverNameMap.get(order.entregador_id) || 'Entregador'
-                    : null
-                }
-                deliveryResult={deliveryResultsMap[order.id]}
-                productUnitsById={productUnitsById}
-                onMoveUp={(id) => void handleMoveOrder(id, 'up')}
-                onMoveDown={(id) => void handleMoveOrder(id, 'down')}
-                onToggleExpand={handleToggleExpandCard}
-                onAdvanceStatus={handleStatusChange}
-                onToggleProxima={(ord) => void handleToggleProxima(ord)}
-                onRequestReschedule={(ord) => {
-                  setRescheduleError(null);
-                  setReschedulingOrder(ord);
-                }}
-                onRequestCancel={(ord) => {
-                  setCancelError(null);
-                  setCancelingOrder(ord);
-                }}
-                onOpenDetails={(ord) => setDetailOrder(ord)}
-                onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
-                onOpenAdjust={(ord) => setAdjustingOrder(ord)}
-                onEditOrder={onEditOrder}
-                onChangeDeliveryDate={(ord) => {
-                  setDateError(null);
-                  setEditingDateOrder(ord);
-                }}
-                onRequestDelete={(ord) => setDeletingOrder(ord)}
-                onToggleMenu={(id) =>
-                  setOpenMenuOrderId((prev) => (prev === id ? null : id))
-                }
-                onCloseMenu={() => setOpenMenuOrderId(null)}
-              />
+              <>
+                {cityGroups.length > 1 && (
+                  <div className="flex items-center justify-end px-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCollapsedCities((prev) => {
+                          const next = { ...prev };
+                          for (const cg of cityGroups) {
+                            next[cg.key] = !allCollapsed;
+                          }
+                          return next;
+                        });
+                      }}
+                      className="text-[11px] font-bold text-primary hover:opacity-80 cursor-pointer"
+                    >
+                      {allCollapsed ? 'Expandir todas as cidades' : 'Recolher todas as cidades'}
+                    </button>
+                  </div>
+                )}
+
+                {cityGroups.map((cityGroup) => {
+                  const isCityCollapsed = Boolean(collapsedCities[cityGroup.key]);
+                  return (
+                    <section key={cityGroup.key} className="space-y-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={!isCityCollapsed}
+                        onClick={() => toggleCityCollapsed(cityGroup.key)}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface border border-border hover:border-primary/40 text-left transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 text-xs font-bold text-ink">
+                          {isCityCollapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-primary shrink-0" />
+                          )}
+                          <MapPin className="w-3.5 h-3.5 text-primary/80 shrink-0" />
+                          <span className="truncate">{cityGroup.label}</span>
+                        </span>
+                        <span className="text-[11px] font-semibold font-mono-num text-muted shrink-0">
+                          {cityGroup.countSummary}
+                        </span>
+                      </button>
+
+                      {!isCityCollapsed && (
+                        <div className="space-y-1.5">
+                          {cityGroup.orders.map((order) => {
+                            const idx = visibleOrders.findIndex((o) => o.id === order.id);
+                            const allowOrderEdit =
+                              canEditOrders &&
+                              (!isSeller || order.vendedor_id === currentUser?.id);
+                            const allowOrderDelete =
+                              canDeleteOrders &&
+                              (!isSeller || order.vendedor_id === currentUser?.id);
+                            const allowOrderCancel =
+                              !isDriver &&
+                              (isAdmin ||
+                                (isSeller
+                                  ? order.vendedor_id === currentUser?.id
+                                  : canChangeStatus));
+                            const openUpward =
+                              visibleOrders.length >= 4 && idx >= visibleOrders.length - 2;
+
+                            return (
+                              <OrderQueueCard
+                                key={order.id}
+                                order={order}
+                                driverMode={driverMode}
+                                isAdmin={isAdmin}
+                                isDriver={isDriver}
+                                isSeller={isSeller}
+                                canChangeStatus={canChangeStatus}
+                                canAdjust={!isDriver && (isAdmin || allowOrderEdit || allowOrderDelete)}
+                                canEdit={allowOrderEdit}
+                                canDelete={allowOrderDelete}
+                                canCancel={allowOrderCancel}
+                                canReorder={
+                                  canReorderNow &&
+                                  (order.status === 'em_rota' || order.status === 'proxima')
+                                }
+                                positionNumber={queueFilter === 'em_rota' ? idx + 1 : undefined}
+                                canMoveUp={
+                                  queueFilter === 'em_rota' &&
+                                  idx > 0 &&
+                                  order.status !== 'proxima' &&
+                                  visibleOrders[idx - 1]?.status !== 'proxima'
+                                }
+                                canMoveDown={
+                                  queueFilter === 'em_rota' &&
+                                  idx < visibleOrders.length - 1 &&
+                                  order.status !== 'proxima'
+                                }
+                                updating={updatingId === order.id}
+                                softCompleted={order.status === 'entregue'}
+                                isExpanded={expandedOrderId === order.id}
+                                isMenuOpen={openMenuOrderId === order.id}
+                                openMenuUpward={openUpward}
+                                driverName={
+                                  order.entregador_id
+                                    ? driverNameMap.get(order.entregador_id) || 'Entregador'
+                                    : null
+                                }
+                                deliveryResult={deliveryResultsMap[order.id]}
+                                productUnitsById={productUnitsById}
+                                onMoveUp={(id) => void handleMoveOrder(id, 'up')}
+                                onMoveDown={(id) => void handleMoveOrder(id, 'down')}
+                                onToggleExpand={handleToggleExpandCard}
+                                onAdvanceStatus={handleStatusChange}
+                                onToggleProxima={(ord) => void handleToggleProxima(ord)}
+                                onRequestReschedule={(ord) => {
+                                  setRescheduleError(null);
+                                  setReschedulingOrder(ord);
+                                }}
+                                onRequestCancel={(ord) => {
+                                  setCancelError(null);
+                                  setCancelingOrder(ord);
+                                }}
+                                onOpenDetails={(ord) => setDetailOrder(ord)}
+                                onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
+                                onOpenAdjust={(ord) => setAdjustingOrder(ord)}
+                                onEditOrder={onEditOrder}
+                                onChangeDeliveryDate={(ord) => {
+                                  setDateError(null);
+                                  setEditingDateOrder(ord);
+                                }}
+                                onRequestDelete={(ord) => setDeletingOrder(ord)}
+                                onToggleMenu={(id) =>
+                                  setOpenMenuOrderId((prev) => (prev === id ? null : id))
+                                }
+                                onCloseMenu={() => setOpenMenuOrderId(null)}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
         </div>
       )}
 

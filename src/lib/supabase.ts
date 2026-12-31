@@ -8,15 +8,41 @@ import {
 } from './authSession';
 
 const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
-export const supabaseUrl = (metaEnv.VITE_SUPABASE_URL || '').trim();
-export const supabaseAnonKey = (metaEnv.VITE_SUPABASE_ANON_KEY || '').trim();
 
-const hasValidUrl = /^https?:\/\//i.test(supabaseUrl);
+function sanitizeEnvValue(raw: string | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
+function sanitizeSupabaseUrl(raw: string | undefined): string {
+  return sanitizeEnvValue(raw)
+    .replace(/\s+/g, '')
+    .replace(/\/+$/g, '');
+}
+
+function isValidHttpUrl(value: string): boolean {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export const supabaseUrl = sanitizeSupabaseUrl(metaEnv.VITE_SUPABASE_URL);
+export const supabaseAnonKey = sanitizeEnvValue(metaEnv.VITE_SUPABASE_ANON_KEY).replace(/\s+/g, '');
+
+const hasValidUrl = isValidHttpUrl(supabaseUrl);
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey && hasValidUrl);
 
 export const supabaseConfigError: string | null = isSupabaseConfigured
   ? null
-  : 'Configuração do Supabase ausente. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nas variáveis de ambiente.';
+  : supabaseUrl && !hasValidUrl
+    ? `URL do Supabase inválida ("${supabaseUrl}"). Verifique VITE_SUPABASE_URL (deve começar com https:// e não ter espaços, aspas ou barra final extra).`
+    : 'Configuração do Supabase ausente. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nas variáveis de ambiente.';
 
 function createUnconfiguredClient(): SupabaseClient {
   const errObj = {
@@ -209,18 +235,68 @@ export async function ensureFreshSession(options?: {
   return task;
 }
 
+function resolveRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url || '';
+}
+
+function isNetworkFetchError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string };
+  if (e.name === 'AbortError') return false;
+  const msg = String(e.message || '').toLowerCase();
+  return (
+    e.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('fetch failed')
+  );
+}
+
+const NETWORK_ERROR_MESSAGE =
+  'Não foi possível conectar ao servidor Supabase. Verifique sua conexão com a internet, CORS e se VITE_SUPABASE_URL está correto.';
+
+function buildNetworkErrorResponse(url: string, err: unknown): Response {
+  const detail = err instanceof Error ? err.message : String(err || 'Failed to fetch');
+  const payload = {
+    code: 'NETWORK_ERROR',
+    error: 'network_error',
+    error_description: NETWORK_ERROR_MESSAGE,
+    msg: NETWORK_ERROR_MESSAGE,
+    message: NETWORK_ERROR_MESSAGE,
+    details: `Falha ao acessar ${url}: ${detail}`,
+    hint: 'Confirme sua conexão de rede e a URL configurada em VITE_SUPABASE_URL.',
+  };
+  return new Response(JSON.stringify(payload), {
+    status: 503,
+    statusText: 'Service Unavailable',
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const safeSupabaseFetch: typeof fetch = async (input, init) => {
+  const url = resolveRequestUrl(input);
+  const method = init?.method || (input instanceof Request ? input.method : 'GET');
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    if (isNetworkFetchError(err)) {
+      console.error(`[Supabase] Falha de rede (${method} ${url}):`, err);
+      return buildNetworkErrorResponse(url, err);
+    }
+    throw err;
+  }
+};
+
 const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
-  const response = await fetch(input, init);
+  const response = await safeSupabaseFetch(input, init);
   if (response.status !== 401) {
     return response;
   }
 
-  const url =
-    typeof input === 'string'
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url;
+  const url = resolveRequestUrl(input);
 
   // Só intercepta chamadas autenticadas ao PostgREST (nunca /auth/v1/ ou anon)
   if (!url.includes('/rest/v1/')) {
@@ -272,7 +348,7 @@ const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
     refreshResult.session.access_token
   );
 
-  const retryResponse = await fetch(input, {
+  const retryResponse = await safeSupabaseFetch(input, {
     ...init,
     headers: retryHeaders,
   });
@@ -304,6 +380,9 @@ export const supabasePublic: SupabaseClient = isSupabaseConfigured
         autoRefreshToken: false,
         detectSessionInUrl: false,
       },
+      global: {
+        fetch: safeSupabaseFetch,
+      },
     })
   : createUnconfiguredClient();
 
@@ -316,6 +395,9 @@ export const supabaseCustomer: SupabaseClient = isSupabaseConfigured
         autoRefreshToken: true,
         detectSessionInUrl: false,
         storageKey: 'lojaki-customer-auth',
+      },
+      global: {
+        fetch: safeSupabaseFetch,
       },
     })
   : createUnconfiguredClient();

@@ -416,8 +416,14 @@ export async function rastrearPedidosPorTelefone(
   orders: TrackedOrder[];
   error: any | null;
 }> {
-  const slug = (empresaSlug || 'sabor-caipira').trim().toLowerCase() || 'sabor-caipira';
+  const slug = String(empresaSlug || '').trim().toLowerCase();
   const telefone = normalizeBrazilianWhatsApp(rawTelefone);
+
+  if (!slug) {
+    const err = new Error('Loja não identificada para consultar pedidos.');
+    console.error('[StorefrontTracking] Slug da empresa ausente em rastrearPedidosPorTelefone.');
+    return { orders: [], error: err };
+  }
 
   if (telefone.length < 10) {
     return { orders: [], error: null };
@@ -429,6 +435,10 @@ export async function rastrearPedidosPorTelefone(
   });
 
   if (error) {
+    console.error('[StorefrontTracking] Erro na RPC rpc_rastrear_pedido_telefone:', {
+      empresaSlug: slug,
+      error,
+    });
     return { orders: [], error };
   }
 
@@ -467,6 +477,13 @@ export async function rastrearPedidosPorTelefone(
           .select('id, valor_produtos, taxa_entrega, valor_total, observacoes')
           .in('id', idsNeedingDetails),
       ]);
+
+      if (itensRes.error) {
+        console.error('[StorefrontTracking] Erro ao enriquecer pedido_itens:', itensRes.error);
+      }
+      if (pedidosRes.error) {
+        console.error('[StorefrontTracking] Erro ao enriquecer pedidos:', pedidosRes.error);
+      }
 
       const itemsByOrder = new Map<string, TrackedOrderItem[]>();
       if (!itensRes.error && Array.isArray(itensRes.data)) {
@@ -513,8 +530,8 @@ export async function rastrearPedidosPorTelefone(
           }
         }
       }
-    } catch {
-      // RLS pode impedir leitura direta em anon; mantém dados retornados pela RPC
+    } catch (err) {
+      console.error('[StorefrontTracking] Falha ao complementar detalhes dos pedidos:', err);
     }
   }
 
@@ -530,33 +547,27 @@ export async function buscarClienteBasicoLoja(
 ): Promise<IdentifiedStorefrontClient | null> {
   const telefone = normalizeBrazilianWhatsApp(rawTelefone);
   if (telefone.length < 10) return null;
+  if (!empresaId) {
+    console.error('[StorefrontTracking] empresa_id ausente ao buscar cliente básico da loja.');
+    return null;
+  }
 
   try {
-    let query = supabase
+    const { data, error } = await supabase
       .from('clientes')
       .select('id, nome, telefone, endereco, numero, bairro, cidade, observacoes')
+      .eq('empresa_id', empresaId)
       .limit(1000);
 
-    if (empresaId) {
-      query = query.eq('empresa_id', empresaId);
+    if (error) {
+      console.error('[StorefrontTracking] Erro ao buscar cliente da loja:', {
+        empresaId,
+        error,
+      });
+      return null;
     }
 
-    let { data, error } = await query;
-
-    if (
-      error &&
-      (String(error.code) === '42703' ||
-        String(error.message || '').toLowerCase().includes('empresa_id'))
-    ) {
-      const retry = await supabase
-        .from('clientes')
-        .select('id, nome, telefone, endereco, numero, bairro, cidade, observacoes')
-        .limit(1000);
-      data = retry.data;
-      error = retry.error;
-    }
-
-    if (error || !Array.isArray(data)) return null;
+    if (!Array.isArray(data)) return null;
 
     const match = data.find((c: any) => phonesMatch(c.telefone, telefone));
     if (!match) return null;
@@ -577,7 +588,8 @@ export async function buscarClienteBasicoLoja(
       ponto_referencia: String(matchRow.ponto_referencia || parsedObs.pontoReferencia || '').trim(),
       observacoes: parsedObs.observacao || '',
     };
-  } catch {
+  } catch (err) {
+    console.error('[StorefrontTracking] Falha inesperada ao buscar cliente:', err);
     return null;
   }
 }
@@ -608,7 +620,7 @@ export async function atualizarEnderecoClienteLoja(
   error?: string;
   client?: IdentifiedStorefrontClient;
 }> {
-  const slug = (input.empresaSlug || 'sabor-caipira').trim().toLowerCase() || 'sabor-caipira';
+  const slug = String(input.empresaSlug || '').trim().toLowerCase();
   const telefone = normalizeBrazilianWhatsApp(input.telefone);
   const endereco = input.endereco.trim();
   const numero = input.numero.trim();
@@ -619,6 +631,10 @@ export async function atualizarEnderecoClienteLoja(
   const observacao = (input.observacoes || '').trim();
   const observacoesCompostas = composeClientObservacoes(pontoReferencia, observacao);
 
+  if (!slug) {
+    console.error('[StorefrontTracking] empresaSlug ausente ao atualizar endereço.');
+    return { ok: false, error: 'Loja não identificada para atualizar endereço.' };
+  }
   if (telefone.length < 10) {
     return { ok: false, error: 'WhatsApp do cliente inválido.' };
   }
@@ -675,18 +691,27 @@ export async function atualizarEnderecoClienteLoja(
       };
     }
 
-    // 2. Fallback direto na tabela `clientes` filtrado por empresa_id + telefone normalizado
+    // 2. Fallback direto na tabela `clientes` ESTRITAMENTE isolado por empresa_id
+    if (!input.empresaId) {
+      console.error('[StorefrontTracking] empresa_id ausente no fallback de atualização de endereço.');
+      return { ok: false, error: 'Empresa não identificada para atualizar endereço.' };
+    }
+
     let targetId = input.clienteId || null;
     if (!targetId) {
-      let findQuery = supabase
+      const findRes = await supabase
         .from('clientes')
         .select('id, telefone')
+        .eq('empresa_id', input.empresaId)
         .limit(1000);
-      if (input.empresaId) {
-        findQuery = findQuery.eq('empresa_id', input.empresaId);
+      if (findRes.error) {
+        console.error('[StorefrontTracking] Erro ao localizar cliente por telefone:', findRes.error);
+        return {
+          ok: false,
+          error: findRes.error.message || 'Erro ao localizar seu cadastro.',
+        };
       }
-      const findRes = await findQuery;
-      if (!findRes.error && Array.isArray(findRes.data)) {
+      if (Array.isArray(findRes.data)) {
         const matched = findRes.data.find((c: any) => phonesMatch(c.telefone, telefone));
         if (matched?.id) targetId = String(matched.id);
       }
@@ -700,33 +725,20 @@ export async function atualizarEnderecoClienteLoja(
       observacoes: observacoesCompostas,
     };
 
-    let updateQuery = supabase.from('clientes').update(basePayload);
+    let updateQuery = supabase
+      .from('clientes')
+      .update(basePayload)
+      .eq('empresa_id', input.empresaId);
     if (targetId) {
       updateQuery = updateQuery.eq('id', targetId);
-      if (input.empresaId) {
-        updateQuery = updateQuery.eq('empresa_id', input.empresaId);
-      }
     } else {
       updateQuery = updateQuery.eq('telefone', telefone);
-      if (input.empresaId) {
-        updateQuery = updateQuery.eq('empresa_id', input.empresaId);
-      }
     }
 
-    let updateRes = await updateQuery.select('id');
-
-    if (
-      updateRes.error &&
-      (String(updateRes.error.code) === '42703' ||
-        String(updateRes.error.message || '').toLowerCase().includes('empresa_id'))
-    ) {
-      const retryQuery = targetId
-        ? supabase.from('clientes').update(basePayload).eq('id', targetId).select('id')
-        : supabase.from('clientes').update(basePayload).eq('telefone', telefone).select('id');
-      updateRes = await retryQuery;
-    }
+    const updateRes = await updateQuery.select('id');
 
     if (updateRes.error) {
+      console.error('[StorefrontTracking] Erro ao atualizar endereço em clientes:', updateRes.error);
       return {
         ok: false,
         error: updateRes.error.message || 'Não foi possível atualizar o endereço.',

@@ -322,6 +322,12 @@ function normalizeOrder(raw: any): CustomerOrder | null {
 }
 
 function mapRpcError<T>(err: any, fallback: string): CustomerApiResult<T> {
+  console.error('[CustomerAccount] Erro Supabase:', {
+    code: err?.code,
+    message: err?.message,
+    details: err?.details,
+    hint: err?.hint,
+  });
   const missingMigration = isMissingCustomerMigrationError(err);
   if (missingMigration) {
     return {

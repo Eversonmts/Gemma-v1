@@ -190,12 +190,18 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       }
 
       if (sellerIds.length > 0) {
-        const { data: sellersData, error: sellersErr } = await supabase
+        let sellersQuery = supabase
           .from('usuarios_equipe')
           .select('id, nome')
           .in('id', sellerIds);
+        if (empresaId) {
+          sellersQuery = sellersQuery.eq('empresa_id', empresaId);
+        }
+        const { data: sellersData, error: sellersErr } = await sellersQuery;
 
-        if (!sellersErr && sellersData) {
+        if (sellersErr) {
+          console.error('[ClientsView] Erro ao carregar vendedores vinculados:', sellersErr);
+        } else if (sellersData) {
           for (const seller of sellersData as Array<{ id: string; nome: string }>) {
             if (seller.id && seller.nome) {
               sellerNameMap.set(seller.id, seller.nome);

@@ -20,16 +20,19 @@ import {
   Home,
   KeyRound,
   LogOut,
+  MapPin,
   Menu,
   MessageCircle,
   MessageSquare,
   Navigation,
+  Package,
   Plus,
   Rocket,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Store,
   Users,
   X,
 } from 'lucide-react';
@@ -71,20 +74,15 @@ import {
 } from './lib/serverTime';
 import {
   getNotificationPermissionState,
+  isIosDevice,
   isSoundEnabled,
+  isStandalonePwa,
   NotificationPermissionState,
   notificarEventoPedido,
   requestNotificationsAndUnlockAudio,
   toggleSoundEnabled,
   unlockNotificationAudio,
 } from './lib/notifications';
-import {
-  isFirebasePushConfigured,
-  isIosDevice,
-  isStandalonePwa,
-  registrarTokenPushFCM,
-  subscribeForegroundPushMessages,
-} from './lib/firebasePush';
 import { useBodyScrollLock } from './lib/scrollLock';
 import { DashboardView } from './pages/DashboardView';
 import { PosView } from './pages/PosView';
@@ -935,48 +933,28 @@ export default function App() {
       setNotifPermission(nextPerm);
       setSoundEnabledState(isSoundEnabled());
       if (nextPerm === 'granted') {
-        const pushRes = await registrarTokenPushFCM(currentUser?.id, {
-          skipPermissionPrompt: true,
+        toast.success('Notificações ativadas neste aparelho via Supabase Realtime!', {
+          id: 'gema-notif-registered',
         });
-        if (pushRes.ok) {
-          toast.success('Notificações em segundo plano ativadas neste aparelho!', {
-            id: 'gema-fcm-registered',
-          });
-        } else if (pushRes.reason) {
-          toast(pushRes.reason, {
-            id: 'gema-fcm-info',
-            duration: 5000,
-          });
-        }
       } else if (isIosDevice() && !isStandalonePwa() && nextPerm === 'unsupported') {
         toast(
-          'No iPhone/iPad, toque em Compartilhar → "Adicionar à Tela de Início" e abra por lá para ativar notificações push.',
+          'No iPhone/iPad, toque em Compartilhar → "Adicionar à Tela de Início" e abra por lá para ativar notificações.',
           { id: 'gema-ios-pwa-hint', duration: 6000 }
         );
       }
     } finally {
       setRequestingNotif(false);
     }
-  }, [requestingNotif, currentUser?.id]);
-
-  // Escuta push em primeiro plano sem duplicar pop-ups intrusivos quando o app está aberto
-  // (os avisos em tempo real já são exibidos pelo Supabase Realtime abaixo).
-  useEffect(() => {
-    if (!currentUser?.id || notifPermission !== 'granted') return;
-    return subscribeForegroundPushMessages();
-  }, [currentUser?.id, notifPermission]);
+  }, [requestingNotif]);
 
   const handleToggleSound = useCallback(async () => {
     await unlockNotificationAudio();
     const nextSound = toggleSoundEnabled();
     setSoundEnabledState(nextSound);
-    if (nextSound && currentUser?.id && getNotificationPermissionState() === 'granted') {
-      void registrarTokenPushFCM(currentUser.id);
-    }
     toast(nextSound ? '🔔 Som dos alertas ativado' : '🔕 Som dos alertas silenciado', {
       id: 'gema-sound-toggle',
     });
-  }, [currentUser?.id]);
+  }, []);
 
   // Supabase Realtime listener for live order updates and role-based push/sound alerts
   useEffect(() => {
@@ -1054,12 +1032,18 @@ export default function App() {
     };
 
     const seedKnownOrders = async () => {
+      if (!activeEmpresaId) return;
       try {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from('pedidos')
           .select('id, status, entregador_id')
+          .eq('empresa_id', activeEmpresaId)
           .order('created_at', { ascending: false })
           .limit(500);
+        if (error) {
+          console.error('[Realtime] Erro ao carregar pedidos iniciais da empresa:', error);
+          return;
+        }
         if (!active || !data) return;
         for (const row of data as Array<{
           id: string;
@@ -1071,8 +1055,8 @@ export default function App() {
             entregador_id: row.entregador_id ?? null,
           });
         }
-      } catch {
-        // ignore initial seed failures
+      } catch (err) {
+        console.error('[Realtime] Falha inesperada ao carregar pedidos iniciais:', err);
       }
     };
 
@@ -1275,7 +1259,7 @@ export default function App() {
       active = false;
       void supabase.removeChannel(channel);
     };
-  }, [currentUser?.id, currentUser?.perfil]);
+  }, [currentUser?.id, currentUser?.perfil, activeEmpresaId]);
 
   // Lightweight Realtime watcher for chat_conversas (badge & human handoff alert)
   useEffect(() => {
@@ -2232,9 +2216,10 @@ export default function App() {
 
   const sidebarSections: AccordionNavSection[] = [];
 
-  const principalEntries: AccordionNavEntry[] = [];
+  // 1. Operação
+  const operacaoEntries: AccordionNavEntry[] = [];
   if (allowedTabs.includes('inicio')) {
-    principalEntries.push({
+    operacaoEntries.push({
       id: 'inicio',
       label: 'Início',
       icon: Home,
@@ -2243,7 +2228,7 @@ export default function App() {
     });
   }
   if (canSeeOrders) {
-    principalEntries.push({
+    operacaoEntries.push({
       id: 'pedidos',
       label: 'Pedidos',
       icon: ArrowLeftRight,
@@ -2253,23 +2238,20 @@ export default function App() {
       onClick: () => setActiveTab('pedidos'),
     });
   }
-  if (canSeeFinance) {
-    const isLocked = modulosAtivos?.financeiro === false;
-    principalEntries.push({
-      id: 'financeiro',
-      label: 'Financeiro',
-      icon: CircleDollarSign,
+  if (canSeePdv) {
+    const isLocked = modulosAtivos?.pdv === false;
+    operacaoEntries.push({
+      id: 'pdv',
+      label: 'PDV',
+      icon: Plus,
       locked: isLocked,
-      active: !isLocked && activeTab === 'financeiro',
-      badge: !isLocked && isAdmin && adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
-      badgeTone: 'amber',
-      onClick: () =>
-        isLocked ? handleLockedModuleClick('Financeiro') : setActiveTab('financeiro'),
+      active: !isLocked && activeTab === 'pdv',
+      onClick: () => (isLocked ? handleLockedModuleClick('PDV') : setActiveTab('pdv')),
     });
   }
   if (canSeeClients) {
     const isLocked = modulosAtivos?.clientes === false;
-    principalEntries.push({
+    operacaoEntries.push({
       id: 'clientes',
       label: 'Clientes',
       icon: Users,
@@ -2279,8 +2261,14 @@ export default function App() {
         isLocked ? handleLockedModuleClick('Clientes') : setActiveTab('clientes'),
     });
   }
+  if (operacaoEntries.length > 0) {
+    sidebarSections.push({ title: 'Operação', items: operacaoEntries });
+  }
+
+  // 2. Vendas & CRM
+  const vendasEntries: AccordionNavEntry[] = [];
   if (canSeeDashboard) {
-    principalEntries.push({
+    vendasEntries.push({
       id: 'painel',
       label: 'Painel de Vendas',
       icon: BarChart2,
@@ -2288,23 +2276,12 @@ export default function App() {
       onClick: () => setActiveTab('painel'),
     });
   }
-  if (canSeePdv) {
-    const isLocked = modulosAtivos?.pdv === false;
-    principalEntries.push({
-      id: 'pdv',
-      label: 'PDV',
-      icon: Plus,
-      locked: isLocked,
-      active: !isLocked && activeTab === 'pdv',
-      onClick: () => (isLocked ? handleLockedModuleClick('PDV') : setActiveTab('pdv')),
-    });
-  }
   if (canSeeProducts) {
     const isLocked = modulosAtivos?.produtos === false;
-    principalEntries.push({
+    vendasEntries.push({
       id: 'produtos',
       label: 'Produtos',
-      icon: BarChart2,
+      icon: Package,
       locked: isLocked,
       active: !isLocked && activeTab === 'produtos',
       onClick: () =>
@@ -2313,7 +2290,7 @@ export default function App() {
   }
   if (canSeeRemarketing) {
     const isLocked = modulosAtivos?.crm_remarketing === false;
-    principalEntries.push({
+    vendasEntries.push({
       id: 'remarketing',
       label: 'Remarketing CRM',
       icon: Sparkles,
@@ -2325,90 +2302,142 @@ export default function App() {
           : setActiveTab('remarketing'),
     });
   }
-
-  if (principalEntries.length > 0) {
-    sidebarSections.push({ items: principalEntries });
+  if (vendasEntries.length > 0) {
+    sidebarSections.push({ title: 'Vendas & CRM', items: vendasEntries });
   }
 
-  if (isSeller) {
-    const sellerEntries: AccordionNavEntry[] = [];
-    if (allowedTabs.includes('minha_loja')) {
-      sellerEntries.push({
-        id: 'minha_loja',
-        label: 'Minha Loja Virtual',
-        icon: Rocket,
-        active: activeTab === 'minha_loja',
-        onClick: () => setActiveTab('minha_loja'),
-      });
-    }
-    if (allowedTabs.includes('ganhos')) {
-      sellerEntries.push({
-        id: 'ganhos',
-        label: 'Finanças',
-        icon: CircleDollarSign,
-        active: activeTab === 'ganhos',
-        onClick: () => setActiveTab('ganhos'),
-      });
-    }
-    if (allowedTabs.includes('historico')) {
-      sellerEntries.push({
-        id: 'historico',
-        label: 'Histórico',
-        icon: ArrowLeftRight,
-        active: activeTab === 'historico',
-        onClick: () => setActiveTab('historico'),
-      });
-    }
-    if (sellerEntries.length > 0) {
-      sidebarSections.push({ title: 'Vendedor', items: sellerEntries });
-    }
+  // 3. Financeiro
+  const financeiroEntries: AccordionNavEntry[] = [];
+  if (canSeeFinance) {
+    const isLocked = modulosAtivos?.financeiro === false;
+    financeiroEntries.push({
+      id: 'financeiro',
+      label: 'Financeiro / Fechamentos',
+      icon: CircleDollarSign,
+      locked: isLocked,
+      active: !isLocked && activeTab === 'financeiro',
+      badge: !isLocked && isAdmin && adminClosingAlerts.length > 0 ? adminClosingAlerts.length : undefined,
+      badgeTone: 'amber',
+      onClick: () =>
+        isLocked ? handleLockedModuleClick('Financeiro') : setActiveTab('financeiro'),
+    });
+  }
+  if (isSeller && allowedTabs.includes('ganhos')) {
+    financeiroEntries.push({
+      id: 'ganhos',
+      label: 'Finanças',
+      icon: CircleDollarSign,
+      active: activeTab === 'ganhos',
+      onClick: () => setActiveTab('ganhos'),
+    });
+  }
+  if (isSeller && allowedTabs.includes('historico')) {
+    financeiroEntries.push({
+      id: 'historico',
+      label: 'Histórico',
+      icon: ArrowLeftRight,
+      active: activeTab === 'historico',
+      onClick: () => setActiveTab('historico'),
+    });
+  }
+  if (financeiroEntries.length > 0) {
+    sidebarSections.push({ title: 'Financeiro', items: financeiroEntries });
   }
 
-  if (isAdmin) {
-    const systemEntries: AccordionNavEntry[] = [];
-    if (canSeeStorefrontHub) {
-      const isLocked = modulosAtivos?.loja_virtual === false;
-      systemEntries.push({
-        id: 'loja_virtual',
-        label: 'Loja Virtual',
-        icon: Rocket,
-        locked: isLocked,
-        active:
-          !isLocked &&
-          (activeTab === 'loja_virtual' ||
-            activeTab === 'loja_online' ||
-            activeTab === 'links_vendedores'),
-        onClick: () =>
-          isLocked
-            ? handleLockedModuleClick('Loja Virtual')
-            : setActiveTab('loja_virtual'),
-      });
-    }
-    systemEntries.push({
-      id: 'equipe_menu',
-      accordionKey: 'configuracoes',
-      label: 'Equipe & Canais',
-      icon: Users,
+  // 4. Loja Virtual
+  const lojaVirtualEntries: AccordionNavEntry[] = [];
+  if (isSeller && allowedTabs.includes('minha_loja')) {
+    lojaVirtualEntries.push({
+      id: 'minha_loja',
+      label: 'Minha Loja Virtual',
+      icon: Rocket,
+      active: activeTab === 'minha_loja',
+      onClick: () => setActiveTab('minha_loja'),
+    });
+  }
+  if (isAdmin && (canSeeStorefrontHub || canSeeSettings)) {
+    const isStoreLocked = modulosAtivos?.loja_virtual === false;
+    lojaVirtualEntries.push({
+      id: 'loja_links',
+      label: 'Loja & Links',
+      icon: Store,
+      locked: isStoreLocked,
       active:
-        activeTab === 'equipe' ||
-        activeTab === 'vendedores_dashboard' ||
-        activeTab === 'agente_ia',
-      subItems: [
+        !isStoreLocked &&
+        (activeTab === 'loja_virtual' ||
+          activeTab === 'loja_online' ||
+          activeTab === 'links_vendedores' ||
+          (activeTab === 'configuracoes' &&
+            (settingsTabState.tab === 'loja' ||
+              settingsTabState.tab === 'loja_virtual'))),
+      onClick: () =>
+        isStoreLocked
+          ? handleLockedModuleClick('Loja Virtual')
+          : navigateSettingsSub('loja'),
+    });
+    if (canSeeSettings) {
+      lojaVirtualEntries.push(
         {
-          id: 'cfg-equipe',
-          label: 'Equipe & Vendedores',
-          icon: ShieldCheck,
-          active: activeTab === 'equipe',
-          onClick: () => setActiveTab('equipe'),
+          id: 'cfg-atendimento-ia',
+          label: 'Atendimento IA',
+          icon: Bot,
+          active:
+            activeTab === 'configuracoes' && settingsTabState.tab === 'ia',
+          onClick: () => navigateSettingsSub('ia'),
         },
         {
           id: 'cfg-whatsapp',
-          label: 'WhatsApp & Mensagens',
+          label: 'Mensagens WhatsApp',
           icon: MessageCircle,
           active:
             activeTab === 'configuracoes' &&
             settingsTabState.tab === 'whatsapp',
           onClick: () => navigateSettingsSub('whatsapp'),
+        },
+        {
+          id: 'cfg-taxas',
+          label: 'Taxas de Entrega',
+          icon: MapPin,
+          active:
+            activeTab === 'configuracoes' && settingsTabState.tab === 'taxas',
+          onClick: () => navigateSettingsSub('taxas'),
+        },
+        {
+          id: 'cfg-aparencia-painel',
+          label: 'Aparência & Painel',
+          icon: SlidersHorizontal,
+          active:
+            activeTab === 'configuracoes' &&
+            settingsTabState.tab === 'aparencia',
+          onClick: () => navigateSettingsSub('aparencia'),
+        }
+      );
+    }
+  }
+  if (lojaVirtualEntries.length > 0) {
+    sidebarSections.push({ title: 'Loja Virtual', items: lojaVirtualEntries });
+  }
+
+  // 5. Equipe & Canais
+  if (isAdmin) {
+    sidebarSections.push({
+      title: 'Equipe & Canais',
+      items: [
+        {
+          id: 'cfg-equipe',
+          label: 'Equipe & Vendedores',
+          icon: Users,
+          active:
+            activeTab === 'equipe' || activeTab === 'vendedores_dashboard',
+          onClick: () => setActiveTab('equipe'),
+        },
+        {
+          id: 'cfg-rbac-equipe',
+          label: 'Equipe e Permissões',
+          icon: ShieldCheck,
+          active:
+            activeTab === 'configuracoes' && settingsTabState.tab === 'equipe',
+          onClick: () => navigateSettingsSub('equipe'),
         },
         {
           id: 'cfg-ia',
@@ -2417,47 +2446,60 @@ export default function App() {
           active: activeTab === 'agente_ia',
           onClick: () => setActiveTab('agente_ia'),
         },
-        {
-          id: 'cfg-rbac-equipe',
-          label: 'Equipe e Permissões',
-          icon: ShieldCheck,
-          dividerBefore: true,
-          active:
-            activeTab === 'configuracoes' &&
-            settingsTabState.tab === 'equipe',
-          onClick: () => navigateSettingsSub('equipe'),
-        },
-        {
-          id: 'cfg-integracoes',
-          label: 'Integrações e APIs',
-          icon: KeyRound,
-          active:
-            activeTab === 'configuracoes' &&
-            settingsTabState.tab === 'integracoes',
-          onClick: () => navigateSettingsSub('integracoes'),
-        },
-        {
-          id: 'cfg-geral',
-          label: 'Marca & Tela Inicial',
-          icon: SlidersHorizontal,
-          active:
-            activeTab === 'configuracoes' &&
-            settingsTabState.tab === 'aparencia',
-          onClick: () => navigateSettingsSub('aparencia'),
-        },
       ],
     });
-    if (isSuperAdmin) {
-      systemEntries.push({
-        id: 'saas',
-        label: 'Empresas / SaaS',
-        icon: ArrowUpCircle,
-        active: activeTab === 'saas',
-        onClick: () => setActiveTab('saas'),
-      });
-    }
-    sidebarSections.push({ title: 'Canais & SaaS', items: systemEntries });
   }
+
+  // 6. Sistema & SaaS
+  const sistemaEntries: AccordionNavEntry[] = [];
+  if (canSeeSettings) {
+    sistemaEntries.push({
+      id: 'configuracoes_geral',
+      label: 'Configurações',
+      icon: Settings,
+      active: activeTab === 'configuracoes',
+      onClick: () => openSettingsTab('loja'),
+    });
+  }
+  if (isAdmin && canSeeSettings) {
+    sistemaEntries.push(
+      {
+        id: 'cfg-integracoes',
+        label: 'Integrações e APIs',
+        icon: KeyRound,
+        active:
+          activeTab === 'configuracoes' &&
+          settingsTabState.tab === 'integracoes',
+        onClick: () => navigateSettingsSub('integracoes'),
+      },
+      {
+        id: 'cfg-marca',
+        label: 'Marca & Tela Inicial',
+        icon: SlidersHorizontal,
+        active:
+          activeTab === 'configuracoes' &&
+          settingsTabState.tab === 'aparencia',
+        onClick: () => navigateSettingsSub('aparencia'),
+      }
+    );
+  }
+  if (isSuperAdmin) {
+    sistemaEntries.push({
+      id: 'saas',
+      label: 'Empresas / SaaS',
+      icon: ArrowUpCircle,
+      active: activeTab === 'saas',
+      onClick: () => setActiveTab('saas'),
+    });
+  }
+  sistemaEntries.push({
+    id: 'ajuda',
+    label: 'Ajuda',
+    icon: HelpCircle,
+    active: false,
+    onClick: () => setIsCommandDrawerOpen(true),
+  });
+  sidebarSections.push({ title: 'Sistema & SaaS', items: sistemaEntries });
 
   const companyDisplayName = activeEmpresa?.nome || systemBranding.name || 'LojaKi';
   const companyInitial = (companyDisplayName.trim()[0] || 'L').toUpperCase();
@@ -2644,65 +2686,8 @@ export default function App() {
             onRequestExpandSidebar={() => setSidebarCollapsed(false)}
           />
 
-          {/* Rodapé (mt-auto): Ajuda, Configurações e perfil do usuário */}
-          <div className="mt-auto px-3 pb-3 pt-2 flex flex-col gap-1 shrink-0">
-            <div className="relative" ref={helpPopoverRef}>
-              <button
-                type="button"
-                onClick={() => setIsHelpPopoverOpen((v) => !v)}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[14px] text-[#374151] dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-[#111827] dark:hover:text-white transition-colors cursor-pointer"
-              >
-                <HelpCircle className="w-[18px] h-[18px] text-[#4B5563] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
-                <span>Ajuda</span>
-              </button>
-
-              {isHelpPopoverOpen && (
-                <div className="absolute left-0 bottom-full mb-1.5 w-60 rounded-xl bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 shadow-lg p-2 z-50 space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsHelpPopoverOpen(false);
-                      setIsCommandDrawerOpen(true);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4 text-[#0052FF]" strokeWidth={1.75} />
-                    <span>Consulta rápida</span>
-                  </button>
-                  {!isDriver && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsHelpPopoverOpen(false);
-                        setIsLiveChatOpen(true);
-                      }}
-                      className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#374151] dark:text-slate-200 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                    >
-                      <MessageSquare className="w-4 h-4 text-[#4B5563]" strokeWidth={1.75} />
-                      <span>Atendimento ao vivo</span>
-                    </button>
-                  )}
-                  <div className="px-2.5 py-1.5 border-t border-[#F3F4F6] dark:border-slate-800 text-[11px] text-[#6B7280] dark:text-slate-400">
-                    {systemBranding.name} · {companyDisplayName}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {canSeeSettings && (
-              <button
-                type="button"
-                onClick={() => openSettingsTab('loja')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[14px] transition-colors cursor-pointer ${
-                  activeTab === 'configuracoes'
-                    ? 'bg-white dark:bg-slate-800 text-[#111827] dark:text-white font-medium shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
-                    : 'text-[#374151] dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-[#111827] dark:hover:text-white'
-                }`}
-              >
-                <Settings className="w-[18px] h-[18px] text-[#4B5563] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
-                <span>Configurações</span>
-              </button>
-            )}
+          {/* Rodapé (mt-auto): perfil do usuário (Ajuda e Configurações movidos para Sistema & SaaS) */}
+          <div className="mt-auto px-3 pb-3 pt-2 border-t border-[#D1D5DB]/60 dark:border-slate-800 flex flex-col gap-1 shrink-0">
 
             <div className="relative pt-1" ref={userPopoverRef}>
               <button
@@ -3554,7 +3539,6 @@ export default function App() {
               onConfigChanged={triggerRefresh}
               notifPermission={notifPermission}
               requestingNotif={requestingNotif}
-              pushConfigured={isFirebasePushConfigured()}
               iosNeedsInstall={isIosDevice() && !isStandalonePwa()}
               onActivateNotifications={() => void handleActivateNotifications()}
             />

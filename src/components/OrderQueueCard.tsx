@@ -297,6 +297,9 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
   const sellerFirstName = order.vendedor_nome
     ? order.vendedor_nome.trim().split(/\s+/)[0]
     : null;
+  const showSellerFirstName = Boolean(
+    sellerFirstName && !/^(administrador|admin)$/i.test(sellerFirstName)
+  );
 
   const motoUberCost = Math.max(
     Number(order.custo_entrega) || 0,
@@ -395,7 +398,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
               <span className="text-sm font-semibold text-ink truncate leading-tight">
                 {order.cliente_nome}
               </span>
-              {sellerFirstName && (
+              {showSellerFirstName && (
                 <span className="text-[11px] font-medium text-muted truncate shrink-0 max-w-[84px]">
                   • {sellerFirstName}
                 </span>
@@ -440,15 +443,19 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             </div>
           </div>
 
-          {/* Linha 2 (endereço): 📍 Cidade • Bairro — Rua, Número */}
-          <div className="flex items-start gap-1 mt-1 min-w-0">
+          {/* Linha 2 (endereço): Cidade • Bairro — Rua, Número (1 linha compacta quando recolhido) */}
+          <div className="flex items-center gap-1 mt-1 min-w-0">
             <MapPin
-              className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+              className={`w-3.5 h-3.5 shrink-0 ${
                 addressInfo.hasAddress ? 'text-primary/80' : 'text-muted/50'
               }`}
             />
             {addressInfo.hasAddress ? (
-              <p className="flex-1 min-w-0 text-xs leading-snug break-words whitespace-normal text-muted">
+              <p
+                className={`flex-1 min-w-0 text-xs leading-snug text-muted ${
+                  isExpanded ? 'break-words whitespace-normal' : 'truncate'
+                }`}
+              >
                 {addressInfo.macro && (
                   <span className="font-semibold text-ink/90">{addressInfo.macro}</span>
                 )}
@@ -456,16 +463,20 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                 {addressInfo.street && <span>{addressInfo.street}</span>}
               </p>
             ) : (
-              <p className="flex-1 min-w-0 text-xs leading-snug text-muted/60 italic">
+              <p className="flex-1 min-w-0 text-xs leading-snug text-muted/60 italic truncate">
                 Endereço não informado
               </p>
             )}
           </div>
 
-          {/* Linha 3 (mercadoria): Quantidade e nome completo do item sem cortar com ... */}
-          <div className="flex items-start justify-between gap-2 mt-1 min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0 flex-1">
-              <span className="text-xs font-medium text-ink/90 leading-snug break-words whitespace-normal">
+          {/* Linha 3 (mercadoria + ação rápida inline) */}
+          <div className="flex items-center justify-between gap-2 mt-1 min-w-0">
+            <div className="flex items-baseline gap-1 min-w-0 flex-1 overflow-hidden">
+              <span
+                className={`text-xs font-medium text-ink/90 leading-snug ${
+                  isExpanded ? 'break-words whitespace-normal' : 'truncate'
+                }`}
+              >
                 {itemsText}
               </span>
               {unitsLabel && (
@@ -474,12 +485,59 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                 </span>
               )}
             </div>
-            <ChevronRight
-              className="w-3.5 h-3.5 shrink-0 mt-0.5 text-muted/55"
-            />
+
+            <div
+              className="flex items-center gap-1 shrink-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {canChangeStatus && order.status === 'pendente' && (
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={() => onAdvanceStatus(order, 'em_rota')}
+                  title="Mover para Em Rota"
+                  className="h-7 px-2 rounded-lg bg-primary-soft text-primary hover:bg-primary hover:text-white border border-primary/25 text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Truck className="w-3 h-3 shrink-0" />
+                  <span>Em Rota</span>
+                </button>
+              )}
+
+              {canChangeStatus && (order.status === 'em_rota' || isProxima) && (
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={() => onAdvanceStatus(order, 'entregue')}
+                  title="Marcar como Entregue"
+                  className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>Entregue</span>
+                </button>
+              )}
+
+              {canChangeStatus && order.status === 'remarcar' && (
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={() => onAdvanceStatus(order, 'pendente')}
+                  title="Voltar para Pendentes"
+                  className="h-7 px-2 rounded-lg bg-primary text-white hover:bg-primary/90 text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3 shrink-0" />
+                  <span>Retomar</span>
+                </button>
+              )}
+
+              <ChevronRight
+                className={`w-3.5 h-3.5 shrink-0 text-muted/60 transition-transform ${
+                  isExpanded ? 'rotate-90 text-primary' : ''
+                }`}
+              />
+            </div>
           </div>
 
-          {order.status === 'remarcar' && (order.motivo_remarcacao || order.data_entrega) && (
+          {order.status === 'remarcar' && (order.motivo_remarcacao || order.data_entrega) && isExpanded && (
             <div className="mt-1.5 rounded-lg border border-amber-300/80 dark:border-amber-800/60 bg-amber-50/85 dark:bg-amber-950/35 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 leading-snug break-words">
               {order.motivo_remarcacao && (
                 <span>
@@ -495,7 +553,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             </div>
           )}
 
-          {order.status === 'cancelado' && order.motivo_cancelamento && (
+          {order.status === 'cancelado' && order.motivo_cancelamento && isExpanded && (
             <div className="mt-1.5 rounded-lg border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/35 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200 leading-snug break-words">
               <strong className="font-bold">Motivo:</strong> {order.motivo_cancelamento}
               {order.cancelado_por ? (
@@ -503,73 +561,6 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                   {' '}• por {order.cancelado_por}
                 </span>
               ) : null}
-            </div>
-          )}
-
-          {/* Barra rápida sempre visível para Em Rota (⭐ Próxima) e Remarcar (Voltar para Pendentes) */}
-          {canChangeStatus && (order.status === 'em_rota' || isProxima) && (
-            <div
-              className="mt-1.5 flex items-center gap-1.5"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => {
-                  if (onToggleProxima) {
-                    onToggleProxima(order);
-                  } else {
-                    onAdvanceStatus(order, isProxima ? 'em_rota' : 'proxima');
-                  }
-                }}
-                className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
-                  isProxima
-                    ? 'bg-orange-500 text-white border-orange-600 shadow-xs'
-                    : 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-400/50 hover:bg-orange-500 hover:text-white'
-                }`}
-              >
-                <Star className={`w-3.5 h-3.5 shrink-0 ${isProxima ? 'fill-white' : ''}`} />
-                <span>{isProxima ? 'Próxima (Ativa)' : '⭐ Próxima'}</span>
-              </button>
-
-              {onRequestReschedule && (
-                <button
-                  type="button"
-                  disabled={updating}
-                  onClick={() => onRequestReschedule(order)}
-                  className="min-h-[34px] px-2.5 rounded-lg border border-amber-400/50 bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-500 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                  <span>Remarcar</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => onAdvanceStatus(order, 'entregue')}
-                className="ml-auto min-h-[34px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Entregue</span>
-              </button>
-            </div>
-          )}
-
-          {canChangeStatus && order.status === 'remarcar' && (
-            <div
-              className="mt-1.5 flex items-center gap-1.5"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => onAdvanceStatus(order, 'pendente')}
-                className="min-h-[36px] px-3 rounded-lg bg-primary text-white hover:bg-primary/90 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span>Voltar para Pendentes</span>
-              </button>
             </div>
           )}
 

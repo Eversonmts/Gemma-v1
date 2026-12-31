@@ -91,7 +91,6 @@ interface SettingsViewProps {
   onConfigChanged?: () => void;
   notifPermission?: 'default' | 'granted' | 'denied' | 'unsupported';
   requestingNotif?: boolean;
-  pushConfigured?: boolean;
   iosNeedsInstall?: boolean;
   onActivateNotifications?: () => void;
 }
@@ -179,7 +178,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onConfigChanged = () => {},
   notifPermission = 'default',
   requestingNotif = false,
-  pushConfigured = true,
   iosNeedsInstall = false,
   onActivateNotifications,
 }) => {
@@ -2396,18 +2394,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </h2>
                     <p className="text-[11px] text-muted leading-snug">
                       {notifPermission === 'granted'
-                        ? 'Permissão ativa neste aparelho. Toque para atualizar o token de notificações.'
+                        ? 'Permissão ativa neste aparelho. Alertas em tempo real chegam via Supabase Realtime.'
                         : notifPermission === 'denied'
                         ? 'Permissão bloqueada no navegador. Libere nas configurações do aparelho/site.'
                         : iosNeedsInstall
-                        ? 'No iPhone/iPad: toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá para receber push fechado.'
-                        : 'Receba avisos de novos pedidos, entregas e cancelamentos mesmo com o app minimizado ou fechado.'}
+                        ? 'No iPhone/iPad: toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá para receber alertas.'
+                        : 'Receba avisos de novos pedidos, entregas e cancelamentos em tempo real via Supabase Realtime.'}
                     </p>
-                    {!pushConfigured && (
-                      <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                        Dica: configure as chaves Firebase Web Push (incluindo VITE_FIREBASE_VAPID_KEY) para entrega em segundo plano com o app fechado.
-                      </p>
-                    )}
                   </div>
                 </div>
 
