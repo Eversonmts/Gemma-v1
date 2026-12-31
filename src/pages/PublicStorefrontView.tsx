@@ -885,6 +885,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               <div className="max-w-sm mx-auto text-left pt-1">
                 <StorefrontPwaInstallBanner
                   storeName={empresa?.nome || settings.nome_loja}
+                  storeKey={empresaSlug || empresa?.slug || empresaId || null}
                   logoUrl={logoImageUrl}
                   primaryColor={storePrimary}
                 />
@@ -1242,6 +1243,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
               <StorefrontPwaInstallBanner
                 storeName={empresa?.nome || settings.nome_loja}
+                storeKey={empresaSlug || empresa?.slug || empresaId || null}
                 logoUrl={logoImageUrl}
                 primaryColor={storePrimary}
               />

@@ -1,9 +1,76 @@
+const STATIC_CACHE_NAME = 'lojaky-static-assets-v1';
+
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== STATIC_CACHE_NAME)
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+
+  // Nunca cacheia chamadas cross-origin (Supabase, gateways, etc.)
+  if (url.origin !== self.location.origin) return;
+
+  const acceptHeader = request.headers.get('accept') || '';
+  const path = url.pathname.toLowerCase();
+
+  // Nunca cacheia HTML, navegações, manifests dinâmicos ou APIs — evita vazar outra loja no start_url
+  if (
+    request.mode === 'navigate' ||
+    acceptHeader.includes('text/html') ||
+    path === '/' ||
+    path === '/index.html' ||
+    path.endsWith('.webmanifest') ||
+    path === '/manifest.json' ||
+    path.startsWith('/api/') ||
+    path.startsWith('/loja') ||
+    path.startsWith('/lojavirtual')
+  ) {
+    return;
+  }
+
+  // Cache apenas de assets estáticos versionados/imutáveis da própria origem
+  const isImmutableAsset =
+    path.startsWith('/assets/') ||
+    /\.(?:png|jpe?g|webp|svg|ico|woff2?)$/i.test(path);
+  if (!isImmutableAsset) return;
+
+  event.respondWith(
+    caches.match(request).then((cached) => {
+      if (cached) return cached;
+      return fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            void caches.open(STATIC_CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => cached || Response.error());
+    })
+  );
 });
 
 self.addEventListener('push', (event) => {

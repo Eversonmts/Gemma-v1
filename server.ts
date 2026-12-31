@@ -336,8 +336,8 @@ async function startServer() {
     );
     const manifestKey = resolvedSlug || String(empresa?.id || '').trim();
     const manifestUrl = manifestKey
-      ? `/api/pwa/manifest?loja=${encodeURIComponent(manifestKey)}`
-      : '';
+      ? `/manifest.webmanifest?loja=${encodeURIComponent(manifestKey)}`
+      : '/manifest.webmanifest';
     const appleTouchIconUrl = rawLogo || rawFavicon || '/apple-touch-icon.png';
 
     return {
@@ -455,18 +455,74 @@ async function startServer() {
   });
 
   // Dynamic Multi-Tenant Web App Manifest: each store installs as its own independent PWA
-  app.get('/api/pwa/manifest', async (req, res) => {
-    const rawLoja = String(req.query?.loja || req.query?.slug || '').trim();
-    if (!rawLoja) {
-      res.status(400).json({ error: 'Parâmetro "loja" obrigatório.' });
-      return;
+  const serveDynamicStoreManifest = async (
+    req: express.Request,
+    res: express.Response,
+    allowPlatformFallback: boolean
+  ) => {
+    const baseDomain = 'lojaky.com.br';
+    const reserved = new Set(['www', 'app', 'admin', 'api', 'mail', 'ftp', 'staging', 'dev']);
+    const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const hostOnly = rawHostHeader.split(':')[0].toLowerCase().replace(/\.+$/, '');
+    const isIgnoredHost =
+      !hostOnly ||
+      hostOnly === 'localhost' ||
+      hostOnly === '127.0.0.1' ||
+      hostOnly === baseDomain ||
+      hostOnly === `www.${baseDomain}` ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(hostOnly) ||
+      hostOnly.endsWith('.run.app') ||
+      hostOnly.endsWith('.vercel.app') ||
+      hostOnly.endsWith('.googleusercontent.com') ||
+      hostOnly.endsWith('.pages.dev') ||
+      hostOnly.endsWith('.netlify.app');
+
+    let hostSubdomain = '';
+    if (!isIgnoredHost && hostOnly.endsWith(`.${baseDomain}`)) {
+      const sub = sanitizeSlugServer(hostOnly.slice(0, -`.${baseDomain}`.length).split('.')[0]);
+      if (sub && !reserved.has(sub)) hostSubdomain = sub;
     }
 
+    const rawLoja = String(
+      req.query?.loja || req.query?.slug || req.query?.empresa || req.query?.tenant || ''
+    ).trim();
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawLoja);
-    const cleanSlug = isUuid ? '' : sanitizeSlugServer(rawLoja);
-    if (!isUuid && !cleanSlug) {
-      res.status(400).json({ error: 'Identificador de loja inválido.' });
+    const cleanSlug =
+      !isUuid && rawLoja && rawLoja.toLowerCase() !== 'loja'
+        ? sanitizeSlugServer(rawLoja)
+        : '';
+
+    const serveStaticFallback = () => {
+      const candidates = [
+        path.join(__dirname, 'dist', 'manifest.json'),
+        path.join(__dirname, 'public', 'manifest.json'),
+      ];
+      const existing = candidates.find((p) => fs.existsSync(p));
+      if (!existing) {
+        res.status(404).json({ error: 'Manifest não encontrado.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Vary', 'Host');
+      res.sendFile(existing);
+    };
+
+    const slugCandidates = [
+      cleanSlug,
+      !isIgnoredHost ? hostOnly : '',
+      hostSubdomain,
+    ].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+
+    if (!isUuid && slugCandidates.length === 0) {
+      if (allowPlatformFallback) {
+        serveStaticFallback();
+        return;
+      }
+      res.status(400).json({ error: 'Parâmetro "loja" obrigatório.' });
       return;
     }
 
@@ -490,79 +546,98 @@ async function startServer() {
     ).trim();
 
     if (!supabaseUrlEnv || (!apiKey && !anonKey)) {
+      if (allowPlatformFallback) {
+        serveStaticFallback();
+        return;
+      }
       res.status(503).json({ error: 'Supabase não configurado no servidor.' });
       return;
     }
 
     let empresa: Record<string, any> | null = null;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
     try {
       if (isUuid) {
         const readKey = apiKey || anonKey;
-        const resp = await fetch(
-          `${supabaseUrlEnv}/rest/v1/empresas?select=id,slug,nome,logo_url,favicon_url,cor_primaria,cor_secundaria,loja_descricao,seo_descricao&id=eq.${encodeURIComponent(rawLoja)}&limit=1`,
-          {
-            method: 'GET',
-            headers: {
-              apikey: readKey,
-              Authorization: `Bearer ${readKey}`,
-            },
-            signal: controller.signal,
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        try {
+          const resp = await fetch(
+            `${supabaseUrlEnv}/rest/v1/empresas?select=id,slug,nome,logo_url,favicon_url,cor_primaria,cor_secundaria,loja_descricao,seo_descricao,loja_aparencia_config&id=eq.${encodeURIComponent(rawLoja)}&limit=1`,
+            {
+              method: 'GET',
+              headers: {
+                apikey: readKey,
+                Authorization: `Bearer ${readKey}`,
+              },
+              signal: controller.signal,
+            }
+          );
+          if (resp.ok) {
+            const rows = await resp.json();
+            if (Array.isArray(rows) && rows[0]?.id) {
+              empresa = rows[0] as Record<string, any>;
+            }
           }
-        );
-        if (resp.ok) {
-          const rows = await resp.json();
-          if (Array.isArray(rows) && rows[0]?.id) {
-            empresa = rows[0] as Record<string, any>;
-          }
+        } finally {
+          clearTimeout(timer);
         }
-      } else {
+      }
+
+      if (!empresa && slugCandidates.length > 0) {
         const rpcKey = anonKey || apiKey;
-        const resp = await fetch(`${supabaseUrlEnv}/rest/v1/rpc/loja_empresa_publica`, {
-          method: 'POST',
-          headers: {
-            apikey: rpcKey,
-            Authorization: `Bearer ${rpcKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ p_slug: cleanSlug }),
-          signal: controller.signal,
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          const row = Array.isArray(data) ? data[0] : data;
-          if (row && typeof row === 'object' && row.id) {
-            empresa = row as Record<string, any>;
+        for (const candidate of slugCandidates) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 4000);
+          try {
+            const resp = await fetch(`${supabaseUrlEnv}/rest/v1/rpc/loja_empresa_publica`, {
+              method: 'POST',
+              headers: {
+                apikey: rpcKey,
+                Authorization: `Bearer ${rpcKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ p_slug: candidate }),
+              signal: controller.signal,
+            });
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            const row = Array.isArray(data) ? data[0] : data;
+            if (row && typeof row === 'object' && row.id) {
+              empresa = row as Record<string, any>;
+              break;
+            }
+          } finally {
+            clearTimeout(timer);
           }
         }
       }
     } catch {
+      if (allowPlatformFallback) {
+        serveStaticFallback();
+        return;
+      }
       res.status(502).json({ error: 'Falha ao consultar dados da loja.' });
       return;
-    } finally {
-      clearTimeout(timer);
     }
 
     if (!empresa || !empresa.id) {
+      if (allowPlatformFallback && !cleanSlug && !isUuid) {
+        serveStaticFallback();
+        return;
+      }
       res.status(404).json({ error: 'Loja não encontrada.' });
       return;
     }
 
-    const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-      .split(',')[0]
-      .trim();
     const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHostHeader);
     const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
       .split(',')[0]
       .trim();
     const proto = isLocalHost ? rawProto : 'https';
-    const origin = `${proto}://${rawHostHeader || 'www.lojaky.com.br'}`;
+    const origin = `${proto}://${rawHostHeader || `www.${baseDomain}`}`;
 
-    const resolvedSlug = sanitizeSlugServer(String(empresa.slug || cleanSlug));
-    const storePath = resolvedSlug
-      ? `/loja/${resolvedSlug}`
-      : `/loja/${encodeURIComponent(String(empresa.id))}`;
+    const resolvedSlug = sanitizeSlugServer(String(empresa.slug || cleanSlug || hostSubdomain));
+    const manifestKey = resolvedSlug || String(empresa.id).trim();
     const storeName = String(empresa.nome || '').trim();
     const shortName =
       storeName.length <= 15
@@ -572,6 +647,14 @@ async function startServer() {
       String(empresa.seo_descricao || empresa.loja_descricao || '').trim() ||
       `Catálogo online e pedidos de ${storeName}.`;
     const themeColor = sanitizeHexServer(empresa.cor_primaria, '#1F513F');
+    const aparencia =
+      empresa.loja_aparencia_config && typeof empresa.loja_aparencia_config === 'object'
+        ? (empresa.loja_aparencia_config as Record<string, any>)
+        : {};
+    const backgroundColor = sanitizeHexServer(
+      aparencia.cor_fundo || aparencia.background_color,
+      '#FAF8F5'
+    );
 
     const rawLogoUrl = resolvePublicImageUrlServer(
       empresa.logo_url || empresa.favicon_url,
@@ -591,13 +674,13 @@ async function startServer() {
             src: rawLogoUrl,
             sizes: '192x192',
             ...(inferIconType(rawLogoUrl) ? { type: inferIconType(rawLogoUrl) } : {}),
-            purpose: 'any',
+            purpose: 'any maskable',
           },
           {
             src: rawLogoUrl,
             sizes: '512x512',
             ...(inferIconType(rawLogoUrl) ? { type: inferIconType(rawLogoUrl) } : {}),
-            purpose: 'any',
+            purpose: 'any maskable',
           },
         ]
       : [
@@ -621,24 +704,34 @@ async function startServer() {
           },
         ];
 
+    const startId = `/?loja=${encodeURIComponent(manifestKey)}`;
     const manifest = {
-      id: storePath,
+      id: startId,
       name: storeName,
       short_name: shortName || storeName,
       description,
-      start_url: storePath,
-      scope: storePath,
+      start_url: `${origin}/?source=pwa&loja=${encodeURIComponent(manifestKey)}`,
+      scope: '/',
       display: 'standalone',
       orientation: 'portrait-primary',
       theme_color: themeColor,
-      background_color: '#FAF8F5',
+      background_color: backgroundColor,
       lang: 'pt-BR',
       icons,
     };
 
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Host');
     res.status(200).send(JSON.stringify(manifest));
+  };
+
+  app.get('/manifest.webmanifest', (req, res) => {
+    void serveDynamicStoreManifest(req, res, true);
+  });
+
+  app.get('/api/pwa/manifest', (req, res) => {
+    void serveDynamicStoreManifest(req, res, false);
   });
 
   app.post('/api/gemini/chat', chatRateLimiter, async (req, res) => {

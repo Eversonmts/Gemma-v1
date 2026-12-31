@@ -1791,6 +1791,12 @@ export default function App() {
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     const params = new URLSearchParams(window.location.search);
     const hasAtendimento = Boolean(params.get('atendimento')?.trim());
+    const lojaParam = params.get('loja')?.trim() || '';
+    const isPwaStoreLaunch =
+      (normalizedPath === '' || normalizedPath === '/') &&
+      !hasAtendimento &&
+      Boolean(lojaParam) &&
+      (params.get('source')?.toLowerCase() === 'pwa' || isStandalonePwa());
     const tenantHostname = resolveUrlEmpresaHostname();
     const isSubdomainRoot =
       Boolean(tenantHostname) &&
@@ -1802,7 +1808,7 @@ export default function App() {
       normalizedPath === '/lojavirtual' ||
       Boolean(pathSlugMatch);
 
-    if (!isStorefrontPath && !isSubdomainRoot) return null;
+    if (!isStorefrontPath && !isSubdomainRoot && !isPwaStoreLaunch) return null;
 
     const empresaSlug = resolveUrlEmpresaSlug();
     const sellerSlug = params.get('v')?.trim() || null;

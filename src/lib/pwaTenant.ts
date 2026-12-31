@@ -19,9 +19,13 @@ function upsertLink(rel: string, href: string) {
   if (!el) {
     el = document.createElement('link');
     el.setAttribute('rel', rel);
+    el.setAttribute('href', href);
     document.head.appendChild(el);
+    return;
   }
-  el.setAttribute('href', href);
+  if (el.getAttribute('href') !== href) {
+    el.setAttribute('href', href);
+  }
 }
 
 function upsertMeta(name: string, content: string) {
@@ -29,9 +33,27 @@ function upsertMeta(name: string, content: string) {
   if (!el) {
     el = document.createElement('meta');
     el.setAttribute('name', name);
+    el.setAttribute('content', content);
     document.head.appendChild(el);
+    return;
   }
-  el.setAttribute('content', content);
+  if (el.getAttribute('content') !== content) {
+    el.setAttribute('content', content);
+  }
+}
+
+export function buildStoreManifestHref(storeKey?: string | null): string {
+  const cleanKey = String(storeKey || '').trim();
+  return cleanKey
+    ? `/manifest.webmanifest?loja=${encodeURIComponent(cleanKey)}`
+    : '/manifest.webmanifest';
+}
+
+export function ensureStoreManifestLink(storeKey?: string | null): string {
+  if (typeof document === 'undefined') return '';
+  const href = buildStoreManifestHref(storeKey);
+  upsertLink('manifest', href);
+  return href;
 }
 
 /**
@@ -43,12 +65,14 @@ export function applyStorePwaHead(input: StorePwaHeadInput): void {
 
   const storeKey = String(input.slug || input.empresaId || '').trim();
   if (storeKey) {
-    upsertLink('manifest', `/api/pwa/manifest?loja=${encodeURIComponent(storeKey)}`);
+    upsertLink('manifest', buildStoreManifestHref(storeKey));
   }
 
   const safeName = String(input.name || '').trim();
   if (safeName) {
-    document.title = safeName;
+    if (document.title !== safeName) {
+      document.title = safeName;
+    }
     upsertMeta('apple-mobile-web-app-title', safeName);
   }
 

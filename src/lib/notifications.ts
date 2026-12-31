@@ -100,14 +100,51 @@ export function registerAppServiceWorker(): Promise<ServiceWorkerRegistration | 
     return Promise.resolve(null);
   }
 
+  const isSecureContext =
+    window.isSecureContext ||
+    window.location.protocol === 'https:' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+  if (!isSecureContext) {
+    return Promise.resolve(null);
+  }
+
   if (!swRegistrationPromise) {
     swRegistrationPromise = navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((reg) => reg)
-      .catch(() => null);
+      .catch(() => {
+        swRegistrationPromise = null;
+        return null;
+      });
   }
 
   return swRegistrationPromise;
+}
+
+export async function revalidateServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator)
+  ) {
+    return null;
+  }
+
+  try {
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) {
+      swRegistrationPromise = null;
+      reg = (await registerAppServiceWorker()) || undefined;
+    }
+    if (reg) {
+      await reg.update().catch(() => undefined);
+      return reg;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function resolveActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
