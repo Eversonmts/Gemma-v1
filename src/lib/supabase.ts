@@ -295,9 +295,33 @@ const safeSupabaseFetch: typeof fetch = async (input, init) => {
   }
 };
 
+async function isResponseJwtExpired(response: Response): Promise<boolean> {
+  let bodyText = '';
+  try {
+    bodyText = await response.clone().text();
+  } catch {
+    bodyText = '';
+  }
+  if (isJwtExpiredError({ status: response.status, message: bodyText })) {
+    return true;
+  }
+  if (bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText);
+      if (isJwtExpiredError({ ...parsed, status: response.status })) {
+        return true;
+      }
+    } catch {
+      // ignora texto não JSON
+    }
+  }
+  return false;
+}
+
 const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
+  const replayableRequest = input instanceof Request ? input.clone() : null;
   const response = await safeSupabaseFetch(input, init);
-  if (response.status !== 401) {
+  if (response.status !== 401 && response.status !== 403) {
     return response;
   }
 
@@ -316,27 +340,12 @@ const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
     return response;
   }
 
-  let bodyText = '';
-  try {
-    bodyText = await response.clone().text();
-  } catch {
-    bodyText = '';
-  }
-
-  let isExpired = isJwtExpiredError({ status: 401, message: bodyText });
-  if (!isExpired && bodyText) {
-    try {
-      const parsed = JSON.parse(bodyText);
-      isExpired = isJwtExpiredError({ ...parsed, status: 401 });
-    } catch {
-      // ignora texto não JSON
-    }
-  }
-
+  const isExpired = await isResponseJwtExpired(response);
   if (!isExpired) {
     return response;
   }
 
+  // Tentativa silenciosa única de renovar o JWT antes de qualquer alerta visual
   const refreshResult = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
   if (!refreshResult.ok || !refreshResult.session?.access_token) {
     emitSessionExpired(SESSION_EXPIRED_MESSAGE);
@@ -349,16 +358,19 @@ const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
   }
 
   const retryHeaders = withUpdatedAuthHeader(
-    init?.headers || (input instanceof Request ? input.headers : undefined),
+    init?.headers || (replayableRequest ? replayableRequest.headers : undefined),
     refreshResult.session.access_token
   );
 
-  const retryResponse = await safeSupabaseFetch(input, {
+  const retryResponse = await safeSupabaseFetch(replayableRequest || input, {
     ...init,
     headers: retryHeaders,
   });
 
-  if (retryResponse.status === 401) {
+  if (
+    (retryResponse.status === 401 || retryResponse.status === 403) &&
+    (await isResponseJwtExpired(retryResponse))
+  ) {
     emitSessionExpired(SESSION_EXPIRED_MESSAGE);
   }
 

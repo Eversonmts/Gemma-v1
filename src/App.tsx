@@ -15,6 +15,7 @@ import {
   ChevronRight,
   CircleDollarSign,
   ClipboardCheck,
+  CreditCard,
   ExternalLink,
   HelpCircle,
   Home,
@@ -108,6 +109,7 @@ import {
   HomeSubscriptionInfo,
 } from './lib/homeOverviewApi';
 import { SaasAdminView } from './pages/SaasAdminView';
+import { SubscriptionView } from './pages/SubscriptionView';
 import { useSystemBranding } from './lib/systemBranding';
 import { getUserStartupPrefs, recordUserLastTab } from './lib/userStartupPrefs';
 import {
@@ -157,6 +159,7 @@ type AppTab =
   | 'equipe'
   | 'vendedores_dashboard'
   | 'configuracoes'
+  | 'assinatura'
   | 'saas'
   | 'historico'
   | 'ganhos';
@@ -308,7 +311,8 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
       'links_vendedores',
       'equipe',
       'vendedores_dashboard',
-      'configuracoes'
+      'configuracoes',
+      'assinatura'
     );
     if (isSuperAdminUser(user)) {
       tabs.push('saas');
@@ -857,19 +861,58 @@ export default function App() {
       if (!mountedRef.current) return;
       void supabase.auth.signOut().catch(() => {});
       clearModalsAndSessionUser();
-      setAuthErrorMsg(message || SESSION_EXPIRED_MESSAGE);
-      setAuthSupabaseError({ message: message || SESSION_EXPIRED_MESSAGE, details: null });
-      toast.error(message || SESSION_EXPIRED_MESSAGE, { id: 'gema-session-expired' });
+      const friendlyMsg = message || SESSION_EXPIRED_MESSAGE;
+      setAuthErrorMsg(friendlyMsg);
+      setAuthSupabaseError(null);
+      toast.error(friendlyMsg, { id: 'gema-session-expired' });
+      if (typeof window !== 'undefined') {
+        const currentPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+        if (currentPath !== '/login') {
+          try {
+            window.history.replaceState({}, '', '/login');
+          } catch {
+            // ignora erro de history
+          }
+        }
+      }
     });
     return unsubscribe;
   }, [clearModalsAndSessionUser]);
 
-  // Proactively refresh expiring JWT when the user returns to an idle tab
+  // Ao voltar para a aba em segundo plano, verifica/renova o JWT antes de recarregar dados
   useEffect(() => {
     if (!currentUser?.auth_user_id || !isSupabaseConfigured) return;
-    const handleVisibilityOrFocus = () => {
+    let lastCheckAt = 0;
+    const handleVisibilityOrFocus = async () => {
       if (document.visibilityState === 'hidden') return;
-      void ensureFreshSession({ notifyOnExpire: true });
+      const now = Date.now();
+      if (now - lastCheckAt < 5000) return;
+      lastCheckAt = now;
+
+      try {
+        const { data } = await supabase.auth.getSession();
+        const session = data?.session ?? null;
+        if (!session) {
+          const refreshed = await ensureFreshSession({
+            forceRefresh: true,
+            notifyOnExpire: true,
+          });
+          if (refreshed.ok) triggerRefreshRef.current();
+          return;
+        }
+        const expiresAt = session.expires_at ?? null;
+        const secondsLeft =
+          expiresAt !== null ? expiresAt - Math.floor(Date.now() / 1000) : 9999;
+        if (secondsLeft <= 120) {
+          const refreshed = await ensureFreshSession({
+            forceRefresh: true,
+            notifyOnExpire: true,
+          });
+          if (refreshed.ok) triggerRefreshRef.current();
+        }
+      } catch {
+        // Ignora erro transitório; interceptor refará refresh se necessário
+      }
     };
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -1664,6 +1707,18 @@ export default function App() {
     const userScopeKey = `${activeEmpresaId || 'global'}:${currentUser.id}`;
     if (startupAppliedForUserRef.current !== userScopeKey) {
       startupAppliedForUserRef.current = userScopeKey;
+      const pathname =
+        typeof window !== 'undefined'
+          ? window.location.pathname.replace(/\/+$/, '').toLowerCase()
+          : '';
+      if (pathname === '/painel/assinatura' && allowedTabs.includes('assinatura')) {
+        setActiveTab('assinatura');
+        return;
+      }
+      if (pathname === '/super-admin' && allowedTabs.includes('saas')) {
+        setActiveTab('saas');
+        return;
+      }
       const prefs = getUserStartupPrefs(currentUser.id, activeEmpresaId);
       if (prefs.autoOpenDashboard && allowedTabs.includes('painel')) {
         setActiveTab('painel');
@@ -2083,9 +2138,11 @@ export default function App() {
                     ? 'Minha Loja Virtual'
                     : activeTab === 'equipe'
                       ? 'Membros & Permissões'
-                      : activeTab === 'saas'
-                        ? 'Empresas / SaaS'
-                        : activeTab === 'vendedores_dashboard'
+                      : activeTab === 'assinatura'
+                        ? 'Minha Assinatura'
+                        : activeTab === 'saas'
+                          ? 'Empresas / SaaS'
+                          : activeTab === 'vendedores_dashboard'
                           ? 'Dashboard de Vendedores'
                           : activeTab === 'historico'
                             ? 'Histórico Geral'
@@ -2482,13 +2539,40 @@ export default function App() {
       }
     );
   }
+  if (isAdmin && allowedTabs.includes('assinatura')) {
+    sistemaEntries.push({
+      id: 'assinatura',
+      label: 'Minha Assinatura',
+      icon: CreditCard,
+      active: activeTab === 'assinatura',
+      onClick: () => {
+        setActiveTab('assinatura');
+        if (typeof window !== 'undefined') {
+          try {
+            window.history.pushState({}, '', '/painel/assinatura');
+          } catch {
+            // ignora erro de history
+          }
+        }
+      },
+    });
+  }
   if (isSuperAdmin) {
     sistemaEntries.push({
       id: 'saas',
       label: 'Empresas / SaaS',
       icon: ArrowUpCircle,
       active: activeTab === 'saas',
-      onClick: () => setActiveTab('saas'),
+      onClick: () => {
+        setActiveTab('saas');
+        if (typeof window !== 'undefined') {
+          try {
+            window.history.pushState({}, '', '/super-admin');
+          } catch {
+            // ignora erro de history
+          }
+        }
+      },
     });
   }
   sistemaEntries.push({
@@ -2795,12 +2879,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    if (isSuperAdmin) {
+                    if (isAdmin && allowedTabs.includes('assinatura')) {
+                      setActiveTab('assinatura');
+                      if (typeof window !== 'undefined') {
+                        try {
+                          window.history.pushState({}, '', '/painel/assinatura');
+                        } catch {
+                          // ignora erro de history
+                        }
+                      }
+                    } else if (isSuperAdmin) {
                       setActiveTab('saas');
-                    } else if (canSeeSettings) {
-                      openSettingsTab('loja');
                     } else {
-                      toast('Entre em contato com o suporte para ativar sua assinatura.');
+                      toast('Solicite ao administrador da loja para ativar a assinatura.');
                     }
                   }}
                   className="bg-white text-[#111827] hover:bg-[#F9FAFB] rounded-lg px-3.5 py-1 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap"
@@ -3520,9 +3611,14 @@ export default function App() {
             />
           )}
 
+          {isAdmin && activeTab === 'assinatura' && (
+            <SubscriptionView refreshTrigger={refreshTrigger} />
+          )}
+
           {isSuperAdmin && activeTab === 'saas' && (
             <SaasAdminView
               isSuperAdmin={isSuperAdmin}
+              currentUserId={currentUser.id}
               refreshTrigger={refreshTrigger}
               onTenantSwitched={triggerRefresh}
             />

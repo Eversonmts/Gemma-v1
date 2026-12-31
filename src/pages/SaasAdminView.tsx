@@ -10,8 +10,10 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   ExternalLink,
   History,
+  Layers,
   Loader2,
   Lock,
   MessageCircle,
@@ -69,14 +71,21 @@ import {
   isEmpresaSoftDeleted,
 } from '../components/saas/saasStatusMeta';
 
+import { SaasPlansManager } from '../components/saas/SaasPlansManager';
+import { SaasGatewayConfigPanel } from '../components/saas/SaasGatewayConfigPanel';
+import { SaasSubscriptionsPanel } from '../components/saas/SaasSubscriptionsPanel';
+import { SaasInvoicesPanel } from '../components/saas/SaasInvoicesPanel';
+
 interface SaasAdminViewProps {
   isSuperAdmin?: boolean;
+  currentUserId?: string | null;
   refreshTrigger: number;
   onTenantSwitched?: () => void;
 }
 
 export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   isSuperAdmin = false,
+  currentUserId = null,
   refreshTrigger,
   onTenantSwitched,
 }) => {
@@ -93,6 +102,11 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
   const [authChecking, setAuthChecking] = useState(true);
   const [dbAuthorized, setDbAuthorized] = useState(false);
   const [authDenialReason, setAuthDenialReason] = useState<string | null>(null);
+
+  // Super Admin module tabs
+  const [saasSection, setSaasSection] = useState<
+    'empresas' | 'planos' | 'gateways' | 'assinaturas' | 'faturas'
+  >('empresas');
 
   // View tab: Empresas (excluida_em IS NULL) vs Arquivadas (excluida_em IS NOT NULL)
   const [viewTab, setViewTab] = useState<'empresas' | 'arquivadas'>('empresas');
@@ -426,7 +440,59 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
         </div>
       </div>
 
-      {schemaPending && (
+      {/* Navegação dos módulos SaaS Admin */}
+      <div className="flex items-center gap-1.5 p-1 bg-surface border border-border rounded-xl overflow-x-auto whitespace-nowrap">
+        {(
+          [
+            { id: 'empresas', label: 'Empresas', icon: Building2 },
+            { id: 'planos', label: 'Planos', icon: Layers },
+            { id: 'gateways', label: 'Pagamentos & Gateways', icon: CreditCard },
+            { id: 'assinaturas', label: 'Assinaturas', icon: CheckCircle2 },
+            { id: 'faturas', label: 'Faturas & Aprovações', icon: Receipt },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = saasSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSaasSection(tab.id)}
+              className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
+                active
+                  ? 'gema-gradient text-white'
+                  : 'text-muted hover:text-ink hover:bg-surface-2'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {saasSection === 'planos' && <SaasPlansManager />}
+
+      {saasSection === 'gateways' && <SaasGatewayConfigPanel />}
+
+      {saasSection === 'assinaturas' && (
+        <SaasSubscriptionsPanel
+          empresas={empresas}
+          onChanged={() => void loadEmpresas()}
+        />
+      )}
+
+      {saasSection === 'faturas' && (
+        <SaasInvoicesPanel
+          empresas={empresas}
+          currentUserId={currentUserId}
+          onChanged={() => void loadEmpresas()}
+        />
+      )}
+
+      {saasSection === 'empresas' && (
+        <>
+          {schemaPending && (
         <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <p>
@@ -891,6 +957,8 @@ export const SaasAdminView: React.FC<SaasAdminViewProps> = ({
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* Modal: Nova Empresa SaaS */}

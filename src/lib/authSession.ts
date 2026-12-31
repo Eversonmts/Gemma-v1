@@ -4,7 +4,7 @@
  */
 
 export const SESSION_EXPIRED_MESSAGE =
-  'Sua sessão expirou. Faça login novamente para continuar.';
+  'Sua sessão expirou por inatividade. Entre novamente.';
 
 type SessionExpiredListener = (message: string) => void;
 

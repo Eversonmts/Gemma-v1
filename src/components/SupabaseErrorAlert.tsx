@@ -61,6 +61,10 @@ interface SupabaseErrorAlertProps {
 export const SupabaseErrorAlert: React.FC<SupabaseErrorAlertProps> = ({ error, onDismiss }) => {
   if (!error) return null;
 
+  // Nunca exibe o banner vermelho técnico para PGRST303 / JWT expired;
+  // a renovação silenciosa e eventual redirecionamento amigável cuidam desse fluxo.
+  if (isJwtExpiredError(error)) return null;
+
   const metaParts = [
     error.status ? `HTTP ${error.status}` : null,
     error.name ? `name: ${error.name}` : null,
