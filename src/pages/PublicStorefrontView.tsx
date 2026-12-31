@@ -439,6 +439,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     if (!wantsTracker) return;
 
     const telParam = normalizeBrazilianWhatsApp(params.get('tel') || '');
+
+    // Quando há token individual (tk), não lê telefone/sessão do localStorage nem mistura cliente logado.
+    if (tkParam && pedidoId) {
+      setRecentOrderBanner({ pedidoId, phone: '' });
+      setTrackingTokenParam(tkParam);
+      setIsTrackerOpen(true);
+      return;
+    }
+
     const storedTel = empresaSlug ? loadSavedStorefrontPhone(empresaSlug) : '';
     const effectivePhone = telParam || storedTel;
 
@@ -2251,17 +2260,22 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         empresaSlug={empresaSlug}
         empresaNome={settings.nome_loja}
         telefone={
-          confirmation?.telefone ||
-          recentOrderBanner?.phone ||
-          identifiedPhone ||
-          lookupPhoneInput
+          trackingTokenParam
+            ? ''
+            : confirmation?.telefone ||
+              recentOrderBanner?.phone ||
+              identifiedPhone ||
+              lookupPhoneInput
         }
-        clienteNome={identifiedClient?.nome || nome || undefined}
-        initialClient={identifiedClient}
+        clienteNome={
+          trackingTokenParam ? undefined : identifiedClient?.nome || nome || undefined
+        }
+        initialClient={trackingTokenParam ? null : identifiedClient}
         highlightedOrderId={recentOrderBanner?.pedidoId || confirmation?.pedidoId || null}
         trackingToken={trackingTokenParam}
         whatsappHref={whatsappHref}
         onClientUpdated={(updated) => {
+          if (trackingTokenParam) return;
           setIdentifiedClient(updated);
           if (updated.endereco) setEndereco(updated.endereco);
           if (updated.numero) setNumero(updated.numero);

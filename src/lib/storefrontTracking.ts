@@ -269,6 +269,7 @@ export interface TrackedOrder {
   pedido_id: string;
   codigo_curto: string | null;
   cliente_nome: string;
+  cliente_telefone?: string | null;
   status: string;
   criado_em: string | null;
   created_at?: string | null;
@@ -362,6 +363,41 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
   const parsedItens = parseTrackedItems(row?.itens ?? row?.pedido_itens);
   const qtdTotal = toFiniteNumber(row?.quantidade_total);
 
+  const rawTelefone = row?.cliente_telefone ?? row?.telefone ?? null;
+  const rawLogradouro =
+    row?.logradouro ?? row?.cliente_endereco ?? row?.endereco ?? null;
+  const rawNumero = row?.numero ?? row?.cliente_numero ?? null;
+  const rawBairro = row?.bairro ?? row?.cliente_bairro ?? null;
+  const rawCidade = row?.cidade ?? row?.cliente_cidade ?? null;
+  const rawUf =
+    row?.uf ?? row?.estado ?? row?.cliente_uf ?? row?.cliente_estado ?? null;
+  const rawEnderecoResumo =
+    row?.endereco_resumo ??
+    (!rawNumero && !rawBairro && !rawCidade && typeof row?.endereco === 'string'
+      ? row.endereco
+      : null);
+  const cleanLogradouro =
+    rawLogradouro && String(rawLogradouro).trim()
+      ? String(rawLogradouro).trim()
+      : null;
+  const cleanNumero =
+    rawNumero && String(rawNumero).trim() ? String(rawNumero).trim() : null;
+  const cleanBairro =
+    rawBairro && String(rawBairro).trim() ? String(rawBairro).trim() : null;
+  const cleanCidade =
+    rawCidade && String(rawCidade).trim() ? String(rawCidade).trim() : null;
+  const cleanUf =
+    rawUf && String(rawUf).trim() ? String(rawUf).trim().toUpperCase() : null;
+  const isSummaryOnlyAddress =
+    !cleanNumero &&
+    !cleanBairro &&
+    !cleanCidade &&
+    !row?.logradouro &&
+    !row?.cliente_endereco &&
+    typeof row?.endereco === 'string' &&
+    Boolean(row?.endereco_resumo == null) &&
+    /[—\-]/.test(row.endereco);
+
   return {
     id: pedidoId,
     pedido_id: pedidoId,
@@ -370,6 +406,10 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
         ? String(row.codigo_curto).trim()
         : null,
     cliente_nome: String(row?.cliente_nome ?? row?.nome ?? 'Cliente').trim(),
+    cliente_telefone:
+      rawTelefone && String(rawTelefone).trim()
+        ? String(rawTelefone).trim()
+        : null,
     status,
     criado_em: row?.criado_em ?? row?.created_at ?? null,
     created_at: row?.criado_em ?? row?.created_at ?? null,
@@ -395,12 +435,15 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
       row?.posicao_atualizada_em ?? row?.localizacao_atualizada_em ?? row?.updated_at_gps ?? null,
     servidor_agora: row?.servidor_agora ? String(row.servidor_agora) : null,
     idade_segundos: toFiniteNumber(row?.idade_segundos),
-    endereco_resumo: row?.endereco_resumo ?? row?.endereco ?? null,
-    logradouro: row?.logradouro ? String(row.logradouro).trim() : null,
-    numero: row?.numero ? String(row.numero).trim() : null,
-    bairro: row?.bairro ? String(row.bairro).trim() : null,
-    cidade: row?.cidade ? String(row.cidade).trim() : null,
-    uf: row?.uf ? String(row.uf).trim().toUpperCase() : null,
+    endereco_resumo:
+      rawEnderecoResumo && String(rawEnderecoResumo).trim()
+        ? String(rawEnderecoResumo).trim()
+        : null,
+    logradouro: isSummaryOnlyAddress ? null : cleanLogradouro,
+    numero: cleanNumero,
+    bairro: cleanBairro,
+    cidade: cleanCidade,
+    uf: cleanUf,
     ponto_referencia: row?.ponto_referencia ? String(row.ponto_referencia).trim() : null,
     observacao_cliente: row?.observacao_cliente ? String(row.observacao_cliente).trim() : null,
     entregador_id: row?.entregador_id ? String(row.entregador_id) : null,

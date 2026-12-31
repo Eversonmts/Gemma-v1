@@ -119,7 +119,12 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   const [manualLoading, setManualLoading] = useState(false);
   const [manualNotFound, setManualNotFound] = useState(false);
   const [manualMatchedOrder, setManualMatchedOrder] = useState<TrackedOrder | null>(null);
+  const manualMatchedOrderRef = useRef<TrackedOrder | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    manualMatchedOrderRef.current = manualMatchedOrder;
+  }, [manualMatchedOrder]);
 
   // Estado do modal "Editar endereço"
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
@@ -136,8 +141,15 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   useBodyScrollLock(open);
 
   const normalizedPhone = normalizeBrazilianWhatsApp(telefone);
+  const cleanToken = String(trackingToken || '').trim();
+  const isTokenMode = Boolean(highlightedOrderId && cleanToken);
+  const isIsolatedOrderMode = isTokenMode || Boolean(manualMatchedOrder);
 
   useEffect(() => {
+    if (isTokenMode) {
+      setClientData(null);
+      return;
+    }
     if (initialClient) {
       setClientData((prev) => ({
         ...initialClient,
@@ -145,23 +157,28 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           initialClient.ponto_referencia ?? prev?.ponto_referencia ?? '',
         observacoes: initialClient.observacoes ?? prev?.observacoes ?? '',
       }));
+    } else {
+      setClientData(null);
     }
-  }, [initialClient]);
-
-  const cleanToken = String(trackingToken || '').trim();
-  const isTokenMode = Boolean(highlightedOrderId && cleanToken);
+  }, [initialClient, isTokenMode]);
 
   const loadOrders = useCallback(
     async (isBackground = false) => {
       if (!open) return;
 
       // Se o usuário já consultou manualmente um pedido após token inválido, mantém atualização dele
-      if (isTokenMode && manualMatchedOrder && isBackground) {
+      if (isTokenMode && manualMatchedOrderRef.current && isBackground) {
         return;
       }
 
-      if (!isBackground) setLoading(true);
-      else setRefreshing(true);
+      if (!isBackground) {
+        setLoading(true);
+        if (isTokenMode) {
+          setOrders([]);
+        }
+      } else {
+        setRefreshing(true);
+      }
 
       try {
         // Modo direto por link individual com token (NÃO exige telefone, login ou senha)
@@ -281,7 +298,6 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       open,
       isTokenMode,
       cleanToken,
-      manualMatchedOrder,
       empresaId,
       empresaSlug,
       normalizedPhone,
@@ -335,14 +351,20 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     }
   };
 
+  // Reseta estado manual ao abrir ou trocar de pedido/token/loja
+  useEffect(() => {
+    if (!open) return;
+    setManualMatchedOrder(null);
+    manualMatchedOrderRef.current = null;
+    setManualNotFound(false);
+  }, [open, empresaSlug, highlightedOrderId, cleanToken]);
+
   // Carrega ao abrir e rola para o topo
   useEffect(() => {
     if (!open) return;
     if (containerRef.current) {
       containerRef.current.scrollTop = 0;
     }
-    setManualMatchedOrder(null);
-    setManualNotFound(false);
     void loadOrders(false);
   }, [open, loadOrders]);
 
@@ -380,9 +402,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       window.clearInterval(interval);
       void supabase.removeChannel(channel);
     };
-  }, [open, empresaSlug, normalizedPhone, loadOrders]);
+  }, [open, empresaSlug, isTokenMode, cleanToken, normalizedPhone, loadOrders]);
 
   const openEditAddressModal = (order?: TrackedOrder) => {
+    if (isIsolatedOrderMode) return;
     const logradouroVal = order?.logradouro || clientData?.endereco || '';
     const numeroVal = order?.numero || clientData?.numero || '';
     const bairroVal = order?.bairro || clientData?.bairro || '';
@@ -418,6 +441,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
 
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isIsolatedOrderMode) return;
     setAddressError(null);
 
     if (!editRua.trim() || !editNumero.trim() || !editBairro.trim() || !editCidade.trim()) {
@@ -521,7 +545,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
             </h1>
             <p className="text-xs text-[#5C645E]">
               {empresaNome}
-              {!isTokenMode && normalizedPhone.length >= 10 ? (
+              {!isIsolatedOrderMode && normalizedPhone.length >= 10 ? (
                 <>
                   {' '}· WhatsApp{' '}
                   <strong className="font-mono text-[#1F2421]">
@@ -531,7 +555,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               ) : (
                 <> · Link individual seguro</>
               )}
-              {(clientData?.nome || clienteNome) && !isTokenMode
+              {(clientData?.nome || clienteNome) && !isIsolatedOrderMode
                 ? ` · ${clientData?.nome || clienteNome}`
                 : ''}
             </p>
@@ -674,21 +698,31 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                   : `#${order.codigo_curto}`
                 : `#${order.pedido_id.slice(0, 8).toUpperCase()}`;
 
+              // Em modo token (ou consulta manual por código+dígitos), a ÚNICA fonte da verdade
+              // é o registro retornado pela RPC do pedido — nunca fazer merge/fallback com a sessão local.
+              const sessionClient = isIsolatedOrderMode ? null : clientData;
+              const sessionClientName = isIsolatedOrderMode ? '' : clienteNome || '';
               const displayClientName =
-                order.cliente_nome || clientData?.nome || clienteNome || 'Cliente';
-              const orderLogradouro = order.logradouro || clientData?.endereco || '';
-              const orderNumero = order.numero || clientData?.numero || '';
-              const orderBairro = order.bairro || clientData?.bairro || '';
-              const orderCidade = order.cidade || clientData?.cidade || '';
+                order.cliente_nome || sessionClient?.nome || sessionClientName || 'Cliente';
+              const displayPhoneRaw = isIsolatedOrderMode
+                ? order.cliente_telefone || ''
+                : order.cliente_telefone || normalizedPhone || '';
+              const displayPhoneFormatted = formatBrazilianWhatsAppMask(
+                normalizeBrazilianWhatsApp(displayPhoneRaw)
+              );
+              const orderLogradouro = order.logradouro || sessionClient?.endereco || '';
+              const orderNumero = order.numero || sessionClient?.numero || '';
+              const orderBairro = order.bairro || sessionClient?.bairro || '';
+              const orderCidade = order.cidade || sessionClient?.cidade || '';
               const orderUf =
                 order.uf ||
-                clientData?.estado ||
+                sessionClient?.estado ||
                 inferUfFromCity(orderCidade) ||
                 '';
               const orderRef =
-                order.ponto_referencia ?? clientData?.ponto_referencia ?? '';
+                order.ponto_referencia ?? sessionClient?.ponto_referencia ?? '';
               const orderObsCliente =
-                order.observacao_cliente ?? clientData?.observacoes ?? '';
+                order.observacao_cliente ?? sessionClient?.observacoes ?? '';
               const displayAddress =
                 formatClientFullAddress({
                   endereco: orderLogradouro,
@@ -793,7 +827,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
                         Dados do Cliente e Endereço
                       </p>
-                      {!isTokenMode && normalizedPhone.length >= 10 && (
+                      {!isIsolatedOrderMode && normalizedPhone.length >= 10 && (
                         <button
                           type="button"
                           onClick={() => openEditAddressModal(order)}
@@ -816,10 +850,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         <User className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
                         <span className="font-bold">{displayClientName}</span>
                       </p>
-                      {!isTokenMode && normalizedPhone.length >= 10 && (
+                      {displayPhoneFormatted && (
                         <p className="flex items-center gap-2">
                           <Phone className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
-                          <span className="font-mono font-semibold">{formattedPhone}</span>
+                          <span className="font-mono font-semibold">{displayPhoneFormatted}</span>
                         </p>
                       )}
                       <div className="flex items-start gap-2">

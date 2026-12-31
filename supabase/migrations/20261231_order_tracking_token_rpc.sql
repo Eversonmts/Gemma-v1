@@ -148,7 +148,10 @@ REVOKE ALL ON FUNCTION public.rpc_garantir_token_rastreio_pedido(uuid, uuid) FRO
 REVOKE ALL ON FUNCTION public.rpc_garantir_token_rastreio_pedido(uuid, uuid) FROM anon;
 GRANT EXECUTE ON FUNCTION public.rpc_garantir_token_rastreio_pedido(uuid, uuid) TO authenticated;
 
--- Helper interno para montar payload público mínimo de UM pedido (sem telefone completo nem histórico)
+-- Helper interno para montar payload público de UM pedido (sem histórico nem outros clientes).
+-- Fonte primária: sempre o próprio registro em public.pedidos (cliente_nome, cliente_telefone,
+-- endereço, número, bairro, cidade, uf, ponto de referência, itens, status e pagamento).
+-- Apenas quando algum campo estiver vazio no pedido, complementa com o cliente_id daquele pedido.
 CREATE OR REPLACE FUNCTION public.fn_build_public_tracked_order_payload(p_pedido_id uuid, p_empresa_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -163,7 +166,17 @@ BEGIN
     'id', p.id,
     'empresa_id', p.empresa_id,
     'codigo_curto', COALESCE(NULLIF(TRIM(p.codigo_curto), ''), UPPER(SUBSTRING(REPLACE(p.id::text, '-', ''), 1, 8))),
-    'cliente_nome', COALESCE(NULLIF(TRIM(p.cliente_nome), ''), 'Cliente'),
+    'cliente_nome', COALESCE(
+      NULLIF(TRIM(COALESCE(pj.data->>'cliente_nome', '')), ''),
+      NULLIF(TRIM(COALESCE(pj.data->>'nome_cliente', '')), ''),
+      NULLIF(TRIM(COALESCE(cj.data->>'nome', '')), ''),
+      'Cliente'
+    ),
+    'cliente_telefone', COALESCE(
+      NULLIF(TRIM(COALESCE(pj.data->>'cliente_telefone', '')), ''),
+      NULLIF(TRIM(COALESCE(pj.data->>'telefone', '')), ''),
+      NULLIF(TRIM(COALESCE(cj.data->>'telefone', '')), '')
+    ),
     'status', COALESCE(p.status, 'analise'),
     'criado_em', p.created_at,
     'data_entrega', p.data_entrega,
@@ -182,8 +195,33 @@ BEGIN
       WHEN gps.atualizado_em IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (now() - gps.atualizado_em))::int)
       ELSE NULL
     END,
-    'bairro', NULLIF(TRIM(COALESCE(p.cliente_bairro, '')), ''),
-    'cidade', NULLIF(TRIM(COALESCE(p.cliente_cidade, '')), ''),
+    'endereco', addr.logradouro,
+    'logradouro', addr.logradouro,
+    'numero', addr.numero,
+    'bairro', addr.bairro,
+    'cidade', addr.cidade,
+    'uf', addr.uf,
+    'estado', addr.uf,
+    'ponto_referencia', addr.ponto_referencia,
+    'observacao_cliente', addr.observacao_cliente,
+    'observacoes', NULLIF(TRIM(COALESCE(pj.data->>'observacoes', '')), ''),
+    'endereco_resumo', NULLIF(
+      TRIM(
+        CONCAT_WS(
+          ' — ',
+          NULLIF(CONCAT_WS(', ', addr.logradouro, addr.numero), ''),
+          NULLIF(
+            CONCAT_WS(
+              ', ',
+              addr.bairro,
+              NULLIF(CONCAT_WS('/', addr.cidade, addr.uf), '')
+            ),
+            ''
+          )
+        )
+      ),
+      ''
+    ),
     'itens', COALESCE(
       (
         SELECT jsonb_agg(
@@ -203,6 +241,49 @@ BEGIN
   )
   INTO v_result
   FROM public.pedidos p
+  LEFT JOIN public.clientes c
+    ON c.id = p.cliente_id
+   AND c.empresa_id = p.empresa_id
+  CROSS JOIN LATERAL (SELECT to_jsonb(p) AS data) pj
+  CROSS JOIN LATERAL (SELECT COALESCE(to_jsonb(c), '{}'::jsonb) AS data) cj
+  CROSS JOIN LATERAL (
+    SELECT
+      COALESCE(
+        NULLIF(TRIM(COALESCE(pj.data->>'endereco', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'cliente_endereco', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'logradouro', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'endereco_entrega', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'endereco', '')), '')
+      ) AS logradouro,
+      COALESCE(
+        NULLIF(TRIM(COALESCE(pj.data->>'numero', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'cliente_numero', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'numero', '')), '')
+      ) AS numero,
+      COALESCE(
+        NULLIF(TRIM(COALESCE(pj.data->>'bairro', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'cliente_bairro', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'bairro', '')), '')
+      ) AS bairro,
+      COALESCE(
+        NULLIF(TRIM(COALESCE(pj.data->>'cidade', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'cliente_cidade', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'cidade', '')), '')
+      ) AS cidade,
+      UPPER(COALESCE(
+        NULLIF(TRIM(COALESCE(pj.data->>'uf', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'estado', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'cliente_uf', '')), ''),
+        NULLIF(TRIM(COALESCE(pj.data->>'cliente_estado', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'estado', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'uf', '')), '')
+      )) AS uf,
+      COALESCE(
+        NULLIF(TRIM(COALESCE(pj.data->>'ponto_referencia', '')), ''),
+        NULLIF(TRIM(COALESCE(cj.data->>'ponto_referencia', '')), '')
+      ) AS ponto_referencia,
+      NULLIF(TRIM(COALESCE(pj.data->>'observacao_cliente', '')), '') AS observacao_cliente
+  ) addr
   LEFT JOIN LATERAL (
     SELECT r.latitude, r.longitude, r.precisao_m, r.atualizado_em
     FROM public.rota_localizacao_atual r
