@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Banknote,
   Check,
@@ -31,13 +32,13 @@ import {
 import toast from 'react-hot-toast';
 import {
   cleanPhoneDigits,
-  COMMON_CITIES,
   formatBRL,
   getProductAvailableStock,
 } from '../lib/format';
 import {
   calcularTaxaEntregaRPC,
   DeliveryFeeOrigin,
+  getServedCitiesFromTaxas,
   TaxaEntregaBairro,
 } from '../lib/publicChatApi';
 import {
@@ -251,6 +252,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [numero, setNumero] = useState('');
   const [bairro, setBairro] = useState('');
   const [cidade, setCidade] = useState('');
+  const [isOtherCity, setIsOtherCity] = useState(false);
   const [estado, setEstado] = useState('');
   const [cep, setCep] = useState('');
   const [pontoReferencia, setPontoReferencia] = useState('');
@@ -441,12 +443,21 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     toast.success('Você saiu da sua conta.');
   };
 
-  const handleCidadeChange = (val: string) => {
-    setCidade(val);
-    const inferredUf = inferUfFromCity(val);
-    if (inferredUf) {
-      setEstado(inferredUf);
-    }
+  const servedCities = useMemo(
+    () => getServedCitiesFromTaxas(deliveryFees),
+    [deliveryFees]
+  );
+
+  const handleSelectServedCity = (city: string) => {
+    setIsOtherCity(false);
+    setCidade(city);
+    const inferredUf = inferUfFromCity(city) || 'PR';
+    setEstado(inferredUf);
+  };
+
+  const handleSelectOtherCity = () => {
+    setIsOtherCity(true);
+    setCidade('');
   };
 
   // Busca dinâmica em cascata via RPC calcular_taxa_entrega (debounce ~400ms)
@@ -638,8 +649,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setSubmitError('Informe um CEP válido com 8 dígitos.');
       return;
     }
+    if (isOtherCity) {
+      setSubmitError(
+        'Essa cidade não está na nossa área de entrega automática. Fale conosco pelo WhatsApp para consultar disponibilidade.'
+      );
+      return;
+    }
     if (!endereco.trim() || !bairro.trim() || !cidade.trim()) {
-      setSubmitError('Preencha Rua/Logradouro, Bairro e Cidade para entregarmos seu pedido.');
+      setSubmitError('Preencha Rua/Logradouro, Bairro e selecione uma Cidade atendida para entregarmos seu pedido.');
       return;
     }
 
@@ -1784,44 +1801,64 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </div>
                       )}
 
-                      <div className="grid grid-cols-10 gap-2">
-                        <div className="col-span-7 space-y-1">
-                          <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Cidade *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            list="gema-store-cities"
-                            value={cidade}
-                            onChange={(e) => handleCidadeChange(e.target.value)}
-                            placeholder="Sua cidade"
-                            className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
-                          />
-                          <datalist id="gema-store-cities">
-                            {COMMON_CITIES.map((city) => (
-                              <option key={city} value={city} />
-                            ))}
-                          </datalist>
-                        </div>
-                        <div className="col-span-3 space-y-1">
-                          <label className="block text-[11px] font-bold text-[#5C645E]">
-                            Estado (UF) *
-                          </label>
-                          <select
-                            required
-                            value={estado}
-                            onChange={(e) => setEstado(e.target.value)}
-                            className="w-full h-10 px-2 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm font-bold text-[#1F2421] outline-none focus:border-[#166534] focus:bg-white"
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold text-[#5C645E]">
+                          Cidade *
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {servedCities.map((city) => {
+                            const active =
+                              !isOtherCity &&
+                              cidade.toLowerCase() === city.toLowerCase();
+                            return (
+                              <button
+                                key={city}
+                                type="button"
+                                onClick={() => handleSelectServedCity(city)}
+                                className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[#166534] text-white border-[#166534] shadow-xs'
+                                    : 'bg-[#FAF8F5] border-[#DDD6C9] text-[#1F2421] hover:border-[#166534]'
+                                }`}
+                              >
+                                {city}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={handleSelectOtherCity}
+                            className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
+                              isOtherCity
+                                ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                            }`}
                           >
-                            <option value="">UF</option>
-                            {BRAZIL_UFS.map((uf) => (
-                              <option key={uf} value={uf}>
-                                {uf}
-                              </option>
-                            ))}
-                          </select>
+                            Outra cidade
+                          </button>
                         </div>
+
+                        {isOtherCity && (
+                          <div className="mt-2 p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
+                            <div className="flex items-start gap-2 text-amber-900">
+                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                              <p className="text-xs leading-relaxed font-semibold">
+                                Essa cidade não está na nossa área de entrega automática. Fale com nossa equipe pelo WhatsApp para consultar disponibilidade!
+                              </p>
+                            </div>
+                            {whatsappHref && (
+                              <a
+                                href={whatsappHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full h-10 px-3 rounded-xl bg-[#25D366] hover:opacity-95 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-opacity"
+                              >
+                                <MessageCircle className="w-4 h-4" />
+                                <span>Falar no WhatsApp</span>
+                              </a>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="space-y-1">
@@ -1987,14 +2024,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     {/* 8. Botão Enviar Pedido */}
                     <button
                       type="submit"
-                      disabled={submitting || selectedItems.length === 0}
-                      className="w-full h-12 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-60 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer"
+                      disabled={
+                        submitting ||
+                        selectedItems.length === 0 ||
+                        isOtherCity ||
+                        !cidade.trim()
+                      }
+                      className="w-full h-12 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer"
                     >
                       <ShoppingBag className="w-4 h-4" />
                       <span>
                         {submitting
                           ? 'Enviando pedido...'
-                          : `Enviar Pedido • ${formatBRL(totalComEntrega)}`}
+                          : isOtherCity
+                            ? 'Entrega indisponível para esta cidade'
+                            : !cidade.trim()
+                              ? 'Selecione uma cidade atendida'
+                              : `Enviar Pedido • ${formatBRL(totalComEntrega)}`}
                       </span>
                     </button>
                   </form>

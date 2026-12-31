@@ -88,10 +88,40 @@ export interface CatalogoPublicoChatItem {
   descricao?: string | null;
 }
 
+export const DEFAULT_SERVED_CITIES = [
+  'Pinhais',
+  'Colombo',
+  'Quatro Barras',
+  'Campina Grande do Sul',
+  'São José dos Pinhais',
+  'Curitiba',
+  'Piraquara',
+] as const;
+
+export function getServedCitiesFromTaxas(taxas: TaxaEntregaBairro[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const t of taxas) {
+    if (t.ativo === false) continue;
+    const city = String(t.cidade || '').trim();
+    if (!city) continue;
+    const key = city
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(city);
+    }
+  }
+  return result.length > 0 ? result : [...DEFAULT_SERVED_CITIES];
+}
+
 export interface SellerChatLinkItem {
   id: string;
   nome: string;
   slug: string;
+  telefone?: string | null;
 }
 
 export interface PublicChatOrderPayload {
@@ -1015,14 +1045,18 @@ function mapRawRowsToProdutos(rawProdutos: any[]): Produto[] {
 }
 
 function mapProdutosToCatalogoChat(allProducts: Produto[]): CatalogoPublicoChatItem[] {
-  const active = allProducts.filter((item) => {
+  // Mesma regra estrita da vitrine principal (isProductVisibleInStorefront):
+  // apenas ativos, marcados para Loja Virtual, público final/ambos e com estoque disponível > 0
+  const visible = allProducts.filter((item) => {
     if (item.ativo === false) return false;
     if (item.exibir_loja_virtual === false) return false;
-    return true;
+    const audience = String(item.tipo_venda || '').trim().toLowerCase();
+    if (audience === 'revenda') return false;
+    return getProductAvailableStock(item, allProducts) > 0;
   });
 
-  // Ordena kits/produtos mais relevantes preservando ordem de preço crescente para facilitar escolha rápida
-  const sorted = [...active].sort((a, b) => {
+  // Ordena kits/produtos mais relevantes preservando ordem de quantidade/nome
+  const sorted = [...visible].sort((a, b) => {
     const isKitA = a.tipo_produto === 'kit' ? 0 : 1;
     const isKitB = b.tipo_produto === 'kit' ? 0 : 1;
     if (isKitA !== isKitB) return isKitA - isKitB;
@@ -1097,8 +1131,32 @@ async function fetchDirectProdutosForStore(empresaId: string | null): Promise<{
   return { produtos: mapRawRowsToProdutos(prodRes.data || []), error: null };
 }
 
+function matchSellerFromList(
+  rawVendedores: any[],
+  atendimentoSlug?: string | null
+): SellerChatLinkItem | null {
+  const target = slugifySellerName(String(atendimentoSlug || '').trim());
+  if (!target || target === 'loja') return null;
+  for (const v of rawVendedores) {
+    const explicit = slugifySellerName(String(v?.slug_loja || v?.slug || ''));
+    const byName = slugifySellerName(String(v?.nome || ''));
+    const id = String(v?.id || '');
+    if (explicit === target || byName === target || id === target) {
+      const rawPhone = v?.telefone ?? v?.whatsapp ?? v?.celular ?? null;
+      return {
+        id,
+        nome: String(v?.nome || 'Vendedor'),
+        slug: explicit || byName || id,
+        telefone: rawPhone ? String(rawPhone).trim() || null : null,
+      };
+    }
+  }
+  return null;
+}
+
 export async function fetchPublicChatContext(
-  empresaSlug?: string | null
+  empresaSlug?: string | null,
+  atendimentoSlug?: string | null
 ): Promise<
   PublicChatApiResult<{
     empresaId: string | null;
@@ -1106,6 +1164,7 @@ export async function fetchPublicChatContext(
     catalogo: CatalogoPublicoChatItem[];
     allProducts: Produto[];
     taxas: TaxaEntregaBairro[];
+    seller: SellerChatLinkItem | null;
   }>
 > {
   const activeSlug = String(
@@ -1124,6 +1183,7 @@ export async function fetchPublicChatContext(
       const cfgRow = (payload.configuracao || {}) as Record<string, any>;
       const rawProdutos = Array.isArray(payload.produtos) ? payload.produtos : [];
       const rawTaxas = Array.isArray(payload.taxas) ? payload.taxas : [];
+      const rawVendedores = Array.isArray(payload.vendedores) ? payload.vendedores : [];
       resolvedEmpresaId = empRow?.id ? String(empRow.id) : resolvedEmpresaId;
 
       let allProducts = mapRawRowsToProdutos(rawProdutos);
@@ -1136,6 +1196,7 @@ export async function fetchPublicChatContext(
       }
 
       const catalogo = mapProdutosToCatalogoChat(allProducts);
+      const seller = matchSellerFromList(rawVendedores, atendimentoSlug);
 
       const taxas: TaxaEntregaBairro[] = sortTaxasEntrega(
         rawTaxas.map((t: any) => normalizeTaxaRow(t)).filter((t) => t.ativo !== false)
@@ -1161,6 +1222,7 @@ export async function fetchPublicChatContext(
           catalogo,
           allProducts,
           taxas,
+          seller,
         },
       };
     }
@@ -1234,32 +1296,26 @@ export async function fetchPublicChatContext(
     let allProducts = directProdRes.produtos;
     let prodError = directProdRes.error;
 
-    // Último fallback caso RLS bloqueie `produtos` mas permita view `catalogo_publico_chat`
-    if (allProducts.length === 0) {
-      let viewQuery = supabase.from('catalogo_publico_chat').select('*');
-      if (resolvedEmpresaId) {
-        viewQuery = viewQuery.eq('empresa_id', resolvedEmpresaId);
-      }
-      let viewRes = await viewQuery;
-      if (
-        viewRes.error &&
-        String(viewRes.error.message || '').toLowerCase().includes('empresa_id')
-      ) {
-        viewRes = await supabase.from('catalogo_publico_chat').select('*');
-      }
-      if (!viewRes.error && Array.isArray(viewRes.data) && viewRes.data.length > 0) {
-        allProducts = mapRawRowsToProdutos(viewRes.data);
-        prodError = null;
-      } else if (viewRes.error) {
-        console.error('[PublicChat] Erro na view catalogo_publico_chat:', viewRes.error);
-      }
-    }
-
     if (prodError && allProducts.length === 0) {
       return { ok: false, error: extractSupabaseError(prodError) };
     }
 
     const catalogo = mapProdutosToCatalogoChat(allProducts);
+
+    let seller: SellerChatLinkItem | null = null;
+    if (atendimentoSlug && atendimentoSlug !== 'loja') {
+      let sellerQuery = supabase
+        .from('usuarios_equipe')
+        .select('id, nome, slug_loja, telefone, ativo')
+        .eq('ativo', true);
+      if (resolvedEmpresaId) {
+        sellerQuery = sellerQuery.eq('empresa_id', resolvedEmpresaId);
+      }
+      const sellerRes = await sellerQuery;
+      if (!sellerRes.error && Array.isArray(sellerRes.data)) {
+        seller = matchSellerFromList(sellerRes.data, atendimentoSlug);
+      }
+    }
 
     let rawTaxas = taxasRes.data || [];
     if (
@@ -1284,6 +1340,7 @@ export async function fetchPublicChatContext(
         catalogo,
         allProducts,
         taxas,
+        seller,
       },
     };
   } catch (err: any) {
