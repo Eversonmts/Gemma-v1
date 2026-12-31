@@ -378,10 +378,10 @@ export const OrderAdjustSheet: React.FC<OrderAdjustSheetProps> = ({
               </div>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${getPaymentStatusBadgeClass(
-                  order.status_pagamento
+                  currentPaySnap.effectiveStatusPagamento
                 )}`}
               >
-                {formatPaymentStatusLabel(order.status_pagamento)}
+                {formatPaymentStatusLabel(currentPaySnap.effectiveStatusPagamento)}
               </span>
             </div>
 

@@ -1658,7 +1658,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         valor_pago: res.data.valorPago,
         saldo_pendente: res.data.saldoPendente,
       };
-      setAdjustingOrder(nextSnapshot);
+      if (adjustingOrder?.id === order.id) {
+        setAdjustingOrder(nextSnapshot);
+      }
       if (detailOrder?.id === order.id) {
         setDetailOrder(nextSnapshot);
       }
@@ -2512,7 +2514,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setDetailOrder(order)}
+                      onClick={() => {
+                        setPaymentError(null);
+                        setDetailOrder(order);
+                      }}
                       className="text-left text-base font-extrabold text-ink hover:text-primary transition-colors cursor-pointer block truncate"
                     >
                       {order.cliente_nome}
@@ -2713,7 +2718,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                       setCancelError(null);
                                       setCancelingOrder(ord);
                                     }}
-                                    onOpenDetails={(ord) => setDetailOrder(ord)}
+                                    onOpenDetails={(ord) => {
+                                      setPaymentError(null);
+                                      setDetailOrder(ord);
+                                    }}
                                     onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                                     onOpenAdjust={(ord) => {
                                       setPaymentError(null);
@@ -2875,7 +2883,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                   setCancelError(null);
                                   setCancelingOrder(ord);
                                 }}
-                                onOpenDetails={(ord) => setDetailOrder(ord)}
+                                onOpenDetails={(ord) => {
+                                  setPaymentError(null);
+                                  setDetailOrder(ord);
+                                }}
                                 onOpenWhatsApp={(ord) => openWhatsAppPreview(ord)}
                                 onOpenAdjust={(ord) => {
                                   setPaymentError(null);
@@ -2928,6 +2939,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               ? detailOrder?.vendedor_id === currentUser?.id
               : canChangeStatus))
         }
+        canManagePayment={
+          isAdmin ||
+          Boolean(currentUser?.lancar_despesas) ||
+          (canEditOrders && (!isSeller || detailOrder?.vendedor_id === currentUser?.id))
+        }
         driverName={
           detailOrder?.entregador_id
             ? driverNameMap.get(detailOrder.entregador_id) || 'Entregador'
@@ -2935,7 +2951,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         }
         deliveryResult={detailOrder ? deliveryResultsMap[detailOrder.id] : undefined}
         updating={updatingId === detailOrder?.id}
-        onClose={() => setDetailOrder(null)}
+        paymentSaving={paymentSaving}
+        paymentError={paymentError}
+        onDismissPaymentError={() => setPaymentError(null)}
+        onSavePaymentAdjustment={handleSavePaymentAdjustment}
+        onClose={() => {
+          setPaymentError(null);
+          setDetailOrder(null);
+        }}
         onEditOrder={onEditOrder}
         onOpenAdjust={(ord) => {
           setPaymentError(null);

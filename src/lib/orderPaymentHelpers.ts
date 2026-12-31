@@ -80,12 +80,39 @@ export function normalizeEditablePaymentStatus(
     : 'pendente';
 }
 
+/**
+ * Status real para exibição em badges — NUNCA contraditório com valor_pago/saldo.
+ * Ex.: nunca retorna 'pago' quando valor_pago = 0 (para valor_total > 0) ou quando há saldo pendente.
+ */
+export function resolveEffectivePaymentStatus(
+  rawStatus: string | null | undefined,
+  valorTotal: number,
+  valorPago: number
+): string {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  const total = Math.max(0, roundMoney2(valorTotal));
+  const pago = Math.max(0, roundMoney2(valorPago));
+
+  if (s === 'estornado' || s === 'cancelado') return s;
+  if (s === 'faturado') return 'faturado';
+  if (s === 'fiado') return 'fiado';
+
+  if (total > 0) {
+    if (pago <= 0.009) return 'pendente';
+    if (pago + 0.009 < total) return 'parcial';
+    return 'pago';
+  }
+
+  return s || 'pendente';
+}
+
 export interface OrderPaymentSnapshot {
   valorTotal: number;
   valorPago: number;
   saldoPendente: number;
   formaPagamento: EditablePaymentMethod;
   statusPagamento: EditablePaymentStatus;
+  effectiveStatusPagamento: string;
   rawStatusPagamento: string;
   isLegacyFaturado: boolean;
   isInconsistent: boolean;
@@ -130,6 +157,11 @@ export function computeOrderPaymentSnapshot(
           : 0;
 
   const saldoPendente = calcSaldoPendente(valorTotal, valorPago);
+  const effectiveStatusPagamento = resolveEffectivePaymentStatus(
+    rawStatusPagamento,
+    valorTotal,
+    valorPago
+  );
   const isLegacyFaturado = rawStatusPagamento === 'faturado';
   const isReseller = order.clientes?.tipo_cliente === 'revenda';
   const isFiado = formaPagamento === 'fiado' || statusPagamento === 'fiado';
@@ -160,6 +192,7 @@ export function computeOrderPaymentSnapshot(
     saldoPendente,
     formaPagamento,
     statusPagamento,
+    effectiveStatusPagamento,
     rawStatusPagamento,
     isLegacyFaturado,
     isInconsistent,
