@@ -45,7 +45,8 @@ import {
   SellerChatLinkItem,
   TaxaEntregaBairro,
 } from '../lib/publicChatApi';
-import { submitPublicStorefrontOrder } from '../lib/storefrontApi';
+import { criarPedidoUnificado } from '../services/orderService';
+import { DEFAULT_EMPRESA_SLUG, getActiveEmpresaSlug } from '../lib/empresaTenant';
 import { applyStorePwaHead } from '../lib/pwaTenant';
 import { saveStorefrontPhone } from '../lib/storefrontTracking';
 import { PaymentMethod, Produto } from '../types/gema';
@@ -278,11 +279,39 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const targetStoreSlug = useMemo(() => {
     const raw =
       (empresaSlug && empresaSlug.trim()) ||
-      (atendimentoSlug && atendimentoSlug.trim().toLowerCase() !== 'loja'
-        ? atendimentoSlug.trim()
-        : '');
+      getActiveEmpresaSlug() ||
+      DEFAULT_EMPRESA_SLUG;
     return raw.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
-  }, [empresaSlug, atendimentoSlug]);
+  }, [empresaSlug]);
+
+  const buildStoreTrackerUrl = useCallback(
+    (pedidoId: string, telefone?: string | null) => {
+      if (!targetStoreSlug || !pedidoId) return null;
+      const savedPhoneDigits = cleanPhoneDigits(telefone || '');
+      return `/loja/${encodeURIComponent(targetStoreSlug)}?tab=acompanhar&pedido=${encodeURIComponent(
+        pedidoId
+      )}${savedPhoneDigits ? `&tel=${encodeURIComponent(savedPhoneDigits)}` : ''}`;
+    },
+    [targetStoreSlug]
+  );
+
+  const redirectToStoreTracker = useCallback(
+    (pedidoId: string | null | undefined, telefone?: string | null) => {
+      const savedPhoneDigits = cleanPhoneDigits(telefone || '');
+      if (savedPhoneDigits && (targetStoreSlug || storeEmpresaId)) {
+        saveStorefrontPhone(targetStoreSlug || storeEmpresaId || '', savedPhoneDigits);
+      }
+      if (embedded || !pedidoId) return;
+      const nextUrl = buildStoreTrackerUrl(pedidoId, savedPhoneDigits);
+      if (!nextUrl) return;
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+      window.location.replace(nextUrl);
+    },
+    [embedded, targetStoreSlug, storeEmpresaId, buildStoreTrackerUrl]
+  );
 
   // Aplica manifest, título, ícone e cor da loja ativa também no Pedido Rápido
   useEffect(() => {
@@ -671,6 +700,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         : params.endereco;
 
       const rpcRes = await callCriarPedidoChatPublico({
+        empresa_id: storeEmpresaId,
         empresa_slug: empresaSlug,
         atendimento_slug: atendimentoSlug || 'loja',
         cliente_nome: params.cliente_nome,
@@ -727,9 +757,19 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
         });
       }
       setGuidedStep('concluido');
+      if (created.pedido_id) {
+        redirectToStoreTracker(created.pedido_id, params.cliente_telefone);
+      }
       return true;
     },
-    [atendimentoSlug, empresaSlug, catalogo, config.taxa_entrega_padrao_fallback]
+    [
+      storeEmpresaId,
+      atendimentoSlug,
+      empresaSlug,
+      catalogo,
+      config.taxa_entrega_padrao_fallback,
+      redirectToStoreTracker,
+    ]
   );
 
   const buildSystemInstruction = useCallback(() => {
@@ -1110,23 +1150,36 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         imagem_url: selectedProduct.imagem_url || null,
       };
 
-    const orderRes = await submitPublicStorefrontOrder({
-      nome: cleanName,
-      telefone: cleanTel,
-      endereco: cleanRua,
-      numero: cleanNumero,
-      cidade: cleanCidade,
-      bairro: cleanBairro,
-      pontoReferencia: cleanComp || undefined,
-      observacaoCliente: 'Pedido via Atendimento Guiado',
-      formaPagamento: guidedPagamento,
-      vendedorSlug: atendimentoSlug && atendimentoSlug !== 'loja' ? atendimentoSlug : null,
-      isResellerMode: false,
-      items: [{ produto: matchedProduto, quantidade: qty }],
-      allProducts: allProducts.length > 0 ? allProducts : [matchedProduto],
-      taxaEntrega: guidedDeliveryFee,
-      empresaId: storeEmpresaId,
-      empresaSlug: empresaSlug,
+    const slugVendedor =
+      atendimentoSlug && atendimentoSlug.toLowerCase() !== 'loja'
+        ? atendimentoSlug
+        : null;
+    const enderecoParaRpc = [
+      cleanNumero ? `${cleanRua}, ${cleanNumero}` : cleanRua,
+      cleanCidade !== 'Não informada' ? cleanCidade : null,
+    ]
+      .filter(Boolean)
+      .join(' - ');
+    const obsParaRpc = [
+      cleanComp ? `Comp/Ref: ${cleanComp}` : null,
+      'Pedido via Atendimento Guiado',
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    const orderRes = await criarPedidoUnificado({
+      p_empresa_id: storeEmpresaId || null,
+      p_canal_origem: 'chat_publico',
+      p_cliente_nome: cleanName,
+      p_cliente_telefone: cleanTel,
+      p_endereco: enderecoParaRpc,
+      p_bairro: cleanBairro || null,
+      p_itens: [{ produto_id: matchedProduto.id, quantidade: qty }],
+      p_taxa_entrega: guidedDeliveryFee,
+      p_forma_pagamento: guidedPagamento,
+      p_slug_vendedor: slugVendedor,
+      p_vendedor_id: null,
+      p_observacoes: obsParaRpc || null,
     });
 
     setSubmittingOrder(false);
@@ -1135,8 +1188,10 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       console.error('[PublicChat] Falha ao gravar pedido guiado:', orderRes.error);
       setSubmitError(
         orderRes.error || {
+          code: null,
           message: 'Não foi possível confirmar seu pedido no momento.',
           details: null,
+          hint: null,
         }
       );
       return;
@@ -1144,8 +1199,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
     const valorProdutos = Number((selectedProduct.preco_venda * qty).toFixed(2));
     const finalTotal =
-      orderRes.data.total > 0
-        ? orderRes.data.total
+      orderRes.data.valorTotal !== undefined && orderRes.data.valorTotal > 0
+        ? orderRes.data.valorTotal
         : Number((valorProdutos + guidedDeliveryFee).toFixed(2));
     const enderecoDisplay = [
       `${cleanRua}, ${cleanNumero}`,
@@ -1184,23 +1239,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         : `Pedido recebido com sucesso! 🎉 Ele já foi encaminhado para análise e em breve nossa equipe confirma com você.`
     );
     setGuidedStep('concluido');
-
-    const savedPhoneDigits = cleanPhoneDigits(cleanTel);
-    if (savedPhoneDigits && (targetStoreSlug || storeEmpresaId)) {
-      saveStorefrontPhone(targetStoreSlug || storeEmpresaId || '', savedPhoneDigits);
-    }
-
-    if (!embedded && targetStoreSlug && orderRes.data.pedidoId) {
-      const nextUrl = `/loja/${encodeURIComponent(targetStoreSlug)}?pedido=${encodeURIComponent(
-        orderRes.data.pedidoId
-      )}${savedPhoneDigits ? `&tel=${encodeURIComponent(savedPhoneDigits)}` : ''}`;
-      if (redirectTimerRef.current !== null) {
-        window.clearTimeout(redirectTimerRef.current);
-      }
-      redirectTimerRef.current = window.setTimeout(() => {
-        window.location.assign(nextUrl);
-      }, 900);
-    }
+    redirectToStoreTracker(orderRes.data.pedidoId, cleanTel);
   };
 
   const contactDigits = cleanPhoneDigits(
@@ -2172,19 +2211,23 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                   <div className="flex flex-col sm:flex-row flex-wrap gap-2">
                     {!embedded && targetStoreSlug && confirmedOrder.pedido_id && (
                       <a
-                        href={`/loja/${encodeURIComponent(targetStoreSlug)}?pedido=${encodeURIComponent(
-                          confirmedOrder.pedido_id
-                        )}${
-                          cleanPhoneDigits(confirmedOrder.cliente_telefone)
-                            ? `&tel=${encodeURIComponent(
-                                cleanPhoneDigits(confirmedOrder.cliente_telefone)
-                              )}`
-                            : ''
-                        }`}
+                        href={
+                          buildStoreTrackerUrl(
+                            confirmedOrder.pedido_id,
+                            confirmedOrder.cliente_telefone
+                          ) || `/loja/${encodeURIComponent(targetStoreSlug)}?tab=acompanhar`
+                        }
+                        onClick={(e) => {
+                          e.preventDefault();
+                          redirectToStoreTracker(
+                            confirmedOrder.pedido_id,
+                            confirmedOrder.cliente_telefone
+                          );
+                        }}
                         className="flex-1 h-10 px-3 rounded-xl bg-[#075E54] hover:bg-[#054c44] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <ShoppingBag className="w-4 h-4" />
-                        Ver pedido na loja
+                        Acompanhar pedido na loja
                       </a>
                     )}
                     {whatsappUrl && (

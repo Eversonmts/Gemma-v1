@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   ClipboardList,
+  Copy,
+  Link2,
   RefreshCw,
   Settings2,
   TrendingUp,
@@ -13,6 +16,10 @@ import { supabase } from '../lib/supabase';
 import { EQUIPE_PROFILE_COLUMNS } from '../lib/authProfile';
 import { fetchPedidosCompletos } from '../lib/pedidosViewApi';
 import { formatBRL } from '../lib/format';
+import {
+  buildMemberOrderChatUrl,
+  buildStoreOrderChatUrl,
+} from '../services/orderService';
 import { Pedido, TeamRole, UsuarioEquipe } from '../types/gema';
 import { Button } from '../components/ui/Button';
 import { GemaCard } from '../components/ui/Card';
@@ -62,6 +69,22 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
   const [error, setError] = useState<SupabaseErrorState | null>(null);
   const [selectedMember, setSelectedMember] = useState<UsuarioEquipe | null>(null);
   const [teamAdminModalOpen, setTeamAdminModalOpen] = useState(false);
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+
+  const generalOrderLink = useMemo(() => buildStoreOrderChatUrl(), []);
+
+  const handleCopyOrderLink = async (key: string, url: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLinkKey(key);
+      toast.success(`Link de ${label} copiado!`);
+      window.setTimeout(() => {
+        setCopiedLinkKey((curr) => (curr === key ? null : curr));
+      }, 2200);
+    } catch {
+      toast.error('Não foi possível copiar o link.');
+    }
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -295,6 +318,35 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
 
       <SupabaseErrorAlert error={error} onDismiss={() => setError(null)} />
 
+      {/* Link geral da loja (/pedido) */}
+      <GemaCard padding="sm" className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <Link2 className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-ink">Link geral da loja (pedidos)</p>
+            <p className="text-[11px] font-mono text-muted truncate">{generalOrderLink}</p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => void handleCopyOrderLink('loja', generalOrderLink, 'da loja')}
+          leftIcon={
+            copiedLinkKey === 'loja' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )
+          }
+          className="h-8 px-3 text-xs shrink-0 whitespace-nowrap"
+        >
+          {copiedLinkKey === 'loja' ? 'Copiado' : 'Copiar link'}
+        </Button>
+      </GemaCard>
+
       {/* Members Grid */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -410,6 +462,45 @@ export const EquipeView: React.FC<EquipeViewProps> = ({
                     </>
                   )}
                 </div>
+
+                {/* Link individual do membro (/pedido?v=<slug>) */}
+                {(() => {
+                  const memberOrderLink = buildMemberOrderChatUrl(member);
+                  const isCopied = copiedLinkKey === member.id;
+                  return (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-surface-2/60 border border-border/70 flex items-center justify-between gap-2">
+                      <span
+                        className="text-[10px] font-mono text-muted truncate min-w-0"
+                        title={memberOrderLink}
+                      >
+                        {memberOrderLink}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyOrderLink(
+                            member.id,
+                            memberOrderLink,
+                            member.nome || 'membro'
+                          )
+                        }
+                        className="h-7 px-2 rounded-md border border-border bg-surface hover:bg-surface-2 text-[10px] font-bold text-ink inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3 text-primary" />
+                            Copiar link
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* Quick Actions */}
                 <div className={`grid gap-2 ${subTab === 'vendedores' && onViewMemberPerformance ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>

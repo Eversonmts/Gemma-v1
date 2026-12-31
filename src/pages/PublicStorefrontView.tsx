@@ -60,6 +60,7 @@ import {
 } from '../lib/storefrontTracking';
 import { applyStorePwaHead } from '../lib/pwaTenant';
 import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
+import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
 import { StorefrontPwaInstallBanner } from '../components/storefront/StorefrontPwaInstallBanner';
 import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
@@ -281,7 +282,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [formaPagamento, setFormaPagamento] = useState<InformativePayment>('pix');
 
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<SupabaseErrorState | null>(null);
   const [confirmation, setConfirmation] = useState<{
     pedidoId: string;
     produtos: number;
@@ -426,12 +427,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [empresaSlug]);
 
-  // Lê ?pedido=<id> (e opcional ?tel=<digits>) ao voltar do Pedido Rápido
+  // Lê ?tab=acompanhar e/ou ?pedido=<id> (e opcional ?tel=<digits>) ao redirecionar do chat de pedidos
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search || '');
+    const tabParam = String(params.get('tab') || '').trim().toLowerCase();
     const pedidoId = String(params.get('pedido') || '').trim();
-    if (!pedidoId) return;
+    const wantsTracker = tabParam === 'acompanhar' || Boolean(pedidoId);
+    if (!wantsTracker) return;
 
     const telParam = normalizeBrazilianWhatsApp(params.get('tel') || '');
     const storedTel = empresaSlug ? loadSavedStorefrontPhone(empresaSlug) : '';
@@ -444,8 +447,38 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setIdentifiedPhone(effectivePhone);
       setLookupPhoneInput(formatBrazilianWhatsAppMask(effectivePhone));
     }
-    setRecentOrderBanner({ pedidoId, phone: effectivePhone });
+    if (pedidoId) {
+      setRecentOrderBanner({ pedidoId, phone: effectivePhone });
+    }
+    if (effectivePhone) {
+      setIsTrackerOpen(true);
+    } else if (tabParam === 'acompanhar') {
+      setAuthModalPurpose('track');
+      setIsAuthModalOpen(true);
+    }
   }, [empresaSlug]);
+
+  const handleCloseTracker = () => {
+    setIsTrackerOpen(false);
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const changed =
+        url.searchParams.has('tab') ||
+        url.searchParams.has('pedido') ||
+        url.searchParams.has('tel');
+      if (changed) {
+        url.searchParams.delete('tab');
+        url.searchParams.delete('pedido');
+        url.searchParams.delete('tel');
+        const cleanSearch = url.searchParams.toString();
+        const cleanUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    } catch {
+      // ignore URL cleanup errors
+    }
+  };
 
   const handleOpenAuthModal = (purpose: 'account' | 'track') => {
     setAuthModalPurpose(purpose);
@@ -681,29 +714,33 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setTelefone(formatBrazilianWhatsAppMask(normalizedPhone));
 
     if (selectedItems.length === 0) {
-      setSubmitError('Escolha pelo menos 1 produto do catálogo.');
+      setSubmitError({ message: 'Escolha pelo menos 1 produto do catálogo.' });
       return;
     }
     if (normalizedPhone.length < 10) {
-      setSubmitError('Informe um WhatsApp válido com DDD.');
+      setSubmitError({ message: 'Informe um WhatsApp válido com DDD.' });
       return;
     }
     if (!nome.trim()) {
-      setSubmitError('Informe seu nome completo.');
+      setSubmitError({ message: 'Informe seu nome completo.' });
       return;
     }
     if (requiresCep && cep.replace(/\D/g, '').length < 8) {
-      setSubmitError('Informe um CEP válido com 8 dígitos.');
+      setSubmitError({ message: 'Informe um CEP válido com 8 dígitos.' });
       return;
     }
     if (isOtherCity) {
-      setSubmitError(
-        'Essa cidade não está na nossa área de entrega automática. Fale conosco pelo WhatsApp para consultar disponibilidade.'
-      );
+      setSubmitError({
+        message:
+          'Essa cidade não está na nossa área de entrega automática. Fale conosco pelo WhatsApp para consultar disponibilidade.',
+      });
       return;
     }
     if (!endereco.trim() || !bairro.trim() || !cidade.trim()) {
-      setSubmitError('Preencha Rua/Logradouro, Bairro e selecione uma Cidade atendida para entregarmos seu pedido.');
+      setSubmitError({
+        message:
+          'Preencha Rua/Logradouro, Bairro e selecione uma Cidade atendida para entregarmos seu pedido.',
+      });
       return;
     }
 
@@ -758,7 +795,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
       if (!res.ok || !res.data) {
         setSubmitError(
-          res.error?.message || 'Erro ao enviar seu pedido. Tente novamente.'
+          res.error || {
+            code: null,
+            message: 'Erro ao enviar seu pedido. Tente novamente.',
+            details: null,
+            hint: null,
+          }
         );
         return;
       }
@@ -2114,9 +2156,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     )}
 
                     {submitError && (
-                      <div className="p-3 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold">
-                        {submitError}
-                      </div>
+                      <SupabaseErrorAlert
+                        error={submitError}
+                        onDismiss={() => setSubmitError(null)}
+                      />
                     )}
 
                     {/* 7. Resumo Final (Produtos + Taxa de Entrega + Total) */}
@@ -2193,7 +2236,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       {/* Painel em Tela Cheia: Acompanhar Pedido (com mapa ao vivo quando em_rota = true) */}
       <StorefrontOrderTracker
         open={isTrackerOpen}
-        onClose={() => setIsTrackerOpen(false)}
+        onClose={handleCloseTracker}
         empresaId={empresaId}
         empresaSlug={empresaSlug}
         empresaNome={settings.nome_loja}
@@ -2205,6 +2248,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         }
         clienteNome={identifiedClient?.nome || nome || undefined}
         initialClient={identifiedClient}
+        highlightedOrderId={recentOrderBanner?.pedidoId || confirmation?.pedidoId || null}
+        whatsappHref={whatsappHref}
         onClientUpdated={(updated) => {
           setIdentifiedClient(updated);
           if (updated.endereco) setEndereco(updated.endereco);

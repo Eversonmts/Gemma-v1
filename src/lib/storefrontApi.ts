@@ -7,13 +7,12 @@ import {
 } from './empresaTenant';
 import { normalizeBrazilianWhatsApp } from './storefrontTracking';
 import {
-  PaymentMethod,
   ProductSaleAudience,
   Produto,
   ProdutoVariacao,
   UsuarioEquipe,
 } from '../types/gema';
-import { cleanPhoneDigits, getProductAvailableStock, phonesMatch } from './format';
+import { cleanPhoneDigits, getProductAvailableStock } from './format';
 import {
   fetchTaxasEntregaBairros,
   normalizeTaxaRow,
@@ -22,6 +21,7 @@ import {
   TaxaEntregaBairro,
 } from './publicChatApi';
 import { supabase } from './supabase';
+import { criarPedidoUnificado } from '../services/orderService';
 
 export const STOREFRONT_BASE_URL = 'https://www.lojaky.com.br/lojavirtual';
 const STORE_SETTINGS_STORAGE_KEY = 'gema_storefront_settings_v2';
@@ -1056,11 +1056,6 @@ export async function submitPublicStorefrontOrder(
   input: SubmitStorefrontOrderInput
 ): Promise<StorefrontApiResult<{ pedidoId: string; total: number; telefoneNormalizado: string }>> {
   const activeEmpresaId = input.empresaId ?? getActiveEmpresaId();
-  const activeEmpresaSlug = String(
-    input.empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
-  )
-    .trim()
-    .toLowerCase();
   const cleanName = input.nome.trim();
   const cleanDigits = normalizeBrazilianWhatsApp(input.telefone);
   const cleanRua = input.endereco.trim();
@@ -1093,318 +1088,77 @@ export async function submitPublicStorefrontOrder(
     };
   }
 
-  try {
-    // 0. Caminho preferencial e seguro: RPC `criar_pedido_loja_virtual` com `p_empresa_slug`
-    //    (resolve empresa_id, recalcula preços/custos no servidor e evita escrita direta anônima)
-    const rpcPayload = {
-      p_empresa_slug: activeEmpresaSlug,
-      p_cliente_nome: cleanName,
-      p_cliente_telefone: cleanDigits,
-      p_endereco: cleanRua,
-      p_numero: cleanNumero,
-      p_bairro: cleanBairro,
-      p_cidade: cleanCidade,
-      p_estado: cleanEstado || null,
-      p_ponto_referencia: cleanRef || null,
-      p_observacao_cliente: cleanObs || null,
-      p_forma_pagamento: input.formaPagamento,
-      p_itens: validItems.map((it) => ({
-        produto_id: it.produto.id,
-        quantidade: Math.max(1, Math.round(Number(it.quantidade) || 1)),
-      })),
-      p_vendedor_slug: input.vendedorSlug || null,
-      p_is_revenda: Boolean(input.isResellerMode),
-      p_taxa_entrega:
-        input.taxaEntrega !== undefined && Number.isFinite(Number(input.taxaEntrega))
-          ? Math.max(0, Number(Number(input.taxaEntrega).toFixed(2)))
-          : null,
-    };
+  const taxaEntrega =
+    input.taxaEntrega !== undefined && Number.isFinite(Number(input.taxaEntrega))
+      ? Math.max(0, Number(Number(input.taxaEntrega).toFixed(2)))
+      : 0;
 
-    const rpcRes = await supabase.rpc('criar_pedido_loja_virtual', rpcPayload);
-    if (!rpcRes.error) {
-      const rawObj =
-        rpcRes.data && typeof rpcRes.data === 'object' && !Array.isArray(rpcRes.data)
-          ? (rpcRes.data as Record<string, any>)
-          : Array.isArray(rpcRes.data) && rpcRes.data[0]
-            ? (rpcRes.data[0] as Record<string, any>)
-            : null;
-      const pedidoId = String(rawObj?.pedido_id || rawObj?.id || rpcRes.data || '');
-      const valorTotalRpc =
-        rawObj?.valor_total !== undefined ? Number(rawObj.valor_total) : 0;
-      return {
-        ok: true,
-        data: {
-          pedidoId,
-          total: Number.isFinite(valorTotalRpc) ? valorTotalRpc : 0,
-          telefoneNormalizado: String(rawObj?.telefone_normalizado || cleanDigits),
-        },
-      };
-    }
+  const enderecoCompleto = [
+    cleanNumero ? `${cleanRua}, ${cleanNumero}` : cleanRua,
+    cidadeComUf || null,
+  ]
+    .filter(Boolean)
+    .join(' - ');
 
-    if (!isMissingRpcError(rpcRes.error)) {
-      return {
-        ok: false,
-        error: extractSupabaseError(
-          rpcRes.error,
-          'Não foi possível registrar seu pedido.'
-        ),
-      };
-    }
+  const observacoes = [
+    input.isResellerMode ? 'Revenda' : null,
+    cleanRef ? `Ref: ${cleanRef}` : null,
+    cleanObs || null,
+  ]
+    .filter(Boolean)
+    .join(' • ');
 
-    // 1. Fallback legado (somente se a RPC criar_pedido_loja_virtual ainda não estiver publicada)
-    //    Reaproveita ou cria cliente em `clientes` (respeitando empresa_id)
-    let clienteId: string | null = null;
-    let existingQuery = supabase
-      .from('clientes')
-      .select('id, telefone')
-      .limit(1000);
-    if (activeEmpresaId) {
-      existingQuery = existingQuery.eq('empresa_id', activeEmpresaId);
-    }
-    let existingClientsRes = await existingQuery;
-    if (
-      existingClientsRes.error &&
-      (String(existingClientsRes.error.code) === '42703' ||
-        String(existingClientsRes.error.message || '').toLowerCase().includes('empresa_id'))
-    ) {
-      existingClientsRes = await supabase
-        .from('clientes')
-        .select('id, telefone')
-        .limit(1000);
-    }
-    const existingClients = existingClientsRes.data;
+  const cleanSlugVendedor =
+    input.vendedorSlug && String(input.vendedorSlug).trim()
+      ? String(input.vendedorSlug).trim()
+      : null;
 
-    if (Array.isArray(existingClients)) {
-      const matched = existingClients.find((c: any) =>
-        phonesMatch(c.telefone, cleanDigits)
-      );
-      if (matched?.id) {
-        clienteId = String(matched.id);
-        const obsClientParts = [
-          cleanRef ? `Ref: ${cleanRef}` : null,
-          cleanObs || null,
-        ].filter(Boolean);
-        await supabase
-          .from('clientes')
-          .update({
-            nome: cleanName,
-            telefone: cleanDigits,
-            ...(cleanRua ? { endereco: cleanRua } : {}),
-            ...(cleanNumero ? { numero: cleanNumero } : {}),
-            ...(cleanCidade ? { cidade: cleanCidade } : {}),
-            ...(cleanBairro ? { bairro: cleanBairro } : {}),
-            ...(obsClientParts.length > 0 ? { observacoes: obsClientParts.join(' • ') } : {}),
-            ...(input.isResellerMode ? { tipo_cliente: 'revenda', eh_revenda: true } : {}),
-          })
-          .eq('id', clienteId)
-          .then(async (res) => {
-            if (res.error && isMissingColumnOrSchemaError(res.error)) {
-              await supabase
-                .from('clientes')
-                .update({
-                  nome: cleanName,
-                  telefone: cleanDigits,
-                  ...(cleanRua ? { endereco: cleanRua } : {}),
-                  ...(cleanNumero ? { numero: cleanNumero } : {}),
-                  ...(cleanCidade ? { cidade: cleanCidade } : {}),
-                  ...(cleanBairro ? { bairro: cleanBairro } : {}),
-                })
-                .eq('id', clienteId!);
-            }
-          });
-      }
-    }
+  const rpcRes = await criarPedidoUnificado({
+    p_empresa_id: activeEmpresaId || null,
+    p_canal_origem: 'loja_virtual',
+    p_cliente_nome: cleanName,
+    p_cliente_telefone: cleanDigits,
+    p_endereco: enderecoCompleto,
+    p_bairro: cleanBairro || null,
+    p_itens: validItems.map((it) => ({
+      produto_id: it.produto.id,
+      quantidade: Math.max(1, Math.round(Number(it.quantidade) || 1)),
+    })),
+    p_taxa_entrega: taxaEntrega,
+    p_forma_pagamento: input.formaPagamento,
+    p_slug_vendedor: cleanSlugVendedor,
+    p_vendedor_id: null,
+    p_observacoes: observacoes || null,
+  });
 
-    if (!clienteId) {
-      const obsClientParts = [
-        cleanRef ? `Ref: ${cleanRef}` : null,
-        cleanObs || null,
-      ].filter(Boolean);
-
-      const clientPayload: Record<string, any> = {
-        nome: cleanName,
-        telefone: cleanDigits,
-        endereco: cleanRua || null,
-        numero: cleanNumero || null,
-        cidade: cleanCidade || null,
-        bairro: cleanBairro || null,
-        observacoes: obsClientParts.length > 0 ? obsClientParts.join(' • ') : null,
-        tipo_cliente: input.isResellerMode ? 'revenda' : 'final',
-        eh_revenda: input.isResellerMode,
-        taxa_entrega_padrao: 0,
-        saldo_devedor: 0,
-        vendedor_id: input.vendedorId || null,
-        ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
-      };
-
-      let insertCli = await supabase
-        .from('clientes')
-        .insert([clientPayload])
-        .select('id')
-        .single();
-
-      if (insertCli.error && isMissingColumnOrSchemaError(insertCli.error)) {
-        delete clientPayload.eh_revenda;
-        delete clientPayload.empresa_id;
-        insertCli = await supabase
-          .from('clientes')
-          .insert([clientPayload])
-          .select('id')
-          .single();
-      }
-
-      if (insertCli.error || !insertCli.data?.id) {
-        return {
-          ok: false,
-          error: extractSupabaseError(
-            insertCli.error,
-            'Não foi possível registrar seus dados de cliente.'
-          ),
-        };
-      }
-      clienteId = String(insertCli.data.id);
-    }
-
-    // 2. Calcula totais e custo estimado
-    const valorProdutos = Number(
-      validItems
-        .reduce(
-          (sum, it) => sum + (Number(it.produto.preco_venda) || 0) * it.quantidade,
-          0
-        )
-        .toFixed(2)
-    );
-    const custoTotal = Number(
-      validItems
-        .reduce((sum, it) => {
-          const explicitCost = Number(it.produto.preco_custo) || 0;
-          if (explicitCost > 0) return sum + explicitCost * it.quantidade;
-          if (it.produto.tipo_produto === 'kit' && it.produto.produto_raiz_id) {
-            const root = input.allProducts.find(
-              (p) => p.id === it.produto.produto_raiz_id
-            );
-            const mult = Math.max(1, Number(it.produto.quantidade_por_kit) || 1);
-            return sum + (Number(root?.preco_custo) || 0) * mult * it.quantidade;
-          }
-          return sum;
-        }, 0)
-        .toFixed(2)
-    );
-    const taxaEntrega = Math.max(
-      0,
-      Number(
-        (
-          input.taxaEntrega !== undefined && Number.isFinite(Number(input.taxaEntrega))
-            ? Number(input.taxaEntrega)
-            : DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
-        ).toFixed(2)
-      )
-    );
-    const valorTotal = Number((valorProdutos + taxaEntrega).toFixed(2));
-    const lucroEstimado = Number((valorProdutos - custoTotal).toFixed(2));
-
-    const payLabel =
-      input.formaPagamento === 'pix'
-        ? 'Pix'
-        : input.formaPagamento === 'cartao'
-          ? 'Cartão'
-          : 'Dinheiro';
-
-    const obsParts = [
-      `Pedido via Loja Virtual (${input.isResellerMode ? 'Revenda' : 'Consumidor Final'})`,
-      `Cidade/UF: ${cidadeComUf}`,
-      cleanRef ? `Ponto de ref.: ${cleanRef}` : null,
-      cleanObs ? `Obs. cliente: ${cleanObs}` : null,
-      `Taxa de entrega aplicada: R$ ${taxaEntrega.toFixed(2).replace('.', ',')}`,
-      `Pagamento na entrega: ${payLabel}`,
-      input.vendedorNome ? `Link vendedor: ${input.vendedorNome}` : null,
-    ].filter(Boolean);
-
-    // 3. Insere em `pedidos` com status: 'analise' (aguardando aprovação do gestor)
-    const orderPayload: Record<string, any> = {
-      cliente_id: clienteId,
-      cliente_nome: cleanName,
-      vendedor_id: input.vendedorId || null,
-      vendedor_nome: input.vendedorNome || null,
-      status: 'analise',
-      origem: 'loja_virtual',
-      forma_pagamento: input.formaPagamento as PaymentMethod,
-      status_pagamento: 'aguardando',
-      valor_produtos: valorProdutos,
-      taxa_entrega: taxaEntrega,
-      valor_total: valorTotal,
-      custo_total_produtos: custoTotal,
-      lucro_estimado: lucroEstimado,
-      data_entrega: null,
-      observacoes: obsParts.join(' • '),
-      ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
-    };
-
-    let orderInsert = await supabase
-      .from('pedidos')
-      .insert([orderPayload])
-      .select('id')
-      .single();
-
-    if (orderInsert.error && isMissingColumnOrSchemaError(orderInsert.error)) {
-      delete orderPayload.origem;
-      delete orderPayload.empresa_id;
-      orderInsert = await supabase
-        .from('pedidos')
-        .insert([orderPayload])
-        .select('id')
-        .single();
-    }
-
-    if (orderInsert.error || !orderInsert.data?.id) {
-      return {
-        ok: false,
-        error: extractSupabaseError(
-          orderInsert.error,
-          'Não foi possível registrar seu pedido.'
-        ),
-      };
-    }
-
-    const pedidoId = String(orderInsert.data.id);
-
-    // 4. Insere itens em `pedido_itens`
-    const itemRows = validItems.map((it) => {
-      const explicitCost = Number(it.produto.preco_custo) || 0;
-      let unitCost = explicitCost;
-      if (
-        unitCost <= 0 &&
-        it.produto.tipo_produto === 'kit' &&
-        it.produto.produto_raiz_id
-      ) {
-        const root = input.allProducts.find((p) => p.id === it.produto.produto_raiz_id);
-        const mult = Math.max(1, Number(it.produto.quantidade_por_kit) || 1);
-        unitCost = (Number(root?.preco_custo) || 0) * mult;
-      }
-
-      return {
-        pedido_id: pedidoId,
-        produto_id: it.produto.id,
-        produto_nome: it.produto.nome,
-        quantidade: it.quantidade,
-        preco_unitario_venda: Number(it.produto.preco_venda) || 0,
-        preco_unitario_custo: unitCost,
-      };
-    });
-
-    const { error: itemsErr } = await supabase.from('pedido_itens').insert(itemRows);
-    if (itemsErr) {
-      return {
-        ok: false,
-        error: extractSupabaseError(itemsErr, 'Pedido criado, mas erro ao gravar itens.'),
-      };
-    }
-
-    return { ok: true, data: { pedidoId, total: valorTotal, telefoneNormalizado: cleanDigits } };
-  } catch (err: any) {
+  if (!rpcRes.ok || !rpcRes.data) {
     return {
       ok: false,
-      error: extractSupabaseError(err, 'Erro inesperado ao enviar pedido.'),
+      error:
+        rpcRes.error ||
+        extractSupabaseError(null, 'Não foi possível registrar seu pedido.'),
     };
   }
+
+  const subtotalFallback = Number(
+    validItems
+      .reduce(
+        (sum, it) => sum + (Number(it.produto.preco_venda) || 0) * it.quantidade,
+        0
+      )
+      .toFixed(2)
+  );
+  const valorTotal =
+    rpcRes.data.valorTotal !== undefined
+      ? rpcRes.data.valorTotal
+      : Number((subtotalFallback + taxaEntrega).toFixed(2));
+
+  return {
+    ok: true,
+    data: {
+      pedidoId: rpcRes.data.pedidoId,
+      total: Number.isFinite(valorTotal) ? valorTotal : 0,
+      telefoneNormalizado: rpcRes.data.telefoneNormalizado || cleanDigits,
+    },
+  };
 }

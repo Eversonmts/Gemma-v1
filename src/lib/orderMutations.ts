@@ -20,6 +20,7 @@ import {
   UsuarioEquipe,
 } from '../types/gema';
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
+import { criarPedidoUnificado } from '../services/orderService';
 
 export interface CreateOrderCartItem {
   produtoId: string | null;
@@ -226,78 +227,60 @@ export async function createOrderWithInventoryAndFiado(
       : null;
     const ledgerDate = scheduledDate || getHojeLocalISO();
 
-    // 2. Insert pedido and get ID
+    // 2. Criar pedido via RPC unificada (painel_interno ou vendedor_painel)
     const activeEmpresaId = input.crediario?.empresaId || getActiveEmpresaId();
-    const { data: orderData, error: orderErr } = await supabase
-      .from('pedidos')
-      .insert([
-        {
-          ...(activeEmpresaId ? { empresa_id: activeEmpresaId } : {}),
-          cliente_id: clienteId,
-          cliente_nome: clienteNome,
-          vendedor_id: currentUser?.id || null,
-          vendedor_nome: currentUser?.nome || null,
-          entregador_id: entregadorId || null,
-          status: 'pendente',
-          forma_pagamento: formaPagamento || 'nao_informado',
-          status_pagamento: effectivePayStatus,
-          valor_produtos: valorProdutos,
-          taxa_entrega: delivery,
-          valor_total: valorTotal,
-          custo_total_produtos: custoTotalProdutos,
-          lucro_estimado: lucroEstimado,
-          data_entrega: scheduledDate,
-          observacoes: observacoes?.trim() || null,
-        },
-      ])
-      .select()
-      .single();
+    const isSellerActor = currentUser?.perfil === 'vendedor';
+    const canalOrigem = isSellerActor ? 'vendedor_painel' : 'painel_interno';
+    const enderecoCliente = client ? formatFullAddressForMaps(client) : '';
+    const bairroCliente = client?.bairro?.trim() || null;
 
-    if (orderErr) {
-      return { ok: false, error: extractSupabaseError(orderErr) };
-    }
-    if (!orderData?.id) {
+    const rpcItems = resolvedItems
+      .filter((line) => Boolean(line.produtoId))
+      .map((line) => ({
+        produto_id: String(line.produtoId),
+        quantidade: Math.max(1, Math.round(Number(line.quantidade) || 1)),
+      }));
+
+    if (rpcItems.length === 0) {
       return {
         ok: false,
         error: {
-          message: 'Pedido criado sem identificador retornado pelo banco.',
-          details: null,
+          code: 'VALIDATION_ERROR',
+          message: 'Todos os itens do pedido precisam ter um produto vinculado.',
+          details: 'p_itens sem produto_id válido.',
+          hint: 'Selecione produtos cadastrados no catálogo.',
         },
       };
     }
 
-    // 3. Insert pedido_itens
-    const itemsPayload: Array<Record<string, any>> = resolvedItems.map((line) => ({
-      pedido_id: orderData.id,
-      produto_id: line.produtoId,
-      produto_nome: line.produtoNome,
-      quantidade: line.quantidade,
-      preco_unitario_venda: line.precoUnitario,
-      preco_unitario_custo: line.resolvedCost,
-      ...(line.variacaoId ? { variacao_id: line.variacaoId } : {}),
-      ...(line.codigoSku ? { codigo_sku: line.codigoSku } : {}),
-    }));
+    const rpcRes = await criarPedidoUnificado({
+      p_empresa_id: activeEmpresaId || null,
+      p_canal_origem: canalOrigem,
+      p_cliente_nome: clienteNome,
+      p_cliente_telefone: client?.telefone?.trim() || '',
+      p_endereco: enderecoCliente || 'Retirada / Painel interno',
+      p_bairro: bairroCliente,
+      p_itens: rpcItems,
+      p_taxa_entrega: delivery,
+      p_forma_pagamento: formaPagamento || 'nao_informado',
+      p_slug_vendedor: null,
+      p_vendedor_id: isSellerActor ? currentUser?.id || null : null,
+      p_observacoes: observacoes?.trim() || null,
+    });
 
-    let { error: itemsErr } = await supabase.from('pedido_itens').insert(itemsPayload);
-    if (
-      itemsErr &&
-      (String(itemsErr.code) === '42703' ||
-        String(itemsErr.code) === 'PGRST204' ||
-        String(itemsErr.message || '').toLowerCase().includes('variacao_id') ||
-        String(itemsErr.message || '').toLowerCase().includes('codigo_sku'))
-    ) {
-      const cleaned = itemsPayload.map((row) => {
-        const copy = { ...row };
-        delete copy.variacao_id;
-        delete copy.codigo_sku;
-        return copy;
-      });
-      const retryItems = await supabase.from('pedido_itens').insert(cleaned);
-      itemsErr = retryItems.error;
+    if (!rpcRes.ok || !rpcRes.data?.pedidoId) {
+      return {
+        ok: false,
+        error: rpcRes.error || {
+          code: 'NO_ORDER_ID',
+          message: 'Pedido não criado: falha ao chamar criar_pedido_unificado.',
+          details: null,
+          hint: null,
+        },
+      };
     }
-    if (itemsErr) {
-      return { ok: false, error: extractSupabaseError(itemsErr) };
-    }
+
+    const orderData = { id: rpcRes.data.pedidoId };
 
     // 3b. Abate estoque de variações (produto_variacoes) quando houver SKU/variação no item
     for (const line of resolvedItems) {

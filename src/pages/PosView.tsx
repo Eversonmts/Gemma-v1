@@ -24,6 +24,7 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
+import { criarPedidoUnificado } from '../services/orderService';
 import {
   cleanPhoneDigits,
   formatBRL,
@@ -561,86 +562,51 @@ export const PosView: React.FC<PosViewProps> = ({
       }
 
       const hoje = getHojeLocalISO();
-      const orderPayload: Record<string, any> = {
-        cliente_id: selectedClient?.id || null,
-        cliente_nome: clienteNomeFinal,
-        vendedor_id: currentUser?.id || null,
-        vendedor_nome: currentUser?.nome || null,
-        status: targetStatus,
-        origem: 'painel',
-        forma_pagamento: payMeta.dbMethod,
-        status_pagamento: targetStatus === 'entregue' ? 'pago' : 'aguardando',
-        valor_produtos: computedCart.valorProdutosLiquido,
-        taxa_entrega: computedCart.taxaEntrega,
-        valor_total: computedCart.totalFinal,
-        custo_total_produtos: custoTotal,
-        lucro_estimado: lucroEstimado,
-        data_entrega: hoje,
-        ...(targetStatus === 'entregue' ? { entregue_em: new Date().toISOString() } : {}),
-        observacoes: obsParts.join(' • '),
-        ...(empresaId ? { empresa_id: empresaId } : {}),
-      };
+      const isSellerActor = currentUser?.perfil === 'vendedor';
+      const canalOrigem = isSellerActor ? 'vendedor_painel' : 'painel_interno';
+      const enderecoCliente = selectedClient
+        ? formatFullAddressLine(selectedClient) || 'Retirada no balcão'
+        : 'Retirada no balcão';
 
-      let orderRes = await supabase
-        .from('pedidos')
-        .insert([orderPayload])
-        .select('id')
-        .single();
-
-      if (orderRes.error && isMissingColumnError(orderRes.error)) {
-        delete orderPayload.origem;
-        delete orderPayload.empresa_id;
-        delete orderPayload.entregue_em;
-        orderRes = await supabase
-          .from('pedidos')
-          .insert([orderPayload])
-          .select('id')
-          .single();
-      }
-
-      if (orderRes.error || !orderRes.data?.id) {
-        toast.error(orderRes.error?.message || 'Erro ao registrar a venda.');
-        return;
-      }
-
-      const pedidoId = String(orderRes.data.id);
-
-      const itemRows = computedCart.lines.map((line) => {
-        const effUnit =
-          line.item.quantidade > 0
-            ? roundMoney(line.lineFinalTotal / line.item.quantidade)
-            : line.item.unitPrice;
-        const varLabel = [line.item.variacao?.tamanho, line.item.variacao?.cor]
-          .filter(Boolean)
-          .join(' / ');
-        const fullName = varLabel
-          ? `${line.item.produto.nome} (${varLabel})`
-          : line.item.produto.nome;
-        return {
-          pedido_id: pedidoId,
+      const rpcRes = await criarPedidoUnificado({
+        p_empresa_id: empresaId || null,
+        p_canal_origem: canalOrigem,
+        p_cliente_nome: clienteNomeFinal,
+        p_cliente_telefone: selectedClient?.telefone?.trim() || '',
+        p_endereco: enderecoCliente,
+        p_bairro: selectedClient?.bairro?.trim() || null,
+        p_itens: computedCart.lines.map((line) => ({
           produto_id: line.item.produto.id,
-          produto_nome: fullName,
-          quantidade: line.item.quantidade,
-          preco_unitario_venda: effUnit,
-          preco_unitario_custo: Number(line.item.produto.preco_custo) || 0,
-          ...(line.item.variacao?.id ? { variacao_id: line.item.variacao.id } : {}),
-          ...(line.item.variacao?.codigo_sku
-            ? { codigo_sku: line.item.variacao.codigo_sku }
-            : {}),
-        };
+          quantidade: Math.max(1, Math.round(Number(line.item.quantidade) || 1)),
+        })),
+        p_taxa_entrega: computedCart.taxaEntrega,
+        p_forma_pagamento: payMeta.dbMethod,
+        p_slug_vendedor: null,
+        p_vendedor_id: isSellerActor ? currentUser?.id || null : null,
+        p_observacoes: obsParts.join(' • ') || null,
       });
 
-      let itemsRes = await supabase.from('pedido_itens').insert(itemRows);
-      if (itemsRes.error && isMissingColumnError(itemsRes.error)) {
-        const stripped = itemRows.map(
-          ({ variacao_id, codigo_sku, ...rest }: any) => rest
+      if (!rpcRes.ok || !rpcRes.data?.pedidoId) {
+        toast.error(
+          rpcRes.errorText ||
+            rpcRes.error?.message ||
+            'Erro ao registrar a venda via criar_pedido_unificado.'
         );
-        itemsRes = await supabase.from('pedido_itens').insert(stripped);
+        return;
       }
 
-      if (itemsRes.error) {
-        toast.error(itemsRes.error.message || 'Venda criada, mas erro ao gravar itens.');
-        return;
+      const pedidoId = rpcRes.data.pedidoId;
+
+      if (targetStatus === 'entregue') {
+        await supabase
+          .from('pedidos')
+          .update({
+            status: 'entregue',
+            status_pagamento: 'pago',
+            entregue_em: new Date().toISOString(),
+            data_entrega: hoje,
+          })
+          .eq('id', pedidoId);
       }
 
       if (targetStatus === 'entregue') {

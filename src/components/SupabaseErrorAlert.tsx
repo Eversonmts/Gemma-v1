@@ -5,16 +5,38 @@ import { isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 export interface SupabaseErrorState {
   message: string;
   details?: string | null;
+  hint?: string | null;
   status?: number | null;
   name?: string | null;
   code?: string | null;
+}
+
+function safeFormatErrorField(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  try {
+    const json = JSON.stringify(value);
+    return json && json !== '{}' ? json : null;
+  } catch {
+    return String(value);
+  }
 }
 
 export function extractSupabaseError(
   err: any,
   fallback = 'Erro na operação com o Supabase'
 ): SupabaseErrorState {
-  if (!err) return { message: fallback, details: null };
+  if (!err) return { message: fallback, details: null, hint: null };
+
+  if (typeof err === 'string') {
+    return { message: err.trim() || fallback, details: null, hint: null };
+  }
 
   const status =
     typeof err.status === 'number' && err.status > 0
@@ -22,22 +44,22 @@ export function extractSupabaseError(
       : typeof err.statusCode === 'number' && err.statusCode > 0
         ? err.statusCode
         : null;
-  const name = err.name ? String(err.name).trim() || null : null;
-  const code = err.code ? String(err.code).trim() || null : null;
-  const rawMessage = err.message
-    ? String(err.message)
-    : err.error_description
-      ? String(err.error_description)
-      : fallback;
-  const detailsParts = [
-    err.details ? String(err.details) : null,
-    err.hint ? String(err.hint) : null,
-  ].filter(Boolean);
+  const name = safeFormatErrorField(err.name);
+  const code = safeFormatErrorField(err.code);
+  const rawMessage =
+    safeFormatErrorField(err.message) ||
+    safeFormatErrorField(err.error_description) ||
+    safeFormatErrorField(err.error) ||
+    safeFormatErrorField(err) ||
+    fallback;
+  const details = safeFormatErrorField(err.details);
+  const hint = safeFormatErrorField(err.hint);
 
   if (isJwtExpiredError(err)) {
     return {
       message: rawMessage || SESSION_EXPIRED_MESSAGE,
-      details: detailsParts.length > 0 ? detailsParts.join(' • ') : SESSION_EXPIRED_MESSAGE,
+      details: details || SESSION_EXPIRED_MESSAGE,
+      hint,
       status,
       name,
       code,
@@ -46,7 +68,8 @@ export function extractSupabaseError(
 
   return {
     message: rawMessage,
-    details: detailsParts.length > 0 ? detailsParts.join(' • ') : null,
+    details,
+    hint,
     status,
     name,
     code,
@@ -90,6 +113,11 @@ export const SupabaseErrorAlert: React.FC<SupabaseErrorAlertProps> = ({ error, o
         {error.details && (
           <p className="text-xs text-rose-100 break-words">
             Detalhes: {error.details}
+          </p>
+        )}
+        {error.hint && (
+          <p className="text-xs text-rose-100 break-words">
+            Dica: {error.hint}
           </p>
         )}
       </div>

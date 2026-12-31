@@ -16,6 +16,7 @@ import {
   getActiveEmpresaSlug,
   getEmpresaCacheScope,
 } from './empresaTenant';
+import { criarPedidoUnificado } from '../services/orderService';
 
 export type WhatsAppTemplateKey =
   | 'aprovado'
@@ -125,6 +126,7 @@ export interface SellerChatLinkItem {
 }
 
 export interface PublicChatOrderPayload {
+  empresa_id?: string | null;
   empresa_slug?: string | null;
   atendimento_slug: string;
   cliente_nome: string;
@@ -135,6 +137,7 @@ export interface PublicChatOrderPayload {
   quantidade: number;
   taxa_entrega: number;
   forma_pagamento: PaymentMethod | 'nao_informado';
+  observacoes?: string | null;
 }
 
 export interface PublicChatCreatedOrderResult {
@@ -1366,88 +1369,53 @@ export async function fetchServerGeminiStatus(): Promise<boolean> {
 export async function callCriarPedidoChatPublico(
   input: PublicChatOrderPayload
 ): Promise<PublicChatApiResult<PublicChatCreatedOrderResult>> {
-  const cleanSlug = String(input.atendimento_slug || 'loja').trim() || 'loja';
-  const cleanEmpresaSlug = String(
-    input.empresa_slug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
-  )
-    .trim()
-    .toLowerCase();
+  const cleanSlug = String(input.atendimento_slug || '').trim();
+  const slugVendedor =
+    cleanSlug && cleanSlug.toLowerCase() !== 'loja' ? cleanSlug : null;
+  const empresaId = input.empresa_id ?? getActiveEmpresaId();
 
-  const baseFields = {
+  const rpcRes = await criarPedidoUnificado({
+    p_empresa_id: empresaId || null,
+    p_canal_origem: 'chat_publico',
     p_cliente_nome: input.cliente_nome.trim(),
     p_cliente_telefone: input.cliente_telefone.trim(),
     p_endereco: input.endereco.trim(),
-    p_bairro: input.bairro.trim(),
-    p_produto_id: input.produto_id,
-    p_quantidade: Math.max(1, Math.round(Number(input.quantidade) || 1)),
+    p_bairro: input.bairro.trim() || null,
+    p_itens: [
+      {
+        produto_id: input.produto_id,
+        quantidade: Math.max(1, Math.round(Number(input.quantidade) || 1)),
+      },
+    ],
     p_taxa_entrega: Math.max(0, Number(Number(input.taxa_entrega || 0).toFixed(2))),
     p_forma_pagamento: input.forma_pagamento || 'nao_informado',
-  };
+    p_slug_vendedor: slugVendedor,
+    p_vendedor_id: null,
+    p_observacoes: input.observacoes?.trim() || null,
+  });
 
-  // Sempre tenta primeiro as assinaturas multiempresa com p_empresa_slug
-  const candidates: Array<Record<string, unknown>> = [
-    { p_empresa_slug: cleanEmpresaSlug, p_vendedor_slug: cleanSlug, ...baseFields },
-    { p_empresa_slug: cleanEmpresaSlug, p_slug: cleanSlug, ...baseFields },
-    { p_empresa_slug: cleanEmpresaSlug, p_atendimento_slug: cleanSlug, ...baseFields },
-    { p_empresa_slug: cleanEmpresaSlug, p_slug_atendimento: cleanSlug, ...baseFields },
-    // Fallback de assinatura legada enquanto o SQL não é atualizado
-    { p_vendedor_slug: cleanSlug, ...baseFields },
-    { p_slug: cleanSlug, ...baseFields },
-    { p_atendimento_slug: cleanSlug, ...baseFields },
-    { p_slug_atendimento: cleanSlug, ...baseFields },
-  ];
-
-  let lastError: any = null;
-
-  for (const args of candidates) {
-    const { data, error } = await supabase.rpc('criar_pedido_chat_publico', args);
-    if (!error) {
-      const obj =
-        data && typeof data === 'object' && !Array.isArray(data)
-          ? (data as Record<string, unknown>)
-          : Array.isArray(data) && data[0] && typeof data[0] === 'object'
-          ? (data[0] as Record<string, unknown>)
-          : null;
-
-      return {
-        ok: true,
-        data: {
-          pedido_id:
-            typeof data === 'string'
-              ? data
-              : obj
-              ? String(obj.pedido_id || obj.id || '') || null
-              : null,
-          vendedor_nome: obj?.vendedor_nome ? String(obj.vendedor_nome) : null,
-          valor_produtos:
-            obj?.valor_produtos !== undefined ? Number(obj.valor_produtos) : undefined,
-          taxa_entrega:
-            obj?.taxa_entrega !== undefined ? Number(obj.taxa_entrega) : undefined,
-          valor_total:
-            obj?.valor_total !== undefined ? Number(obj.valor_total) : undefined,
-          raw: data,
-        },
-      };
-    }
-
-    lastError = error;
-    const errMsg = String(error.message || '');
-    const isSignatureMismatch =
-      error.code === 'PGRST202' ||
-      errMsg.includes('Could not find the function') ||
-      errMsg.includes('schema cache');
-
-    if (!isSignatureMismatch) {
-      return { ok: false, error: extractSupabaseError(error) };
-    }
+  if (!rpcRes.ok || !rpcRes.data) {
+    return {
+      ok: false,
+      error:
+        rpcRes.error ||
+        extractSupabaseError(
+          null,
+          'Não foi possível registrar o pedido via criar_pedido_unificado.'
+        ),
+    };
   }
 
   return {
-    ok: false,
-    error: extractSupabaseError(
-      lastError,
-      'Não foi possível registrar o pedido via criar_pedido_chat_publico.'
-    ),
+    ok: true,
+    data: {
+      pedido_id: rpcRes.data.pedidoId || null,
+      vendedor_nome: rpcRes.data.vendedorNome || null,
+      valor_produtos: rpcRes.data.valorProdutos,
+      taxa_entrega: rpcRes.data.taxaEntrega,
+      valor_total: rpcRes.data.valorTotal,
+      raw: rpcRes.data.raw,
+    },
   };
 }
 

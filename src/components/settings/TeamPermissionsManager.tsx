@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  Copy,
   History,
   KeyRound,
+  Link2,
   Lock,
   Mail,
   Pencil,
@@ -21,6 +23,10 @@ import {
 import toast from 'react-hot-toast';
 import { TeamRole, UsuarioEquipe } from '../../types/gema';
 import { useEmpresaAtiva } from '../../contexts/EmpresaContext';
+import {
+  buildMemberOrderChatUrl,
+  buildStoreOrderChatUrl,
+} from '../../services/orderService';
 import {
   AccessStatus,
   buildEmptyPermissions,
@@ -90,6 +96,22 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
   const [overviewWarning, setOverviewWarning] = useState<string | null>(null);
   const [auditWarning, setAuditWarning] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+
+  const generalOrderLink = useMemo(() => buildStoreOrderChatUrl(), []);
+
+  const handleCopyLink = async (key: string, url: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLinkKey(key);
+      toast.success(`Link de ${label} copiado!`);
+      window.setTimeout(() => {
+        setCopiedLinkKey((curr) => (curr === key ? null : curr));
+      }, 2200);
+    } catch {
+      toast.error('Não foi possível copiar o link.');
+    }
+  };
 
   // Tela dedicada de edição de permissões
   const [permTarget, setPermTarget] = useState<TeamMemberFull | null>(null);
@@ -565,13 +587,33 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
       {/* SUB-ABA: FUNCIONÁRIOS */}
       {subTab === 'funcionarios' && (
         <div className="space-y-3">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por nome, e-mail ou cargo..."
-            className="w-full sm:max-w-sm h-10 px-3.5 rounded-xl bg-surface border border-border text-sm text-ink outline-none focus:border-primary"
-          />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar por nome, e-mail ou cargo..."
+              className="w-full sm:max-w-sm h-10 px-3.5 rounded-xl bg-surface border border-border text-sm text-ink outline-none focus:border-primary"
+            />
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-2 border border-border min-w-0">
+              <Link2 className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="text-[11px] font-mono text-muted truncate max-w-[220px]">
+                {generalOrderLink}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleCopyLink('loja', generalOrderLink, 'da loja')}
+              >
+                {copiedLinkKey === 'loja' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedLinkKey === 'loja' ? 'Copiado' : 'Link geral'}
+              </Button>
+            </div>
+          </div>
 
           <div className="space-y-2.5">
             {loading ? (
@@ -629,6 +671,30 @@ export const TeamPermissionsManager: React.FC<TeamPermissionsManagerProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {(() => {
+                        const memberUrl = buildMemberOrderChatUrl({
+                          id: m.id,
+                          nome: m.nome,
+                        });
+                        const isCopied = copiedLinkKey === m.id;
+                        return (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            title={memberUrl}
+                            onClick={() =>
+                              void handleCopyLink(m.id, memberUrl, m.nome || 'membro')
+                            }
+                          >
+                            {isCopied ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {isCopied ? 'Copiado' : 'Copiar link'}
+                          </Button>
+                        );
+                      })()}
                       <Button variant="secondary" size="sm" onClick={() => openEditMember(m)}>
                         <Pencil className="w-3.5 h-3.5" />
                         Editar

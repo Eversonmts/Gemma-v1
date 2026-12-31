@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Edit2,
   Eye,
   EyeOff,
@@ -19,6 +21,10 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { EQUIPE_PROFILE_COLUMNS } from '../lib/authProfile';
+import {
+  buildMemberOrderChatUrl,
+  buildStoreOrderChatUrl,
+} from '../services/orderService';
 import {
   completeTeamMemberWithoutAuthSignUp,
   createSellerOrDriverDirect,
@@ -208,6 +214,20 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
   const [loadingTeam, setLoadingTeam] = useState(false);
   const [teamError, setTeamError] = useState<SupabaseErrorState | null>(null);
   const [savingMember, setSavingMember] = useState(false);
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+
+  const handleCopyMemberLink = async (key: string, url: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLinkKey(key);
+      toast.success(`Link de ${label} copiado!`);
+      window.setTimeout(() => {
+        setCopiedLinkKey((curr) => (curr === key ? null : curr));
+      }, 2200);
+    } catch {
+      toast.error('Não foi possível copiar o link.');
+    }
+  };
 
   const [auditMember, setAuditMember] = useState<UsuarioEquipe | null>(null);
   const [auditLogs, setAuditLogs] = useState<HistoricoAuditoria[]>([]);
@@ -1232,6 +1252,34 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
           </Button>
         </div>
 
+        <div className="px-3 py-2 rounded-xl border border-border bg-surface-2/60 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-ink">Link geral da loja (/pedido)</p>
+            <p className="text-[10px] font-mono text-muted truncate">
+              {buildStoreOrderChatUrl()}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              void handleCopyMemberLink('loja', buildStoreOrderChatUrl(), 'da loja')
+            }
+            className="h-7 px-2.5 rounded-lg border border-border bg-surface hover:bg-surface-2 text-[11px] font-semibold text-ink inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            {copiedLinkKey === 'loja' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                Copiado
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 text-primary" />
+                Copiar link
+              </>
+            )}
+          </button>
+        </div>
+
         {loadingTeam ? (
           <SkeletonBlock className="h-16 w-full rounded-2xl" />
         ) : teamUsers.length === 0 ? (
@@ -1268,6 +1316,28 @@ export const TeamManagementPanel: React.FC<TeamManagementPanelProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {(() => {
+                      const memberUrl = buildMemberOrderChatUrl(u);
+                      const isCopied = copiedLinkKey === u.id;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyMemberLink(u.id, memberUrl, u.nome || 'membro')
+                          }
+                          title={memberUrl}
+                          className="h-8 px-2.5 rounded-xl border border-border bg-surface text-ink text-[11px] font-semibold hover:bg-surface-2 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {isCopied ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-primary" />
+                          )}
+                          {isCopied ? 'Copiado' : 'Copiar link'}
+                        </button>
+                      );
+                    })()}
+
                     <button
                       type="button"
                       onClick={() => loadAuditForMember(u)}

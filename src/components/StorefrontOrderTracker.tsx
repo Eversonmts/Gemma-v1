@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  MessageCircle,
   Package,
   Pencil,
   Phone,
@@ -16,10 +17,10 @@ import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { COMMON_CITIES, formatarDataBR, formatBRL } from '../lib/format';
 import { useBodyScrollLock } from '../lib/scrollLock';
+import { lookupCustomerOrder } from '../lib/orderLookupApi';
 import {
   atualizarEnderecoClienteLoja,
   BRAZIL_UFS,
-  buscarClienteBasicoLoja,
   formatBrazilianWhatsAppMask,
   formatClientFullAddress,
   formatSaoPauloTime,
@@ -31,6 +32,43 @@ import {
   TrackedOrder,
 } from '../lib/storefrontTracking';
 import { LiveDeliveryMap } from './LiveDeliveryMap';
+import {
+  extractSupabaseError,
+  SupabaseErrorAlert,
+  SupabaseErrorState,
+} from './SupabaseErrorAlert';
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  pix: 'Pix',
+  dinheiro: 'Dinheiro',
+  cartao: 'Cartão',
+  cartao_credito: 'Cartão de Crédito',
+  cartao_debito: 'Cartão de Débito',
+  debito: 'Débito',
+  credito: 'Crédito',
+  fiado: 'Fiado / A prazo',
+  crediario: 'Crediário',
+  nao_informado: 'A definir',
+};
+
+function formatPaymentMethodLabel(raw?: string | null): string {
+  const key = String(raw || '').trim().toLowerCase();
+  if (!key) return 'A definir';
+  if (PAYMENT_METHOD_LABELS[key]) return PAYMENT_METHOD_LABELS[key];
+  return key.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function matchesOrderRef(order: TrackedOrder, target?: string | null): boolean {
+  const cleanTarget = String(target || '').trim().replace(/^#+/, '').toLowerCase();
+  if (!cleanTarget) return false;
+  const pid = String(order.pedido_id || '').trim().toLowerCase();
+  const code = String(order.codigo_curto || '').trim().replace(/^#+/, '').toLowerCase();
+  return (
+    pid === cleanTarget ||
+    (Boolean(code) && code === cleanTarget) ||
+    (cleanTarget.length >= 8 && pid.startsWith(cleanTarget))
+  );
+}
 
 interface StorefrontOrderTrackerProps {
   open: boolean;
@@ -41,6 +79,8 @@ interface StorefrontOrderTrackerProps {
   telefone: string;
   clienteNome?: string;
   initialClient?: IdentifiedStorefrontClient | null;
+  highlightedOrderId?: string | null;
+  whatsappHref?: string | null;
   onClientUpdated?: (client: IdentifiedStorefrontClient) => void;
 }
 
@@ -55,6 +95,8 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   telefone,
   clienteNome,
   initialClient = null,
+  highlightedOrderId = null,
+  whatsappHref = null,
   onClientUpdated,
 }) => {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
@@ -64,7 +106,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [servidorAgora, setServidorAgora] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<SupabaseErrorState | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   // Estado do modal "Editar endereço"
@@ -77,7 +119,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   const [editReferencia, setEditReferencia] = useState('');
   const [editObservacao, setEditObservacao] = useState('');
   const [savingAddress, setSavingAddress] = useState(false);
-  const [addressError, setAddressError] = useState<string | null>(null);
+  const [addressError, setAddressError] = useState<SupabaseErrorState | null>(null);
 
   useBodyScrollLock(open);
 
@@ -101,39 +143,98 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       else setRefreshing(true);
 
       try {
-        const [res, cli] = await Promise.all([
-          rastrearPedidosPorTelefone(empresaSlug, normalizedPhone),
-          buscarClienteBasicoLoja(empresaId, normalizedPhone),
-        ]);
-        if (cli) {
-          setClientData(cli);
-        }
+        const res = await rastrearPedidosPorTelefone(empresaSlug, normalizedPhone);
         if (res.error) {
           if (!isBackground) {
-            setErrorMsg(
-              res.error?.message ||
-                'Não foi possível consultar seus pedidos agora.'
-            );
+            setErrorState(extractSupabaseError(res.error));
           }
           return;
         }
-        setErrorMsg(null);
-        setOrders(res.orders);
+        setErrorState(null);
+
+        const scopedOrders = res.orders.filter(
+          (o) => !empresaId || !o.empresa_id || o.empresa_id === empresaId
+        );
+
+        let mergedOrders = scopedOrders;
+
+        // Fallback seguro via endpoint server-side quando o pedido recém-criado ainda não retornou na RPC
+        if (
+          highlightedOrderId &&
+          !mergedOrders.some((o) => matchesOrderRef(o, highlightedOrderId))
+        ) {
+          const lookupRes = await lookupCustomerOrder({
+            empresaSlug,
+            telefone: normalizedPhone,
+            numeroPedido: highlightedOrderId,
+          });
+          if (lookupRes.ok && lookupRes.encontrado && lookupRes.pedido) {
+            const p = lookupRes.pedido;
+            const fallbackOrder: TrackedOrder = {
+              id: p.numero_pedido || highlightedOrderId,
+              pedido_id: p.numero_pedido || highlightedOrderId,
+              codigo_curto: p.numero_pedido || null,
+              cliente_nome: clientData?.nome || clienteNome || 'Cliente',
+              status: p.status || 'analise',
+              criado_em: p.data_compra || null,
+              created_at: p.data_compra || null,
+              data_entrega: p.data_prevista_entrega || null,
+              taxa_entrega: Math.max(0, Number(p.taxa_entrega || 0)),
+              valor_produtos: Number(p.valor_produtos || 0),
+              valor_total: Math.max(0, Number(p.valor_total || 0)),
+              itens_resumo: null,
+              quantidade_total: p.itens.reduce((sum, it) => sum + (it.quantidade || 1), 0),
+              itens: p.itens.map((it) => ({
+                nome: it.nome,
+                quantidade: it.quantidade,
+              })),
+              em_rota: p.status_visual === 'em_rota',
+              lat: null,
+              lng: null,
+              precisao_m: null,
+              posicao_atualizada_em: null,
+              servidor_agora: null,
+              idade_segundos: null,
+              empresa_id: empresaId || null,
+              forma_pagamento: null,
+              status_pagamento: null,
+            };
+            mergedOrders = [fallbackOrder, ...mergedOrders];
+          }
+        }
+
+        if (highlightedOrderId) {
+          mergedOrders = [...mergedOrders].sort((a, b) => {
+            const aMatch = matchesOrderRef(a, highlightedOrderId) ? 1 : 0;
+            const bMatch = matchesOrderRef(b, highlightedOrderId) ? 1 : 0;
+            return bMatch - aMatch;
+          });
+        }
+
+        setOrders(mergedOrders);
         const serverTs =
-          res.orders.find((o) => Boolean(o.servidor_agora))?.servidor_agora || null;
+          mergedOrders.find((o) => Boolean(o.servidor_agora))?.servidor_agora || null;
         if (serverTs) {
           setServidorAgora(serverTs);
         }
-      } catch {
+      } catch (err: any) {
         if (!isBackground) {
-          setErrorMsg('Erro de conexão ao consultar seus pedidos.');
+          setErrorState(extractSupabaseError(err));
         }
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [open, empresaId, empresaSlug, normalizedPhone]
+    [
+      open,
+      empresaId,
+      empresaSlug,
+      normalizedPhone,
+      highlightedOrderId,
+      clientData?.nome,
+      clienteNome,
+    ]
   );
 
   // Carrega ao abrir e rola para o topo
@@ -217,7 +318,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     setAddressError(null);
 
     if (!editRua.trim() || !editNumero.trim() || !editBairro.trim() || !editCidade.trim()) {
-      setAddressError('Preencha Rua/Logradouro, Número, Bairro e Cidade.');
+      setAddressError({
+        message: 'Preencha Rua/Logradouro, Número, Bairro e Cidade.',
+        details: null,
+      });
       return;
     }
 
@@ -243,7 +347,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       if (!result.ok || !result.client) {
         const msg =
           result.error || 'Não foi possível salvar o novo endereço agora.';
-        setAddressError(msg);
+        setAddressError(
+          result.rawError
+            ? extractSupabaseError(result.rawError)
+            : { message: msg, details: null }
+        );
         toast.error(msg);
         return;
       }
@@ -253,9 +361,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       setIsAddressModalOpen(false);
       toast.success('Endereço atualizado com sucesso!');
       await loadOrders(true);
-    } catch {
-      setAddressError('Erro de conexão ao salvar o endereço.');
-      toast.error('Erro de conexão ao salvar o endereço.');
+    } catch (err: any) {
+      const extracted = extractSupabaseError(err);
+      setAddressError(extracted);
+      toast.error(extracted.message || 'Erro de conexão ao salvar o endereço.');
     } finally {
       setSavingAddress(false);
     }
@@ -325,10 +434,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           )}
         </div>
 
-        {errorMsg && (
-          <div className="p-3 rounded-2xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold">
-            {errorMsg}
-          </div>
+        {errorState && (
+          <SupabaseErrorAlert
+            error={errorState}
+            onDismiss={() => setErrorState(null)}
+          />
         )}
 
         {loading ? (
@@ -423,10 +533,16 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         Number((order.valor_total - order.taxa_entrega).toFixed(2))
                       );
 
+              const isHighlighted = matchesOrderRef(order, highlightedOrderId);
+
               return (
                 <article
                   key={order.pedido_id}
-                  className="bg-white border border-[#EAE5DC] rounded-3xl p-4 sm:p-5 space-y-3.5 shadow-[0_2px_12px_rgba(31,36,33,0.05)]"
+                  className={`bg-white border rounded-3xl p-4 sm:p-5 space-y-3.5 shadow-[0_2px_12px_rgba(31,36,33,0.05)] ${
+                    isHighlighted
+                      ? 'border-emerald-500 ring-2 ring-emerald-200/80'
+                      : 'border-[#EAE5DC]'
+                  }`}
                 >
                   {/* Cabeçalho do pedido */}
                   <div className="flex items-start justify-between gap-2">
@@ -435,6 +551,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                         <span className="text-xs font-mono font-extrabold text-[#3B184B] bg-[#F4EEF8] px-2 py-0.5 rounded-md">
                           {displayCode}
                         </span>
+                        {isHighlighted && (
+                          <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
+                            Pedido recente
+                          </span>
+                        )}
                         {(order.criado_em || order.created_at) && (
                           <span className="text-[11px] text-[#5C645E]">
                             {formatarDataBR(order.criado_em || order.created_at)}
@@ -650,6 +771,12 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                           {formatBRL(order.taxa_entrega)}
                         </span>
                       </div>
+                      <div className="flex items-center justify-between gap-2 text-[#5C645E]">
+                        <span>Forma de pagamento</span>
+                        <span className="font-semibold text-[#1F2421]">
+                          {formatPaymentMethodLabel(order.forma_pagamento)}
+                        </span>
+                      </div>
                       <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[#DFD8CC]">
                         <span className="font-extrabold text-[#1F2421]">
                           Total do pedido
@@ -667,9 +794,34 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       <span>Pedido entregue com sucesso!</span>
                     </div>
                   )}
+
+                  {whatsappHref && isHighlighted && (
+                    <a
+                      href={whatsappHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full h-10 px-3.5 rounded-xl border border-[#00A884]/40 bg-white hover:bg-emerald-50 text-[#075E54] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <MessageCircle className="w-4 h-4 text-[#00A884]" />
+                      <span>Enviar no WhatsApp da Loja</span>
+                    </a>
+                  )}
                 </article>
               );
             })}
+
+            {whatsappHref &&
+              !orders.some((o) => matchesOrderRef(o, highlightedOrderId)) && (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-10 px-3.5 rounded-xl border border-[#00A884]/40 bg-white hover:bg-emerald-50 text-[#075E54] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4 text-[#00A884]" />
+                  <span>Enviar no WhatsApp da Loja</span>
+                </a>
+              )}
           </div>
         )}
       </main>
@@ -712,9 +864,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               className="p-5 space-y-3.5 overflow-y-auto"
             >
               {addressError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-                  {addressError}
-                </div>
+                <SupabaseErrorAlert
+                  error={addressError}
+                  onDismiss={() => setAddressError(null)}
+                />
               )}
 
               <div className="grid grid-cols-12 gap-2.5">
