@@ -357,6 +357,10 @@ export interface RevendaPagamento {
 
 export interface CreatedOrderSummary {
   orderId: string;
+  empresaId?: string | null;
+  status?: OrderStatus | null;
+  codigoCurto?: string | null;
+  trackingToken?: string | null;
   clienteNome: string;
   telefone: string | null;
   itensLista: string;

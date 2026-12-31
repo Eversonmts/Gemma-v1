@@ -805,19 +805,14 @@ export function renderOrderWhatsAppMessage(
     '{observacoes}': observacoes,
   };
 
-  let rendered = Object.entries(vars).reduce(
-    (acc, [token, val]) => acc.split(token).join(val),
-    template || ''
-  );
-
-  // Remove eventual linha vazia caso o link ainda não tenha sido gerado
-  if (!linkAcompanhamento) {
-    rendered = rendered
-      .replace(/\n\*Acompanhe[^:\n]*:\*\s*$/gm, '')
-      .replace(/\s*Acompanhe aqui:\s*$/gm, '');
-  }
-
-  return rendered.trim();
+  return Object.entries(vars)
+    .reduce((acc, [token, val]) => {
+      if (token === '{{link_acompanhamento}}' && !val) {
+        return acc;
+      }
+      return acc.split(token).join(val);
+    }, template || '')
+    .trim();
 }
 
 function normalizeRegionText(value: string): string {

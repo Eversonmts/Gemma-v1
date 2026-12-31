@@ -44,6 +44,8 @@ export interface CriarPedidoUnificadoData {
   valorTotal?: number;
   vendedorNome?: string | null;
   telefoneNormalizado?: string | null;
+  codigoCurto?: string | null;
+  trackingToken?: string | null;
   raw: unknown;
 }
 
@@ -169,6 +171,8 @@ function parseCreatedOrderPayload(raw: unknown): CriarPedidoUnificadoData {
     telefoneNormalizado: obj?.telefone_normalizado
       ? String(obj.telefone_normalizado)
       : null,
+    codigoCurto: obj?.codigo_curto ? String(obj.codigo_curto) : null,
+    trackingToken: obj?.tracking_token ? String(obj.tracking_token) : null,
     raw,
   };
 }

@@ -423,6 +423,8 @@ export async function createOrderWithInventoryAndFiado(
       financeWarning,
       summary: {
         orderId: orderData.id,
+        empresaId: activeEmpresaId || null,
+        status: 'pendente',
         clienteNome,
         telefone: client?.telefone || null,
         itensLista,

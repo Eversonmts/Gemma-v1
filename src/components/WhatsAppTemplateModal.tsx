@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Check, Copy, Link2, MessageCircle, Phone, Save } from 'lucide-react';
-import { buildWhatsAppUrl } from '../lib/format';
+import { Check, Copy, Link2, MessageCircle, MessageSquare, Phone, Save } from 'lucide-react';
+import { buildSmsUrl, buildWhatsAppUrl } from '../lib/format';
 import {
   DEFAULT_WA_TEMPLATES,
   renderOrderWhatsAppMessage,
@@ -221,12 +221,19 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setTimeout(() => setSavedDefaultOk(false), 2500);
   };
 
-  // Resolve quaisquer variáveis inseridas manualmente na pré-visualização antes de gerar URL do WhatsApp
+  // Resolve quaisquer variáveis inseridas manualmente na pré-visualização antes de gerar URL do WhatsApp/SMS
   const resolvedMessage = renderOrderWhatsAppMessage(messageText, order, {
     codigoCurto: trackingCode || deriveOrderShortCode(order),
     trackingUrl,
   });
-  const waUrl = buildWhatsAppUrl(phoneInput, resolvedMessage);
+  const hasUnresolvedTrackingPlaceholder =
+    resolvedMessage.includes('{{link_acompanhamento}}');
+  const waUrl = hasUnresolvedTrackingPlaceholder
+    ? null
+    : buildWhatsAppUrl(phoneInput, resolvedMessage);
+  const smsUrl = hasUnresolvedTrackingPlaceholder
+    ? null
+    : buildSmsUrl(phoneInput, resolvedMessage);
 
   return (
     <ModalShell
@@ -366,25 +373,57 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
           />
         </div>
 
-        {/* Actions */}
+        {/* Explicit warning if {{link_acompanhamento}} cannot be resolved yet */}
+        {hasUnresolvedTrackingPlaceholder && !trackingLoading && (
+          <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-xs text-amber-900 dark:text-amber-200">
+            <strong>Atenção:</strong> o link individual de acompanhamento ainda não pôde ser gerado para este pedido, portanto o envio está bloqueado para não disparar <code>{'{{link_acompanhamento}}'}</code> em branco. Verifique o erro acima ou aplique a migration SQL de rastreio.
+          </div>
+        )}
+
+        {/* Actions: WhatsApp + SMS */}
         <div className="flex flex-col gap-2 pt-1">
-          {waUrl ? (
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onClose}
-              className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+          {hasUnresolvedTrackingPlaceholder ? (
+            <button
+              type="button"
+              disabled
+              className="w-full min-h-[42px] px-4 rounded-xl bg-surface-2 border border-border text-muted text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-not-allowed"
             >
-              <span>📤 Enviar no WhatsApp</span>
-            </a>
+              {trackingLoading
+                ? 'Gerando link individual de acompanhamento...'
+                : 'Link individual obrigatório para enviar esta mensagem'}
+            </button>
+          ) : waUrl || smsUrl ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {waUrl && (
+                <a
+                  href={waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={onClose}
+                  className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>Enviar no WhatsApp</span>
+                </a>
+              )}
+              {smsUrl && (
+                <a
+                  href={smsUrl}
+                  onClick={onClose}
+                  className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span>Enviar por SMS</span>
+                </a>
+              )}
+            </div>
           ) : (
             <button
               type="button"
               disabled
               className="w-full min-h-[42px] px-4 rounded-xl bg-surface-2 border border-border text-muted text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-not-allowed"
             >
-              Informe o telefone para enviar no WhatsApp
+              Informe o telefone para enviar no WhatsApp ou SMS
             </button>
           )}
 

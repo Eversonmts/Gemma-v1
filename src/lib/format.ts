@@ -193,6 +193,13 @@ export function buildWhatsAppUrl(phone: string | null | undefined, message?: str
   return `https://wa.me/${full}${query}`;
 }
 
+export function buildSmsUrl(phone: string | null | undefined, message?: string): string | null {
+  const digits = cleanPhoneDigits(phone);
+  if (!digits) return null;
+  const query = message ? `?body=${encodeURIComponent(message)}` : '';
+  return `sms:${digits}${query}`;
+}
+
 export function buildOrderConfirmedWhatsAppUrl(params: {
   telefone: string | null | undefined;
   clienteNome: string;

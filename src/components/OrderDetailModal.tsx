@@ -186,6 +186,32 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     setTrackingLinkError(null);
   }, [order?.id, order?.status_pagamento, order?.forma_pagamento, order?.valor_pago, order?.valor_total]);
 
+  // Garante e preenche imediatamente o link individual de acompanhamento ao abrir o pedido (qualquer status)
+  useEffect(() => {
+    if (!order) return;
+    let active = true;
+    setTrackingLinkLoading(true);
+    setTrackingLinkError(null);
+
+    ensureOrderTrackingToken(order)
+      .then((res) => {
+        if (!active) return;
+        if (!res.ok || !res.trackingUrl) {
+          setTrackingLinkUrl(null);
+          if (res.error) setTrackingLinkError(res.error);
+          return;
+        }
+        setTrackingLinkUrl(res.trackingUrl);
+      })
+      .finally(() => {
+        if (active) setTrackingLinkLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [order?.id, order?.empresa_id, order?.tracking_token]);
+
   // Busca valor real conciliado em movimentacoes_financeiras filtrado pelo empresa_id do pedido
   useEffect(() => {
     if (!order) return;
