@@ -1354,7 +1354,7 @@ export async function fetchPublicChatContext(
 
 export async function fetchServerGeminiStatus(): Promise<boolean> {
   try {
-    const res = await fetch('/api/gemini/status');
+    const res = await fetch('/api/gemini/status', { cache: 'no-store' });
     if (!res.ok) return false;
     const data = await res.json();
     return Boolean(data?.configured);

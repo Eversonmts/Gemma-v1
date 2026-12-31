@@ -46,6 +46,8 @@ import {
   TaxaEntregaBairro,
 } from '../lib/publicChatApi';
 import { submitPublicStorefrontOrder } from '../lib/storefrontApi';
+import { applyStorePwaHead } from '../lib/pwaTenant';
+import { saveStorefrontPhone } from '../lib/storefrontTracking';
 import { PaymentMethod, Produto } from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 
@@ -257,10 +259,47 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const conversaRef = useRef<ChatConversa | null>(null);
+  const redirectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     conversaRef.current = conversa;
   }, [conversa]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const targetStoreSlug = useMemo(() => {
+    const raw =
+      (empresaSlug && empresaSlug.trim()) ||
+      (atendimentoSlug && atendimentoSlug.trim().toLowerCase() !== 'loja'
+        ? atendimentoSlug.trim()
+        : '');
+    return raw.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
+  }, [empresaSlug, atendimentoSlug]);
+
+  // Aplica manifest, título, ícone e cor da loja ativa também no Pedido Rápido
+  useEffect(() => {
+    if (embedded || typeof document === 'undefined') return;
+    if (!targetStoreSlug && !storeEmpresaId && !config.nome_exibicao) return;
+    applyStorePwaHead({
+      slug: targetStoreSlug || null,
+      empresaId: storeEmpresaId,
+      name: config.nome_exibicao || 'Atendimento Online',
+      logoUrl: config.foto_perfil_url,
+      themeColor: '#075E54',
+    });
+  }, [
+    embedded,
+    targetStoreSlug,
+    storeEmpresaId,
+    config.nome_exibicao,
+    config.foto_perfil_url,
+  ]);
 
   // Fuse mobile browser status/top bar color with WhatsApp #075E54 in public mode
   useEffect(() => {
@@ -1121,9 +1160,28 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
     appendMessage(
       'assistant',
-      `Pedido recebido com sucesso! 🎉 Ele já foi encaminhado para análise e em breve nossa equipe confirma com você.`
+      targetStoreSlug && !embedded
+        ? `Pedido recebido com sucesso! 🎉 Abrindo a loja para você acompanhar seu pedido...`
+        : `Pedido recebido com sucesso! 🎉 Ele já foi encaminhado para análise e em breve nossa equipe confirma com você.`
     );
     setGuidedStep('concluido');
+
+    const savedPhoneDigits = cleanPhoneDigits(cleanTel);
+    if (savedPhoneDigits && (targetStoreSlug || storeEmpresaId)) {
+      saveStorefrontPhone(targetStoreSlug || storeEmpresaId || '', savedPhoneDigits);
+    }
+
+    if (!embedded && targetStoreSlug && orderRes.data.pedidoId) {
+      const nextUrl = `/loja/${encodeURIComponent(targetStoreSlug)}?pedido=${encodeURIComponent(
+        orderRes.data.pedidoId
+      )}${savedPhoneDigits ? `&tel=${encodeURIComponent(savedPhoneDigits)}` : ''}`;
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+      redirectTimerRef.current = window.setTimeout(() => {
+        window.location.assign(nextUrl);
+      }, 900);
+    }
   };
 
   const contactDigits = cleanPhoneDigits(
@@ -2079,7 +2137,24 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                     </p>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+                    {!embedded && targetStoreSlug && confirmedOrder.pedido_id && (
+                      <a
+                        href={`/loja/${encodeURIComponent(targetStoreSlug)}?pedido=${encodeURIComponent(
+                          confirmedOrder.pedido_id
+                        )}${
+                          cleanPhoneDigits(confirmedOrder.cliente_telefone)
+                            ? `&tel=${encodeURIComponent(
+                                cleanPhoneDigits(confirmedOrder.cliente_telefone)
+                              )}`
+                            : ''
+                        }`}
+                        className="flex-1 h-10 px-3 rounded-xl bg-[#075E54] hover:bg-[#054c44] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <ShoppingBag className="w-4 h-4" />
+                        Ver pedido na loja
+                      </a>
+                    )}
                     {whatsappUrl && (
                       <a
                         href={whatsappUrl}

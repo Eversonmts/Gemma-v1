@@ -69,7 +69,7 @@ export function resolveUrlEmpresaHostname(): string | null {
 }
 
 /**
- * Extrai o slug da loja a partir do caminho /lojavirtual/<slug>.
+ * Extrai o slug da loja a partir do caminho /loja/<slug> ou /lojavirtual/<slug>.
  */
 export function resolveStorefrontPathSlug(pathname?: string | null): string | null {
   try {
@@ -79,7 +79,7 @@ export function resolveStorefrontPathSlug(pathname?: string | null): string | nu
         : typeof window !== 'undefined'
           ? window.location.pathname || ''
           : '';
-    const match = /^\/lojavirtual\/([^/?#]+)/i.exec(rawPath.trim());
+    const match = /^\/(?:loja|lojavirtual)\/([^/?#]+)/i.exec(rawPath.trim());
     if (!match?.[1]) return null;
     const slug = sanitizeSlug(decodeURIComponent(match[1]));
     return slug || null;

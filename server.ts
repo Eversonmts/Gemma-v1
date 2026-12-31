@@ -134,7 +134,11 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const GEMINI_MISSING_KEY_ERROR =
+    'GEMINI_API_KEY não configurada no ambiente do servidor. Configure GEMINI_API_KEY nos Secrets/Environment do servidor.';
+
   app.get('/api/gemini/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
   });
 
@@ -196,22 +200,33 @@ async function startServer() {
     }
 
     const reqPath = String(req.path || '/');
-    const pathMatch = /^\/lojavirtual\/([^/?#]+)/i.exec(reqPath);
+    const pathMatch = /^\/(?:loja|lojavirtual)\/([^/?#]+)/i.exec(reqPath);
     const pathSlug = pathMatch?.[1]
       ? sanitizeSlugServer(decodeURIComponent(pathMatch[1]))
       : '';
     const isStorefrontPath =
-      reqPath === '/lojavirtual' || reqPath.startsWith('/lojavirtual/');
-    const isTenantRoot = !isIgnoredHost && (reqPath === '/' || reqPath === '');
+      reqPath === '/loja' ||
+      reqPath.startsWith('/loja/') ||
+      reqPath === '/lojavirtual' ||
+      reqPath.startsWith('/lojavirtual/');
+    const hasPublicChatQuery = Boolean(
+      String(req.query?.atendimento || '').trim() ||
+        String(req.query?.loja || '').trim()
+    );
+    const isTenantRoot =
+      !isIgnoredHost && (reqPath === '/' || reqPath === '');
+    const isPublicChatRoot =
+      (reqPath === '/' || reqPath === '') && hasPublicChatQuery;
 
-    if (!isStorefrontPath && !isTenantRoot) return null;
+    if (!isStorefrontPath && !isTenantRoot && !isPublicChatRoot) return null;
 
     const querySlug = sanitizeSlugServer(
       String(
         req.query?.empresa ||
           req.query?.tenant ||
           req.query?.store ||
-          (req.query?.loja !== 'loja' ? req.query?.loja || '' : '')
+          (req.query?.loja !== 'loja' ? req.query?.loja || '' : '') ||
+          (req.query?.atendimento !== 'loja' ? req.query?.atendimento || '' : '')
       )
     );
 
@@ -307,12 +322,23 @@ async function startServer() {
       `${origin}/api/og-placeholder.svg?${ogParams.toString()}`;
     const pageUrl = `${origin}${req.originalUrl || reqPath}`;
 
+    const resolvedSlug = sanitizeSlugServer(
+      String(empresa?.slug || fallbackSlug || '')
+    );
+    const manifestKey = resolvedSlug || String(empresa?.id || '').trim();
+    const manifestUrl = manifestKey
+      ? `/api/pwa/manifest?loja=${encodeURIComponent(manifestKey)}`
+      : '';
+    const appleTouchIconUrl = rawLogo || rawFavicon || '/apple-touch-icon.png';
+
     return {
       title,
       description,
       imageUrl,
       pageUrl,
       faviconUrl,
+      appleTouchIconUrl,
+      manifestUrl,
       themeColor,
       storeName,
     };
@@ -328,6 +354,8 @@ async function startServer() {
     const u = escapeHtmlServer(meta.pageUrl);
     const img = escapeHtmlServer(meta.imageUrl);
     const fav = escapeHtmlServer(meta.faviconUrl);
+    const appleIcon = escapeHtmlServer(meta.appleTouchIconUrl || meta.faviconUrl);
+    const manifestHref = meta.manifestUrl ? escapeHtmlServer(meta.manifestUrl) : '';
     const color = escapeHtmlServer(meta.themeColor);
     const name = escapeHtmlServer(meta.storeName);
 
@@ -339,6 +367,9 @@ async function startServer() {
     out = out.replace(/<meta\s+name="apple-mobile-web-app-title"[^>]*>/gi, '');
     out = out.replace(/<link\s+rel="icon"[^>]*>/gi, '');
     out = out.replace(/<link\s+rel="apple-touch-icon"[^>]*>/gi, '');
+    if (manifestHref) {
+      out = out.replace(/<link\s+rel="manifest"[^>]*>/gi, '');
+    }
 
     const jsonLd = JSON.stringify({
       '@context': 'https://schema.org',
@@ -350,6 +381,7 @@ async function startServer() {
     }).replace(/</g, '\\u003c');
 
     const tags = [
+      manifestHref ? `<link rel="manifest" href="${manifestHref}" />` : '',
       `<meta name="description" content="${d}" />`,
       `<meta name="theme-color" content="${color}" />`,
       `<meta name="apple-mobile-web-app-title" content="${name}" />`,
@@ -368,7 +400,7 @@ async function startServer() {
       `<meta name="twitter:description" content="${d}" />`,
       `<meta name="twitter:image" content="${img}" />`,
       `<link rel="icon" href="${fav}" />`,
-      `<link rel="apple-touch-icon" href="${fav}" />`,
+      `<link rel="apple-touch-icon" href="${appleIcon}" />`,
       `<script type="application/ld+json">${jsonLd}</script>`,
     ].filter(Boolean).join('\n    ');
 
@@ -413,11 +445,198 @@ async function startServer() {
     res.status(200).send(svg);
   });
 
+  // Dynamic Multi-Tenant Web App Manifest: each store installs as its own independent PWA
+  app.get('/api/pwa/manifest', async (req, res) => {
+    const rawLoja = String(req.query?.loja || req.query?.slug || '').trim();
+    if (!rawLoja) {
+      res.status(400).json({ error: 'Parâmetro "loja" obrigatório.' });
+      return;
+    }
+
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawLoja);
+    const cleanSlug = isUuid ? '' : sanitizeSlugServer(rawLoja);
+    if (!isUuid && !cleanSlug) {
+      res.status(400).json({ error: 'Identificador de loja inválido.' });
+      return;
+    }
+
+    const supabaseUrlEnv = (
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const apiKey = (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+    const anonKey = (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+
+    if (!supabaseUrlEnv || (!apiKey && !anonKey)) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+
+    let empresa: Record<string, any> | null = null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      if (isUuid) {
+        const readKey = apiKey || anonKey;
+        const resp = await fetch(
+          `${supabaseUrlEnv}/rest/v1/empresas?select=id,slug,nome,logo_url,favicon_url,cor_primaria,cor_secundaria,loja_descricao,seo_descricao&id=eq.${encodeURIComponent(rawLoja)}&limit=1`,
+          {
+            method: 'GET',
+            headers: {
+              apikey: readKey,
+              Authorization: `Bearer ${readKey}`,
+            },
+            signal: controller.signal,
+          }
+        );
+        if (resp.ok) {
+          const rows = await resp.json();
+          if (Array.isArray(rows) && rows[0]?.id) {
+            empresa = rows[0] as Record<string, any>;
+          }
+        }
+      } else {
+        const rpcKey = anonKey || apiKey;
+        const resp = await fetch(`${supabaseUrlEnv}/rest/v1/rpc/loja_empresa_publica`, {
+          method: 'POST',
+          headers: {
+            apikey: rpcKey,
+            Authorization: `Bearer ${rpcKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ p_slug: cleanSlug }),
+          signal: controller.signal,
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          const row = Array.isArray(data) ? data[0] : data;
+          if (row && typeof row === 'object' && row.id) {
+            empresa = row as Record<string, any>;
+          }
+        }
+      }
+    } catch {
+      res.status(502).json({ error: 'Falha ao consultar dados da loja.' });
+      return;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!empresa || !empresa.id) {
+      res.status(404).json({ error: 'Loja não encontrada.' });
+      return;
+    }
+
+    const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHostHeader);
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const proto = isLocalHost ? rawProto : 'https';
+    const origin = `${proto}://${rawHostHeader || 'www.lojaky.com.br'}`;
+
+    const resolvedSlug = sanitizeSlugServer(String(empresa.slug || cleanSlug));
+    const storePath = resolvedSlug
+      ? `/loja/${resolvedSlug}`
+      : `/loja/${encodeURIComponent(String(empresa.id))}`;
+    const storeName = String(empresa.nome || '').trim();
+    const shortName =
+      storeName.length <= 15
+        ? storeName
+        : storeName.split(/\s+/).slice(0, 2).join(' ').slice(0, 15).trim();
+    const description =
+      String(empresa.seo_descricao || empresa.loja_descricao || '').trim() ||
+      `Catálogo online e pedidos de ${storeName}.`;
+    const themeColor = sanitizeHexServer(empresa.cor_primaria, '#1F513F');
+
+    const rawLogoUrl = resolvePublicImageUrlServer(
+      empresa.logo_url || empresa.favicon_url,
+      origin
+    );
+    const inferIconType = (url: string): string | undefined => {
+      if (/\.png(\?|$)/i.test(url)) return 'image/png';
+      if (/\.webp(\?|$)/i.test(url)) return 'image/webp';
+      if (/\.jpe?g(\?|$)/i.test(url)) return 'image/jpeg';
+      if (/\.svg(\?|$)/i.test(url)) return 'image/svg+xml';
+      return undefined;
+    };
+
+    const icons = rawLogoUrl
+      ? [
+          {
+            src: rawLogoUrl,
+            sizes: '192x192',
+            ...(inferIconType(rawLogoUrl) ? { type: inferIconType(rawLogoUrl) } : {}),
+            purpose: 'any',
+          },
+          {
+            src: rawLogoUrl,
+            sizes: '512x512',
+            ...(inferIconType(rawLogoUrl) ? { type: inferIconType(rawLogoUrl) } : {}),
+            purpose: 'any',
+          },
+        ]
+      : [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ];
+
+    const manifest = {
+      id: storePath,
+      name: storeName,
+      short_name: shortName || storeName,
+      description,
+      start_url: storePath,
+      scope: storePath,
+      display: 'standalone',
+      orientation: 'portrait-primary',
+      theme_color: themeColor,
+      background_color: '#FAF8F5',
+      lang: 'pt-BR',
+      icons,
+    };
+
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).send(JSON.stringify(manifest));
+  });
+
   app.post('/api/gemini/chat', chatRateLimiter, async (req, res) => {
     const ai = await getGeminiClientForRequest(req);
     if (!ai) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY não configurada no servidor.',
+        error: GEMINI_MISSING_KEY_ERROR,
       });
       return;
     }
@@ -490,7 +709,7 @@ async function startServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY não configurada no servidor.',
+        error: GEMINI_MISSING_KEY_ERROR,
       });
       return;
     }
@@ -2590,9 +2809,10 @@ REGRAS OBRIGATÓRIAS:
       return {
         missingMigration,
         tableError,
+        configured: envConfigured,
         status: envConfigured ? 'configurada' : 'nao_configurada',
         source: envConfigured ? 'env' : 'none',
-        hint: envConfigured ? maskApiKeyHint(envKey) : null,
+        hint: null,
         vaultConfigured: false,
         vaultAvailable,
         envConfigured,
@@ -2618,13 +2838,10 @@ REGRAS OBRIGATÓRIAS:
         : 'nao_configurada';
 
     return {
+      configured: Boolean(vaultConfigured || envConfigured),
       status: effectiveStatus,
       source,
-      hint: vaultConfigured
-        ? row?.secret_hint || null
-        : envConfigured
-          ? maskApiKeyHint(envKey)
-          : null,
+      hint: vaultConfigured ? row?.secret_hint || null : null,
       vaultConfigured,
       vaultAvailable,
       envConfigured,
@@ -2828,9 +3045,9 @@ REGRAS OBRIGATÓRIAS:
       }
 
       if (!activeKey) {
-        res.status(400).json({
+        res.status(503).json({
           ok: false,
-          error: 'Nenhuma chave GEMINI_API_KEY configurada no cofre da empresa ou no ambiente do servidor.',
+          error: GEMINI_MISSING_KEY_ERROR,
         });
         return;
       }
@@ -4300,21 +4517,24 @@ REGRAS OBRIGATÓRIAS:
       },
       appType: 'spa',
     });
-    // Em desenvolvimento, injeta metadados dinâmicos para rotas da loja virtual antes do SPA
-    app.get(['/lojavirtual', '/lojavirtual/:slug'], async (req, res, next) => {
-      try {
-        const meta = await resolveRequestTenantMeta(req);
-        if (!meta) return next();
-        const rawHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
-        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        res
-          .status(200)
-          .set({ 'Content-Type': 'text/html; charset=utf-8' })
-          .send(injectMetaIntoHtml(transformed, meta));
-      } catch {
-        next();
+    // Em desenvolvimento, injeta metadados e manifest dinâmicos para rotas públicas das lojas antes do SPA
+    app.get(
+      ['/', '/loja', '/loja/:slug', '/lojavirtual', '/lojavirtual/:slug'],
+      async (req, res, next) => {
+        try {
+          const meta = await resolveRequestTenantMeta(req);
+          if (!meta) return next();
+          const rawHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+          res
+            .status(200)
+            .set({ 'Content-Type': 'text/html; charset=utf-8' })
+            .send(injectMetaIntoHtml(transformed, meta));
+        } catch {
+          next();
+        }
       }
-    });
+    );
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');

@@ -1746,9 +1746,11 @@ export default function App() {
       Boolean(tenantHostname) &&
       (normalizedPath === '' || normalizedPath === '/') &&
       !hasAtendimento;
-    const pathSlugMatch = /^\/lojavirtual\/([^/?#]+)/i.exec(normalizedPath);
+    const pathSlugMatch = /^\/(?:loja|lojavirtual)\/([^/?#]+)/i.exec(normalizedPath);
     const isStorefrontPath =
-      normalizedPath === '/lojavirtual' || Boolean(pathSlugMatch);
+      normalizedPath === '/loja' ||
+      normalizedPath === '/lojavirtual' ||
+      Boolean(pathSlugMatch);
 
     if (!isStorefrontPath && !isSubdomainRoot) return null;
 
@@ -1767,6 +1769,8 @@ export default function App() {
     if (typeof window === 'undefined') return null;
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     if (
+      normalizedPath === '/loja' ||
+      normalizedPath.startsWith('/loja/') ||
       normalizedPath === '/lojavirtual' ||
       normalizedPath.startsWith('/lojavirtual/')
     ) {

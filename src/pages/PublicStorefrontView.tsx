@@ -54,11 +54,14 @@ import {
   formatBrazilianWhatsAppMask,
   IdentifiedStorefrontClient,
   inferUfFromCity,
+  loadSavedStorefrontPhone,
   normalizeBrazilianWhatsApp,
   saveStorefrontPhone,
 } from '../lib/storefrontTracking';
+import { applyStorePwaHead } from '../lib/pwaTenant';
 import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
 import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
+import { StorefrontPwaInstallBanner } from '../components/storefront/StorefrontPwaInstallBanner';
 import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
 import {
   CustomerAccountModal,
@@ -138,6 +141,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     useState<IdentifiedStorefrontClient | null>(null);
   const [identifiedPhone, setIdentifiedPhone] = useState('');
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
+  const [recentOrderBanner, setRecentOrderBanner] = useState<{
+    pedidoId: string;
+    phone: string;
+  } | null>(null);
   const [customerAccount, setCustomerAccount] = useState<CustomerAccount | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalPurpose, setAuthModalPurpose] = useState<'account' | 'track'>('account');
@@ -231,7 +238,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     } else {
       setMeta('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary');
     }
+    applyStorePwaHead({
+      slug: empresaSlug || empresa?.slug || null,
+      empresaId,
+      name: empresa?.nome || settings.nome_loja || storeTitle,
+      logoUrl:
+        resolvePublicMetaUrl(empresa?.logo_url) ||
+        resolvePublicMetaUrl(settings.logo_url) ||
+        resolvePublicMetaUrl(empresa?.favicon_url),
+      themeColor: storePrimary,
+    });
   }, [
+    empresaSlug,
+    empresaId,
+    empresa?.slug,
     empresa?.seo_titulo,
     empresa?.nome,
     empresa?.seo_descricao,
@@ -243,6 +263,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     settings.slogan,
     settings.logo_url,
     settings.banner_url,
+    storePrimary,
   ]);
 
   // Formulário simplificado de cadastro/checkout
@@ -405,6 +426,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [empresaSlug]);
 
+  // Lê ?pedido=<id> (e opcional ?tel=<digits>) ao voltar do Pedido Rápido
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search || '');
+    const pedidoId = String(params.get('pedido') || '').trim();
+    if (!pedidoId) return;
+
+    const telParam = normalizeBrazilianWhatsApp(params.get('tel') || '');
+    const storedTel = empresaSlug ? loadSavedStorefrontPhone(empresaSlug) : '';
+    const effectivePhone = telParam || storedTel;
+
+    if (telParam && empresaSlug) {
+      saveStorefrontPhone(empresaSlug, telParam);
+    }
+    if (effectivePhone) {
+      setIdentifiedPhone(effectivePhone);
+      setLookupPhoneInput(formatBrazilianWhatsAppMask(effectivePhone));
+    }
+    setRecentOrderBanner({ pedidoId, phone: effectivePhone });
+  }, [empresaSlug]);
+
   const handleOpenAuthModal = (purpose: 'account' | 'track') => {
     setAuthModalPurpose(purpose);
     setIsAuthModalOpen(true);
@@ -420,7 +462,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   };
 
   const handleOpenTrackOrder = () => {
-    if (customerAccount?.status_vinculo === 'vinculado' || confirmation?.telefone) {
+    if (
+      customerAccount?.status_vinculo === 'vinculado' ||
+      confirmation?.telefone ||
+      recentOrderBanner?.phone ||
+      identifiedPhone
+    ) {
       setIsTrackerOpen(true);
       return;
     }
@@ -835,6 +882,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 Lembrete: você não precisa pagar nada agora. O pagamento é feito somente na entrega ou após a confirmação.
               </div>
 
+              <div className="max-w-sm mx-auto text-left pt-1">
+                <StorefrontPwaInstallBanner
+                  storeName={empresa?.nome || settings.nome_loja}
+                  logoUrl={logoImageUrl}
+                  primaryColor={storePrimary}
+                />
+              </div>
+
               <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 justify-center pt-1">
                 <button
                   type="button"
@@ -1151,6 +1206,46 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 totalItemsCount > 0 ? 'pb-40' : 'pb-24'
               }`}
             >
+              {recentOrderBanner && (
+                <div className="rounded-2xl border border-emerald-300 bg-emerald-50/90 p-3.5 space-y-2.5 shadow-xs">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-extrabold text-emerald-950 leading-tight">
+                        Pedido recebido! (#{recentOrderBanner.pedidoId.slice(0, 8).toUpperCase()})
+                      </p>
+                      <p className="text-xs text-emerald-800 mt-0.5 leading-snug">
+                        Seu pedido está em análise. Você pode acompanhar a entrega por aqui ou instalar o aplicativo da loja.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Fechar aviso"
+                      onClick={() => setRecentOrderBanner(null)}
+                      className="w-6 h-6 rounded-full text-emerald-800 hover:bg-emerald-100 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenTrackOrder}
+                      className="h-9 px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Acompanhar meu pedido</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <StorefrontPwaInstallBanner
+                storeName={empresa?.nome || settings.nome_loja}
+                logoUrl={logoImageUrl}
+                primaryColor={storePrimary}
+              />
+
               {isNationalMode && (isShippingIntegrationPending || isPaymentIntegrationPending) && (
                 <StorefrontNationalNotice
                   mode="banner"
@@ -2058,7 +2153,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         empresaId={empresaId}
         empresaSlug={empresaSlug}
         empresaNome={settings.nome_loja}
-        telefone={confirmation?.telefone || identifiedPhone || lookupPhoneInput}
+        telefone={
+          confirmation?.telefone ||
+          recentOrderBanner?.phone ||
+          identifiedPhone ||
+          lookupPhoneInput
+        }
         clienteNome={identifiedClient?.nome || nome || undefined}
         initialClient={identifiedClient}
         onClientUpdated={(updated) => {
