@@ -70,12 +70,21 @@ function createUnconfiguredClient(): SupabaseClient {
         error: errObj,
       }),
       signOut: async () => ({ error: null }),
+      resetPasswordForEmail: async () => ({ data: {}, error: errObj }),
+      updateUser: async () => ({ data: { user: null }, error: errObj }),
       onAuthStateChange: () => ({
         data: {
           subscription: {
             unsubscribe: () => {},
           },
         },
+      }),
+    },
+    storage: {
+      from: () => ({
+        upload: async () => ({ data: null, error: errObj }),
+        remove: async () => ({ data: null, error: errObj }),
+        getPublicUrl: () => ({ data: { publicUrl: '' } }),
       }),
     },
     functions: {
