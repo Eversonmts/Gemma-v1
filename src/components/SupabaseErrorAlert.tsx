@@ -5,19 +5,51 @@ import { isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 export interface SupabaseErrorState {
   message: string;
   details?: string | null;
+  status?: number | null;
+  name?: string | null;
+  code?: string | null;
 }
 
-export function extractSupabaseError(err: any, fallback = 'Erro na operação com o Supabase'): SupabaseErrorState {
+export function extractSupabaseError(
+  err: any,
+  fallback = 'Erro na operação com o Supabase'
+): SupabaseErrorState {
   if (!err) return { message: fallback, details: null };
+
+  const status =
+    typeof err.status === 'number' && err.status > 0
+      ? err.status
+      : typeof err.statusCode === 'number' && err.statusCode > 0
+        ? err.statusCode
+        : null;
+  const name = err.name ? String(err.name).trim() || null : null;
+  const code = err.code ? String(err.code).trim() || null : null;
+  const rawMessage = err.message
+    ? String(err.message)
+    : err.error_description
+      ? String(err.error_description)
+      : fallback;
+  const detailsParts = [
+    err.details ? String(err.details) : null,
+    err.hint ? String(err.hint) : null,
+  ].filter(Boolean);
+
   if (isJwtExpiredError(err)) {
     return {
-      message: SESSION_EXPIRED_MESSAGE,
-      details: err.code ? `Código: ${err.code}` : err.message || null,
+      message: rawMessage || SESSION_EXPIRED_MESSAGE,
+      details: detailsParts.length > 0 ? detailsParts.join(' • ') : SESSION_EXPIRED_MESSAGE,
+      status,
+      name,
+      code,
     };
   }
+
   return {
-    message: err.message || fallback,
-    details: err.details || err.hint || null,
+    message: rawMessage,
+    details: detailsParts.length > 0 ? detailsParts.join(' • ') : null,
+    status,
+    name,
+    code,
   };
 }
 
@@ -29,6 +61,12 @@ interface SupabaseErrorAlertProps {
 export const SupabaseErrorAlert: React.FC<SupabaseErrorAlertProps> = ({ error, onDismiss }) => {
   if (!error) return null;
 
+  const metaParts = [
+    error.status ? `HTTP ${error.status}` : null,
+    error.name ? `name: ${error.name}` : null,
+    error.code ? `code: ${error.code}` : null,
+  ].filter(Boolean);
+
   return (
     <div
       role="alert"
@@ -37,6 +75,11 @@ export const SupabaseErrorAlert: React.FC<SupabaseErrorAlertProps> = ({ error, o
       <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-white" />
       <div className="flex-1 min-w-0 space-y-1">
         <p className="text-sm font-bold leading-snug">Erro no Supabase</p>
+        {metaParts.length > 0 && (
+          <p className="text-[11px] font-mono font-semibold text-rose-100 break-words">
+            {metaParts.join(' • ')}
+          </p>
+        )}
         <p className="text-xs font-medium text-rose-50 break-words">
           Mensagem: {error.message}
         </p>

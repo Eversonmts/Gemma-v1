@@ -241,50 +241,55 @@ function resolveRequestUrl(input: RequestInfo | URL): string {
   return input.url || '';
 }
 
-function isNetworkFetchError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { name?: string; message?: string };
-  if (e.name === 'AbortError') return false;
-  const msg = String(e.message || '').toLowerCase();
-  return (
-    e.name === 'TypeError' ||
-    msg.includes('failed to fetch') ||
-    msg.includes('networkerror') ||
-    msg.includes('load failed') ||
-    msg.includes('fetch failed')
-  );
+export interface SupabaseFailedFetchInfo {
+  method: string;
+  url: string;
+  name: string;
+  message: string;
+  at: number;
 }
 
-const NETWORK_ERROR_MESSAGE =
-  'Não foi possível conectar ao servidor Supabase. Verifique sua conexão com a internet, CORS e se VITE_SUPABASE_URL está correto.';
+let lastFailedFetchInfo: SupabaseFailedFetchInfo | null = null;
 
-function buildNetworkErrorResponse(url: string, err: unknown): Response {
-  const detail = err instanceof Error ? err.message : String(err || 'Failed to fetch');
-  const payload = {
-    code: 'NETWORK_ERROR',
-    error: 'network_error',
-    error_description: NETWORK_ERROR_MESSAGE,
-    msg: NETWORK_ERROR_MESSAGE,
-    message: NETWORK_ERROR_MESSAGE,
-    details: `Falha ao acessar ${url}: ${detail}`,
-    hint: 'Confirme sua conexão de rede e a URL configurada em VITE_SUPABASE_URL.',
-  };
-  return new Response(JSON.stringify(payload), {
-    status: 503,
-    statusText: 'Service Unavailable',
-    headers: { 'Content-Type': 'application/json' },
-  });
+export function getLastSupabaseFailedFetch(): SupabaseFailedFetchInfo | null {
+  return lastFailedFetchInfo;
+}
+
+export function clearLastSupabaseFailedFetch(): void {
+  lastFailedFetchInfo = null;
+}
+
+export function isLiteralFailedToFetch(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string; status?: number };
+  const hasHttpStatus = typeof e.status === 'number' && e.status > 0;
+  if (hasHttpStatus) return false;
+  const msg = String(e.message || '').trim().toLowerCase();
+  const name = String(e.name || '').trim();
+  return (
+    (name === 'TypeError' && msg.includes('failed to fetch')) ||
+    (name === 'AuthRetryableFetchError' && msg.includes('failed to fetch')) ||
+    msg === 'failed to fetch'
+  );
 }
 
 const safeSupabaseFetch: typeof fetch = async (input, init) => {
   const url = resolveRequestUrl(input);
-  const method = init?.method || (input instanceof Request ? input.method : 'GET');
+  const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
   try {
     return await fetch(input, init);
   } catch (err) {
-    if (isNetworkFetchError(err)) {
-      console.error(`[Supabase] Falha de rede (${method} ${url}):`, err);
-      return buildNetworkErrorResponse(url, err);
+    const errName = err instanceof Error ? err.name : typeof err;
+    const errMessage = err instanceof Error ? err.message : String(err ?? '');
+    if (errName !== 'AbortError') {
+      lastFailedFetchInfo = {
+        method,
+        url,
+        name: errName,
+        message: errMessage,
+        at: Date.now(),
+      };
+      console.error(`[Supabase] Erro no fetch (${method} ${url}):`, err);
     }
     throw err;
   }

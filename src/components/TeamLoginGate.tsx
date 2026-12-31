@@ -11,9 +11,13 @@ import {
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import {
+  clearLastSupabaseFailedFetch,
+  getLastSupabaseFailedFetch,
+  isLiteralFailedToFetch,
   isSupabaseConfigured,
   supabase,
   supabaseConfigError,
+  supabaseUrl,
 } from '../lib/supabase';
 import { EmpresaAtiva, UsuarioEquipe } from '../types/gema';
 import { useTheme } from '../hooks/useTheme';
@@ -113,6 +117,27 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
     onClearExternalError?.();
     onClearExternalSuccess?.();
 
+    clearLastSupabaseFailedFetch();
+
+    const formatAuthError = (err: any): SupabaseErrorState => {
+      const extracted = extractSupabaseError(err, String(err || 'Erro ao autenticar'));
+      const literalFetchFail = isLiteralFailedToFetch(err);
+      if (literalFetchFail) {
+        const lastFetch = getLastSupabaseFailedFetch();
+        const requestLabel = lastFetch
+          ? `${lastFetch.method} ${lastFetch.url}`
+          : `POST ${supabaseUrl}/auth/v1/token?grant_type=password`;
+        return {
+          status: extracted.status,
+          name: extracted.name || 'TypeError',
+          code: extracted.code,
+          message: extracted.message,
+          details: `Falha de rede/CORS ao chamar ${requestLabel}. Verifique conexão, CORS e VITE_SUPABASE_URL.`,
+        };
+      }
+      return extracted;
+    };
+
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
         email: normalizedEmail,
@@ -120,26 +145,9 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
       });
 
       if (error) {
-        const msgLower = (error.message || '').toLowerCase();
-        const codeLower = (error.code || '').toLowerCase();
-        if (
-          msgLower.includes('invalid login credentials') ||
-          codeLower === 'invalid_credentials'
-        ) {
-          setErrorMsg('E-mail ou senha incorretos.');
-        } else if (
-          msgLower.includes('email not confirmed') ||
-          codeLower === 'email_not_confirmed'
-        ) {
-          setErrorMsg('E-mail ainda não confirmado no Supabase Auth.');
-        } else if (msgLower.includes('rate limit') || error.status === 429) {
-          setErrorMsg(
-            'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.'
-          );
-        } else {
-          setErrorMsg(error.message || 'Não foi possível entrar. Verifique seus dados.');
-          setSupabaseError(extractSupabaseError(error, 'Erro ao autenticar'));
-        }
+        const formatted = formatAuthError(error);
+        setSupabaseError(formatted);
+        setErrorMsg(null);
         return;
       }
 
@@ -150,7 +158,8 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
 
       await onSessionAuthenticated(data.session);
     } catch (err: any) {
-      setSupabaseError(extractSupabaseError(err, 'Erro ao realizar login'));
+      setSupabaseError(formatAuthError(err));
+      setErrorMsg(null);
     } finally {
       setLoading(false);
     }

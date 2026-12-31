@@ -617,17 +617,12 @@ export default function App() {
         await supabase.auth.signOut().catch(() => {});
         if (!mountedRef.current) return null;
         clearModalsAndSessionUser();
-        setAuthErrorMsg(
-          isExpired
-            ? SESSION_EXPIRED_MESSAGE
-            : 'Erro ao validar perfil interno na equipe. Acesso bloqueado.'
-        );
-        setAuthSupabaseError(
-          extractSupabaseError(
-            err,
-            isExpired ? SESSION_EXPIRED_MESSAGE : 'Erro ao consultar perfil interno'
-          )
-        );
+        const rawErrMsg = err?.message ? String(err.message) : String(err || '');
+        const msg = isExpired
+          ? SESSION_EXPIRED_MESSAGE
+          : `Login autenticado, mas falha ao carregar perfil na equipe: ${rawErrMsg}`;
+        setAuthErrorMsg(msg);
+        setAuthSupabaseError(extractSupabaseError(err, msg));
         return null;
       }
     },

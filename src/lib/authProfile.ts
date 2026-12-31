@@ -82,13 +82,18 @@ export function resolveTeamProfileRows(
   return { ok: true, profile: activeRows[0] };
 }
 
+function escapeIlikeLiteral(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 /**
  * Carrega o perfil interno exclusivamente a partir do usuário autenticado na
- * sessão ativa do Supabase Auth (sem aceitar UUID arbitrário externo).
+ * sessão ativa do Supabase Auth (aceitando auth_user_id, id ou e-mail case-insensitive).
  */
 export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResult> {
   const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
   let authUserId = sessionData?.session?.user?.id;
+  let authUserEmail = String(sessionData?.session?.user?.email || '').trim().toLowerCase();
 
   if (sessionErr && isJwtExpiredError(sessionErr)) {
     const refreshed = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
@@ -101,22 +106,41 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
       };
     }
     authUserId = refreshed.session.user.id;
+    authUserEmail = String(refreshed.session.user.email || authUserEmail).trim().toLowerCase();
   } else if (sessionErr || !authUserId) {
     return {
       ok: false,
       reason: 'unauthenticated',
-      message: 'Sessão não autenticada.',
+      message: sessionErr?.message
+        ? `Sessão não autenticada: ${sessionErr.message}`
+        : 'Sessão não autenticada.',
       error: sessionErr || undefined,
     };
   }
 
-  let { data, error } = await supabase
-    .from('usuarios_equipe')
-    .select(EQUIPE_PROFILE_COLUMNS)
-    .or(`auth_user_id.eq.${authUserId},id.eq.${authUserId}`)
-    .order('ativo', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const queryProfile = async (userId: string, userEmail: string) => {
+    const byId = await supabase
+      .from('usuarios_equipe')
+      .select(EQUIPE_PROFILE_COLUMNS)
+      .or(`auth_user_id.eq.${userId},id.eq.${userId}`)
+      .order('ativo', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (byId.error || byId.data || !userEmail) {
+      return byId;
+    }
+
+    return supabase
+      .from('usuarios_equipe')
+      .select(EQUIPE_PROFILE_COLUMNS)
+      .ilike('email', escapeIlikeLiteral(userEmail))
+      .order('ativo', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+  };
+
+  let { data, error } = await queryProfile(authUserId, authUserEmail);
 
   if (error && isJwtExpiredError(error)) {
     const refreshed = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
@@ -129,13 +153,8 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
       };
     }
     authUserId = refreshed.session.user.id;
-    const retry = await supabase
-      .from('usuarios_equipe')
-      .select(EQUIPE_PROFILE_COLUMNS)
-      .or(`auth_user_id.eq.${authUserId},id.eq.${authUserId}`)
-      .order('ativo', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    authUserEmail = String(refreshed.session.user.email || authUserEmail).trim().toLowerCase();
+    const retry = await queryProfile(authUserId, authUserEmail);
     data = retry.data;
     error = retry.error;
   }
@@ -149,20 +168,28 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
         error,
       };
     }
+    const rawDetail = (error as { message?: string })?.message || String(error);
     return {
       ok: false,
       reason: 'query_error',
-      message: 'Erro ao consultar perfil interno na equipe. Acesso bloqueado.',
+      message: `Login autenticado, mas falha ao carregar perfil na equipe: ${rawDetail}`,
       error,
     };
   }
 
-  const baseProfile = data
-    ? ({
-        ...(data as unknown as UsuarioEquipe),
-        auth_user_id: (data as unknown as UsuarioEquipe).auth_user_id || authUserId,
-      } as UsuarioEquipe)
-    : null;
+  if (!data) {
+    const userLabel = authUserEmail || authUserId;
+    return {
+      ok: false,
+      reason: 'not_linked',
+      message: `Login autenticado (${userLabel}), mas nenhum perfil foi encontrado na equipe (usuarios_equipe).`,
+    };
+  }
+
+  const baseProfile = {
+    ...(data as unknown as UsuarioEquipe),
+    auth_user_id: (data as unknown as UsuarioEquipe).auth_user_id || authUserId,
+  } as UsuarioEquipe;
 
   let normalizedRow = baseProfile;
   if (baseProfile?.id) {
@@ -188,7 +215,7 @@ export async function fetchAuthenticatedTeamProfile(): Promise<ProfileLookupResu
     }
   }
 
-  return resolveTeamProfileRows(normalizedRow ? [normalizedRow] : []);
+  return resolveTeamProfileRows([normalizedRow]);
 }
 
 /**
