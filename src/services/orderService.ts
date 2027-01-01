@@ -16,7 +16,9 @@ export type CanalOrigemPedido =
   | 'painel_interno'
   | 'vendedor_painel'
   | 'loja_virtual'
-  | 'chat_publico';
+  | 'chat_publico'
+  | 'portal'
+  | 'pdv';
 
 export interface CriarPedidoUnificadoItem {
   produto_id: string;
@@ -36,6 +38,8 @@ export interface CriarPedidoUnificadoInput {
   p_slug_vendedor: string | null;
   p_vendedor_id: string | null;
   p_observacoes: string | null;
+  p_status?: string | null;
+  p_canal?: 'portal' | 'loja_virtual' | 'pdv' | null;
 }
 
 export interface CriarPedidoUnificadoData {

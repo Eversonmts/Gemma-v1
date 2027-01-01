@@ -17,6 +17,7 @@ import {
   ClipboardCheck,
   CreditCard,
   ExternalLink,
+  Globe,
   HelpCircle,
   Home,
   KeyRound,
@@ -43,9 +44,17 @@ import { ROUTE_ORDER_STARTED_EVENT, useRouteGps } from './hooks/useRouteGps';
 import { GemaLogo } from './components/ui/GemaLogo';
 import { useEmpresaAtiva } from './contexts/EmpresaContext';
 import {
+  isPortalRoute,
   resolveUrlEmpresaHostname,
   resolveUrlEmpresaSlug,
 } from './lib/empresaTenant';
+import {
+  clearDemoPartnerSession,
+  DemoPartnerSession,
+  getDemoPartnerSession,
+  startDemoPartnerSession,
+  subscribePortalDemoState,
+} from './lib/portalDemoData';
 import { isSuperAdminUser } from './lib/permissions';
 import { ensureAuthenticatedSession, ensureFreshSession, isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import {
@@ -110,8 +119,11 @@ import {
   HomeSubscriptionInfo,
 } from './lib/homeOverviewApi';
 import { SaasAdminView } from './pages/SaasAdminView';
+import { PublicPortalView } from './pages/PublicPortalView';
+import { PortalPartnersAdminView } from './pages/PortalPartnersAdminView';
+import { DemoPartnerPanelView } from './components/portal/DemoPartnerPanelView';
 import { SubscriptionView } from './pages/SubscriptionView';
-import { useSystemBranding } from './lib/systemBranding';
+import { applyGlobalLojakyIdentity, useSystemBranding } from './lib/systemBranding';
 import { getUserStartupPrefs, recordUserLastTab } from './lib/userStartupPrefs';
 import {
   AccordionMenuKey,
@@ -162,6 +174,7 @@ type AppTab =
   | 'configuracoes'
   | 'assinatura'
   | 'saas'
+  | 'portal_parceiros'
   | 'historico'
   | 'ganhos';
 
@@ -265,6 +278,8 @@ function clearAuthParamsFromAddressBar() {
 function isPublicAppPath(pathname: string): boolean {
   const normalized = pathname.replace(/\/+$/, '').toLowerCase();
   return (
+    normalized === '/portal' ||
+    normalized.startsWith('/portal/') ||
     normalized === '/loja' ||
     normalized.startsWith('/loja/') ||
     normalized === '/lojavirtual' ||
@@ -307,6 +322,7 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
       'configuracoes',
       'assinatura',
       'saas',
+      'portal_parceiros',
       'historico',
     ];
   }
@@ -364,7 +380,7 @@ function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
       'assinatura'
     );
     if (isSuperAdminUser(user)) {
-      tabs.push('saas');
+      tabs.push('saas', 'portal_parceiros');
     }
   }
   if (user.ver_historico_geral) tabs.push('historico');
@@ -431,6 +447,15 @@ export default function App() {
   );
 
   const [activeTab, setActiveTab] = useState<AppTab>('inicio');
+  const [demoPartnerSession, setDemoPartnerSession] = useState<DemoPartnerSession | null>(
+    () => getDemoPartnerSession()
+  );
+
+  useEffect(() => {
+    return subscribePortalDemoState(() => {
+      setDemoPartnerSession(getDemoPartnerSession());
+    });
+  }, []);
   const startupAppliedForUserRef = useRef<string | null>(null);
   const [clientsSubTab, setClientsSubTab] = useState<ClientType>('final');
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -1801,6 +1826,10 @@ export default function App() {
         setActiveTab('saas');
         return;
       }
+      if (pathname === '/portal-parceiros' && allowedTabs.includes('portal_parceiros')) {
+        setActiveTab('portal_parceiros');
+        return;
+      }
       const prefs = getUserStartupPrefs(currentUser.id, activeEmpresaId);
       if (prefs.autoOpenDashboard && allowedTabs.includes('painel')) {
         setActiveTab('painel');
@@ -1867,6 +1896,8 @@ export default function App() {
       fontWeight: 600,
     },
   };
+
+  const isPortalPublic = useMemo(() => isPortalRoute(), []);
 
   const storefrontRoute = useMemo(() => {
     if (typeof window === 'undefined') return null;
@@ -1953,6 +1984,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!storefrontRoute && !quickOrderRoute) {
+      applyGlobalLojakyIdentity();
+    }
+  }, [isPortalPublic, activeTab, storefrontRoute, quickOrderRoute]);
+
+  useEffect(() => {
     if (!quickOrderRoute?.shouldNormalizeUrl || typeof window === 'undefined') return;
     try {
       const nextParams = new URLSearchParams();
@@ -1983,6 +2020,16 @@ export default function App() {
     return getDataFormatadaHeader(globalOrderDateFilter);
   }, [globalOrderDateFilter, todayLocalISO, serverTimeTick]);
 
+  if (isPortalPublic && recoveryMode === 'none') {
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <PublicPortalView />
+      </>
+    );
+  }
+
   if (storefrontRoute && recoveryMode === 'none') {
     return (
       <>
@@ -2007,6 +2054,22 @@ export default function App() {
           atendimentoSlug={quickOrderRoute.atendimentoSlug}
           isTestMode={quickOrderRoute.isTestMode}
           quickOrderOnly={true}
+        />
+      </>
+    );
+  }
+
+  if (demoPartnerSession && recoveryMode === 'none') {
+    return (
+      <>
+        <Toaster position="top-center" toastOptions={toasterOptions} />
+        <OfflineIndicator />
+        <DemoPartnerPanelView
+          session={demoPartnerSession}
+          onExit={() => {
+            clearDemoPartnerSession();
+            setDemoPartnerSession(null);
+          }}
         />
       </>
     );
@@ -2280,7 +2343,9 @@ export default function App() {
                         ? 'Minha Assinatura'
                         : activeTab === 'saas'
                           ? 'Empresas / SaaS'
-                          : activeTab === 'vendedores_dashboard'
+                          : activeTab === 'portal_parceiros'
+                            ? 'Portal & Parceiros'
+                            : activeTab === 'vendedores_dashboard'
                           ? 'Dashboard de Vendedores'
                           : activeTab === 'historico'
                             ? 'Histórico Geral'
@@ -2696,22 +2761,40 @@ export default function App() {
     });
   }
   if (isSuperAdmin) {
-    sistemaEntries.push({
-      id: 'saas',
-      label: 'Empresas / SaaS',
-      icon: ArrowUpCircle,
-      active: activeTab === 'saas',
-      onClick: () => {
-        setActiveTab('saas');
-        if (typeof window !== 'undefined') {
-          try {
-            window.history.pushState({}, '', '/super-admin');
-          } catch {
-            // ignora erro de history
+    sistemaEntries.push(
+      {
+        id: 'portal_parceiros',
+        label: 'Portal & Parceiros',
+        icon: Globe,
+        active: activeTab === 'portal_parceiros',
+        onClick: () => {
+          setActiveTab('portal_parceiros');
+          if (typeof window !== 'undefined') {
+            try {
+              window.history.pushState({}, '', '/portal-parceiros');
+            } catch {
+              // ignora erro de history
+            }
           }
-        }
+        },
       },
-    });
+      {
+        id: 'saas',
+        label: 'Empresas / SaaS',
+        icon: ArrowUpCircle,
+        active: activeTab === 'saas',
+        onClick: () => {
+          setActiveTab('saas');
+          if (typeof window !== 'undefined') {
+            try {
+              window.history.pushState({}, '', '/super-admin');
+            } catch {
+              // ignora erro de history
+            }
+          }
+        },
+      }
+    );
   }
   sistemaEntries.push({
     id: 'ajuda',
@@ -2722,7 +2805,7 @@ export default function App() {
   });
   sidebarSections.push({ title: 'Sistema & SaaS', items: sistemaEntries });
 
-  const companyDisplayName = activeEmpresa?.nome || systemBranding.name || 'LojaKi';
+  const companyDisplayName = activeEmpresa?.nome || systemBranding.name || 'Lojaky';
   const companyInitial = (companyDisplayName.trim()[0] || 'L').toUpperCase();
   const userShortId = currentUser.id ? `#${String(currentUser.id).slice(0, 6).toUpperCase()}` : '';
   const userInitials = (currentUser.nome || 'L')
@@ -3759,6 +3842,16 @@ export default function App() {
               currentUserId={currentUser.id}
               refreshTrigger={refreshTrigger}
               onTenantSwitched={triggerRefresh}
+            />
+          )}
+
+          {isSuperAdmin && activeTab === 'portal_parceiros' && (
+            <PortalPartnersAdminView
+              onTenantSwitched={triggerRefresh}
+              onEnterDemoPartner={(store) => {
+                const session = startDemoPartnerSession(store);
+                setDemoPartnerSession(session);
+              }}
             />
           )}
 

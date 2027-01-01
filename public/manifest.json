@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "LojaKi — Gestão Comercial",
-  "short_name": "LojaKi",
-  "description": "Gestão comercial multiempresa: vendas, entregas, clientes, estoque e controle financeiro.",
+  "name": "Lojaky — Portal & Gestão Comercial",
+  "short_name": "Lojaky",
+  "description": "Portal local e gestão comercial multiempresa: vendas, entregas, clientes, estoque e controle financeiro.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

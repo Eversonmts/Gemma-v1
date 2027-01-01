@@ -8,6 +8,7 @@ const RESERVED_SUBDOMAINS = new Set([
   'ftp',
   'staging',
   'dev',
+  'portal',
 ]);
 
 function escapeHtml(raw: string): string {

@@ -1705,6 +1705,7 @@ export async function callCriarPedidoChatPublico(
     p_slug_vendedor: slugVendedor,
     p_vendedor_id: null,
     p_observacoes: input.observacoes?.trim() || null,
+    p_status: 'em_analise',
   });
 
   if (!rpcRes.ok || !rpcRes.data) {

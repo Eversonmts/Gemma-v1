@@ -29,6 +29,11 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from './SupabaseErrorAlert';
+import {
+  authenticateDemoAccount,
+  startDemoCustomerSession,
+  startDemoPartnerSession,
+} from '../lib/portalDemoData';
 
 function isSafeLogoUrl(raw?: string | null): boolean {
   if (!raw) return false;
@@ -97,17 +102,29 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !password) {
+      setErrorMsg('Informe seu e-mail e sua senha.');
+      return;
+    }
+
+    const demoMatch = authenticateDemoAccount(normalizedEmail, password);
+    if (demoMatch) {
+      if (demoMatch.kind === 'partner') {
+        startDemoPartnerSession(demoMatch.store);
+        window.location.href = '/';
+        return;
+      }
+      startDemoCustomerSession(demoMatch.customer);
+      window.location.href = `/portal?cidade=${encodeURIComponent(demoMatch.customer.cidade)}`;
+      return;
+    }
+
     if (!isSupabaseConfigured) {
       setErrorMsg(
         supabaseConfigError ||
           'Conexão com o Supabase não configurada nas variáveis de ambiente.'
       );
-      return;
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !password) {
-      setErrorMsg('Informe seu e-mail e sua senha.');
       return;
     }
 

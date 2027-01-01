@@ -12,7 +12,41 @@ const RESERVED_SUBDOMAINS = new Set([
   'ftp',
   'staging',
   'dev',
+  'portal',
 ]);
+
+export function isPortalRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const host = (window.location.hostname || '').toLowerCase().trim().replace(/\.+$/, '');
+    if (host === `portal.${SAAS_BASE_DOMAIN}`) return true;
+    const p = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
+    return p === '/portal' || p.startsWith('/portal/');
+  } catch {
+    return false;
+  }
+}
+
+export function isTenantPublicRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (isPortalRoute()) return false;
+    const p = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
+    if (
+      p === '/loja' ||
+      p.startsWith('/loja/') ||
+      p === '/lojavirtual' ||
+      p.startsWith('/lojavirtual/') ||
+      p === '/pedido' ||
+      p.startsWith('/pedido/')
+    ) {
+      return true;
+    }
+    return Boolean(resolveUrlEmpresaHostname());
+  } catch {
+    return false;
+  }
+}
 
 let currentEmpresaId: string | null = null;
 

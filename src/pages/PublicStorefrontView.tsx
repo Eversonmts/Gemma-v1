@@ -62,6 +62,7 @@ import {
   normalizeBrazilianWhatsApp,
   parseConcatenatedAddress,
   saveStorefrontPhone,
+  TrackedOrder,
 } from '../lib/storefrontTracking';
 import { ensureOrderTrackingToken } from '../lib/orderTrackingLink';
 import { applyStorePwaHead } from '../lib/pwaTenant';
@@ -115,6 +116,15 @@ import {
   normalizeLojaFreteConfig,
   normalizeLojaModalidade,
 } from '../lib/storefrontConfig';
+import {
+  createDemoOrder,
+  demoOrderToTrackedOrder,
+  demoProductsToProdutos,
+  demoStoreToEmpresaAtiva,
+  getDemoCustomerById,
+  getDemoCustomerSession,
+  getDemoPartnerStoreBySlug,
+} from '../lib/portalDemoData';
 import { Produto } from '../types/gema';
 
 interface PublicStorefrontViewProps {
@@ -132,10 +142,26 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   sellerSlug = null,
   isResellerMode = false,
 }) => {
-  const { empresaId, empresa } = useEmpresaAtiva();
-  const empresaSlug = (empresaSlugProp || empresa?.slug || '')
+  const { empresaId: ctxEmpresaId, empresa: ctxEmpresa } = useEmpresaAtiva();
+  const empresaSlug = (empresaSlugProp || ctxEmpresa?.slug || '')
     .trim()
     .toLowerCase();
+  const demoStore = useMemo(
+    () => getDemoPartnerStoreBySlug(empresaSlug),
+    [empresaSlug]
+  );
+  const demoEmpresa = useMemo(
+    () => (demoStore ? demoStoreToEmpresaAtiva(demoStore) : null),
+    [demoStore]
+  );
+  const empresa = demoEmpresa || ctxEmpresa;
+  const empresaId = demoEmpresa?.id || ctxEmpresaId;
+  const isFromPortal = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const p = new URLSearchParams(window.location.search || '');
+    return p.get('origem')?.toLowerCase() === 'portal';
+  }, []);
+  const orderChannel: 'portal' | 'loja_virtual' = isFromPortal ? 'portal' : 'loja_virtual';
   const storePrimary = normalizeHexColor(empresa?.cor_primaria, DEFAULT_STORE_PRIMARY);
   const storeSecondary = normalizeHexColor(empresa?.cor_secundaria, DEFAULT_STORE_SECONDARY);
   const lojaModalidade = normalizeLojaModalidade(empresa?.loja_modalidade);
@@ -180,6 +206,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [tokenHydratedOrders, setTokenHydratedOrders] = useState<CustomerOrder[] | null>(
     null
   );
+  const [justCreatedOrder, setJustCreatedOrder] = useState<TrackedOrder | null>(null);
   const [activeTrackingSession, setActiveTrackingSession] = useState<{
     pedidoId: string;
     token: string;
@@ -358,6 +385,64 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     let active = true;
     setLoading(true);
     setLoadError(null);
+
+    if (demoStore) {
+      const demoProds = demoProductsToProdutos(demoStore);
+      setSettings({
+        ...DEFAULT_STOREFRONT_SETTINGS,
+        loja_ativa: true,
+        nome_loja: demoStore.nome,
+        slogan: demoStore.descricao,
+        whatsapp_contato: demoStore.whatsapp,
+        chave_pix: `${demoStore.slug}@lojaky.demo`,
+        taxa_entrega_padrao: demoStore.taxa_entrega_padrao,
+      });
+      setSeller(null);
+      setAllProducts(demoProds);
+      setProducts(demoProds);
+      setDeliveryFees(
+        demoStore.cidades_atendidas.map((c, idx) => ({
+          id: `demo-fee-${demoStore.slug}-${idx}`,
+          cidade: c,
+          bairro: null,
+          valor: demoStore.taxa_entrega_padrao,
+          ativo: true,
+        }))
+      );
+      setTaxaEntrega(demoStore.taxa_entrega_padrao);
+      setTaxaOrigem('padrao');
+      setTaxaLabel('taxa padrão');
+      setBannerError(false);
+      setLogoError(false);
+
+      const demoCustSess = getDemoCustomerSession();
+      const demoCust = demoCustSess ? getDemoCustomerById(demoCustSess.clienteId) : null;
+      if (demoCust) {
+        setNome(demoCust.nome);
+        setTelefone(demoCust.telefone);
+        setIdentifiedPhone(demoCust.telefone_normalizado);
+        setLookupPhoneInput(demoCust.telefone);
+        setEndereco(demoCust.endereco);
+        setNumero(demoCust.numero);
+        setBairro(demoCust.bairro);
+        setCidade(demoCust.cidade);
+        setEstado(demoCust.estado);
+        setIdentifiedClient({
+          id: demoCust.id,
+          nome: demoCust.nome,
+          telefone: demoCust.telefone_normalizado,
+          endereco: demoCust.endereco,
+          numero: demoCust.numero,
+          bairro: demoCust.bairro,
+          cidade: demoCust.cidade,
+          estado: demoCust.estado,
+          ponto_referencia: '',
+          observacoes: '',
+        });
+      }
+      setLoading(false);
+      return;
+    }
 
     fetchPublicStorefrontContext({
       sellerSlug,
@@ -872,7 +957,35 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setIsAccountModalOpen(true);
   };
 
-  const handleOpenTrackOrder = (specificPedidoId?: string) => {
+  const handleOpenTrackOrder = (
+    specificPedidoId?: string,
+    opts?: { forceList?: boolean }
+  ) => {
+    const hasAccountOrPhone = Boolean(
+      customerAccount?.status_vinculo === 'vinculado' ||
+        confirmation?.telefone ||
+        recentOrderBanner?.phone ||
+        identifiedPhone ||
+        customerAccount?.telefone
+    );
+
+    if (opts?.forceList || hasAccountOrPhone) {
+      setTrackingTokenParam(null);
+      if (specificPedidoId) {
+        setRecentOrderBanner({
+          pedidoId: specificPedidoId,
+          phone:
+            identifiedPhone ||
+            customerAccount?.telefone ||
+            confirmation?.telefone ||
+            recentOrderBanner?.phone ||
+            '',
+        });
+      }
+      setIsTrackerOpen(true);
+      return;
+    }
+
     if (
       activeTrackingSession?.pedidoId &&
       activeTrackingSession?.token &&
@@ -886,21 +999,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setIsTrackerOpen(true);
       return;
     }
-    if (
-      customerAccount?.status_vinculo === 'vinculado' ||
-      confirmation?.telefone ||
-      recentOrderBanner?.phone ||
-      identifiedPhone
-    ) {
-      if (specificPedidoId) {
-        setRecentOrderBanner({
-          pedidoId: specificPedidoId,
-          phone: identifiedPhone || customerAccount?.telefone || '',
-        });
-      }
-      setIsTrackerOpen(true);
-      return;
-    }
+
     if (customerAccount?.status_vinculo === 'pendente_revisao') {
       handleOpenAccountTab('pedidos');
       return;
@@ -915,6 +1014,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     hydratedTokenKeyRef.current = '';
     setCustomerAccount(null);
     setTokenHydratedOrders(null);
+    setJustCreatedOrder(null);
     setActiveTrackingSession(null);
     setTrackingTokenParam(null);
     setStoreSessionError(null);
@@ -1205,6 +1305,50 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         .filter(Boolean)
         .join(' • ');
 
+      if (demoStore) {
+        const demoCustSess = getDemoCustomerSession();
+        const createdDemo = createDemoOrder({
+          empresaId: demoStore.id,
+          empresaSlug: demoStore.slug,
+          empresaNome: demoStore.nome,
+          clienteId: demoCustSess?.clienteId || null,
+          clienteNome: nome,
+          clienteTelefone: normalizedPhone,
+          endereco,
+          numero,
+          bairro,
+          cidade,
+          estado: finalUf,
+          formaPagamento,
+          canal: orderChannel,
+          itens: selectedItems.map((it) => {
+            const unitPrice = Number(it.produto.preco_venda) || 0;
+            return {
+              produto_id: it.produto.id,
+              nome: it.produto.nome,
+              quantidade: it.quantidade,
+              preco_unitario: unitPrice,
+              subtotal: Number((unitPrice * it.quantidade).toFixed(2)),
+            };
+          }),
+          taxaEntrega: finalTaxa,
+          observacoes: obsWithCep || null,
+        });
+        saveStorefrontPhone(empresaSlug, normalizedPhone);
+        setIdentifiedPhone(normalizedPhone);
+        setLookupPhoneInput(formatBrazilianWhatsAppMask(normalizedPhone));
+        setJustCreatedOrder(demoOrderToTrackedOrder(createdDemo));
+        setRecentOrderBanner({ pedidoId: createdDemo.id, phone: normalizedPhone });
+        setTrackingTokenParam(null);
+        setConfirmation(null);
+        setQuantities({});
+        setIsCheckoutOpen(false);
+        setIsTrackerOpen(true);
+        toast.success('Pedido recebido! Ele está em análise pela loja.');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
       const res = await submitPublicStorefrontOrder({
         nome,
         telefone: normalizedPhone,
@@ -1225,6 +1369,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         taxaEntrega: finalTaxa,
         empresaId,
         empresaSlug,
+        canal: orderChannel,
       });
 
       if (!res.ok || !res.data) {
@@ -1306,13 +1451,74 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         }
       }
 
+      const nowIso = new Date().toISOString();
+      const submittedProdutosTotal = Number(
+        selectedItems
+          .reduce((sum, it) => sum + (Number(it.produto.preco_venda) || 0) * it.quantidade, 0)
+          .toFixed(2)
+      );
+      const submittedGrandTotal = Number((submittedProdutosTotal + finalTaxa).toFixed(2));
+      const optimisticOrder: TrackedOrder = {
+        id: res.data.pedidoId,
+        pedido_id: res.data.pedidoId,
+        codigo_curto: res.data.pedidoId.slice(0, 8).toUpperCase(),
+        cliente_nome: nome.trim(),
+        cliente_telefone: savedPhone,
+        status: 'em_analise',
+        criado_em: nowIso,
+        created_at: nowIso,
+        data_entrega: null,
+        data_entrega_prevista: null,
+        agendamento: null,
+        taxa_entrega: finalTaxa,
+        valor_produtos: submittedProdutosTotal,
+        subtotal_produtos: submittedProdutosTotal,
+        valor_total: submittedGrandTotal,
+        itens_resumo: selectedItems
+          .map((it) => `${it.quantidade}x ${it.produto.nome}`)
+          .join(', '),
+        quantidade_total: selectedItems.reduce((sum, it) => sum + it.quantidade, 0),
+        itens: selectedItems.map((it) => {
+          const unitPrice = Number(it.produto.preco_venda) || 0;
+          return {
+            nome: it.produto.nome,
+            quantidade: it.quantidade,
+            preco_unitario: unitPrice,
+            subtotal: Number((unitPrice * it.quantidade).toFixed(2)),
+          };
+        }),
+        em_rota: false,
+        lat: null,
+        lng: null,
+        precisao_m: null,
+        posicao_atualizada_em: null,
+        servidor_agora: nowIso,
+        idade_segundos: null,
+        logradouro: endereco.trim(),
+        numero: numero.trim(),
+        bairro: bairro.trim(),
+        cidade: cidade.trim(),
+        uf: finalUf,
+        ponto_referencia: pontoReferencia.trim() || null,
+        observacao_cliente: observacaoCliente.trim() || null,
+        empresa_id: empresaId || null,
+        forma_pagamento: formaPagamento,
+      };
+      setJustCreatedOrder(optimisticOrder);
       setRecentOrderBanner({ pedidoId: res.data.pedidoId, phone: savedPhone });
       if (createdToken) {
-        setTrackingTokenParam(createdToken);
         setActiveTrackingSession({ pedidoId: res.data.pedidoId, token: createdToken });
         handleTokenSessionValidated(res.data.pedidoId, createdToken, true);
-      } else {
-        setTrackingTokenParam(null);
+      }
+      // Abre a lista completa com o novo pedido em destaque quando o cliente tem telefone válido
+      setTrackingTokenParam(savedPhone.length >= 10 ? null : createdToken);
+
+      if (empresaSlug && customerAccount?.status_vinculo === 'vinculado') {
+        void fetchCustomerOrders(empresaSlug).then((ordRes) => {
+          if (ordRes.ok && Array.isArray(ordRes.data)) {
+            setTokenHydratedOrders(ordRes.data);
+          }
+        });
       }
 
       // Fluxo direto sem loop: Finalizar pedido -> Acompanhamento (Em análise) -> Voltar para a Loja
@@ -1320,7 +1526,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setQuantities({});
       setIsCheckoutOpen(false);
       setIsTrackerOpen(true);
-      toast.success('Pedido recebido! Acompanhe o status em tempo real.');
+      toast.success('Pedido recebido! Ele está em análise pela loja.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSubmitting(false);
@@ -1387,18 +1593,21 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 <CheckCircle2 className="w-9 h-9" />
               </div>
               <div className="space-y-2">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold border bg-amber-100 text-amber-800 border-amber-300">
+                  Em análise
+                </span>
                 <h1 className="text-2xl font-extrabold text-[#1F2421]">
                   Pedido recebido!
                 </h1>
                 <p className="text-sm text-[#5C645E] leading-relaxed max-w-sm mx-auto">
-                  Pedido recebido! Ele está em análise pela nossa equipe para confirmar a entrega na sua região. Assim que aprovado, entraremos em contato pelo WhatsApp.
+                  Pedido recebido! Ele está em análise pela loja.
                 </p>
               </div>
 
               <div className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] text-sm space-y-2 max-w-sm mx-auto">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#5C645E]">Protocolo</span>
-                  <span className="font-mono font-bold text-[#1F2421]">
+                  <span className="tabular-nums font-bold text-[#1F2421]">
                     #{confirmation.pedidoId.slice(0, 8).toUpperCase()}
                   </span>
                 </div>
@@ -1508,6 +1717,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   aria-hidden="true"
                   className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-black/20"
                 />
+
+                {/* Canto superior esquerdo sobre a capa: Voltar ao Portal Lojaky + selo DEMO */}
+                {(isFromPortal || demoStore) && (
+                  <div className="absolute top-3 left-3.5 sm:top-4 sm:left-5 z-10 flex items-center gap-2">
+                    <a
+                      href="/portal"
+                      className="h-9 px-3 rounded-full bg-white/88 hover:bg-white backdrop-blur-md border border-white/70 shadow-sm text-[#1C211E] text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <span>← Portal Lojaky</span>
+                    </a>
+                    {demoStore && (
+                      <span className="px-2 py-1 rounded-md bg-amber-300/95 text-amber-950 text-[10px] font-extrabold shadow-xs">
+                        DEMO
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Canto superior direito sobre a capa: chip translúcido do usuário ou "Entrar" */}
                 <div className="absolute top-3 right-3.5 sm:top-4 sm:right-5 z-10">
@@ -1855,7 +2081,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       type="button"
                       onClick={() => {
                         setIsProfileMenuOpen(false);
-                        handleOpenTrackOrder(primaryActiveOrderId);
+                        handleOpenTrackOrder(undefined, { forceList: true });
                       }}
                       className="w-full h-10 px-3 rounded-xl hover:bg-[#FAF8F5] text-left text-xs font-bold text-[#1F2421] flex items-center gap-2.5 cursor-pointer"
                     >
@@ -1920,7 +2146,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               {activeOrdersCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleOpenTrackOrder(primaryActiveOrderId)}
+                  onClick={() => handleOpenTrackOrder(undefined, { forceList: true })}
                   className="w-full h-9 px-3.5 rounded-xl bg-emerald-50/90 border border-emerald-200/80 hover:bg-emerald-100/80 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors"
                 >
                   <span className="inline-flex items-center gap-2 truncate">
@@ -2973,12 +3199,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             : confirmation?.telefone ||
               recentOrderBanner?.phone ||
               identifiedPhone ||
+              customerAccount?.telefone ||
               lookupPhoneInput
         }
         clienteNome={
           trackingTokenParam ? undefined : identifiedClient?.nome || nome || undefined
         }
         initialClient={trackingTokenParam ? null : identifiedClient}
+        initialOrders={trackingTokenParam ? null : tokenHydratedOrders}
+        justCreatedOrder={trackingTokenParam ? null : justCreatedOrder}
         highlightedOrderId={recentOrderBanner?.pedidoId || confirmation?.pedidoId || null}
         trackingToken={trackingTokenParam}
         whatsappHref={whatsappHref}

@@ -3,11 +3,13 @@ import { supabase } from '../lib/supabase';
 import { emitSessionExpired, isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 import {
   getActiveEmpresaSlug,
+  isTenantPublicRoute,
   resetEmpresaTenantState,
   resolveUrlEmpresaHostname,
   resolveUrlEmpresaSlug,
   setActiveEmpresaTenant,
 } from '../lib/empresaTenant';
+import { applyGlobalLojakyIdentity } from '../lib/systemBranding';
 import type { EmpresaAtiva, ModulosAtivos } from '../types/gema';
 
 export type { EmpresaAtiva, ModulosAtivos };
@@ -111,6 +113,12 @@ function applyEmpresaBranding(emp: EmpresaAtiva) {
 
   root.style.setProperty('--empresa-primary', primary);
   root.style.setProperty('--empresa-secondary', secondary);
+
+  // Nunca vaza SEO, título, logo ou favicon de um tenant para o shell global SaaS, Admin Master ou Portal.
+  if (!isTenantPublicRoute()) {
+    applyGlobalLojakyIdentity();
+    return;
+  }
 
   const shareTitle = String(emp.seo_titulo || emp.nome || '').trim();
   const shareDesc = String(emp.seo_descricao || emp.loja_descricao || '').trim();

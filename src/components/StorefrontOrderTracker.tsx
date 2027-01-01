@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   MapPin,
   MessageCircle,
@@ -21,9 +23,13 @@ import {
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
-  getHojeLocalISO,
-  shiftISO,
+  formatOrderMacroAddress,
 } from '../lib/format';
+import type { CustomerOrder } from '../lib/customerAccountApi';
+import {
+  demoOrderToTrackedOrder,
+  getDemoOrders,
+} from '../lib/portalDemoData';
 import { useBodyScrollLock } from '../lib/scrollLock';
 import { lookupCustomerOrder } from '../lib/orderLookupApi';
 import {
@@ -82,6 +88,113 @@ function matchesOrderRef(order: TrackedOrder, target?: string | null): boolean {
   );
 }
 
+function isActiveTrackingStatus(status?: string | null): boolean {
+  const s = String(status || '').toLowerCase().trim();
+  return (
+    s === 'em_analise' ||
+    s === 'analise' ||
+    s === 'pendente' ||
+    s === 'em_rota' ||
+    s === 'proxima' ||
+    s === 'remarcar' ||
+    s === 'reagendar'
+  );
+}
+
+function formatOrderDateTimeBR(raw?: string | null): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (!Number.isNaN(d.getTime())) {
+    const datePart = d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    const timePart = d.toLocaleTimeString('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return `${datePart} · ${timePart}`;
+  }
+  return formatarDataBR(raw);
+}
+
+function getOrderTimestamp(order: TrackedOrder): number {
+  const raw = order.criado_em || order.created_at || '';
+  if (!raw) return 0;
+  const ts = new Date(raw).getTime();
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function mapCustomerOrderToTracked(
+  order: CustomerOrder,
+  empresaId?: string | null,
+  fallbackClient?: IdentifiedStorefrontClient | null
+): TrackedOrder {
+  return {
+    id: order.id,
+    pedido_id: order.id,
+    codigo_curto: order.codigo || order.id.slice(0, 8).toUpperCase(),
+    cliente_nome: fallbackClient?.nome || 'Cliente',
+    cliente_telefone: fallbackClient?.telefone || null,
+    logradouro: fallbackClient?.endereco || null,
+    numero: fallbackClient?.numero || null,
+    bairro: fallbackClient?.bairro || null,
+    cidade: fallbackClient?.cidade || null,
+    uf: fallbackClient?.estado || null,
+    ponto_referencia: fallbackClient?.ponto_referencia || null,
+    observacao_cliente: fallbackClient?.observacoes || null,
+    status: String(order.status || 'em_analise').toLowerCase().trim(),
+    criado_em: order.created_at || null,
+    created_at: order.created_at || null,
+    data_entrega: order.data_entrega || null,
+    data_entrega_prevista: order.data_entrega || null,
+    taxa_entrega: Math.max(0, Number(order.taxa_entrega || 0)),
+    valor_produtos: Math.max(0, Number(order.valor_produtos || 0)),
+    subtotal_produtos: Math.max(0, Number(order.valor_produtos || 0)),
+    valor_total: Math.max(0, Number(order.valor_total || 0)),
+    itens_resumo: null,
+    quantidade_total: Array.isArray(order.itens)
+      ? order.itens.reduce((sum, it) => sum + Math.max(1, Number(it.quantidade || 1)), 0)
+      : null,
+    itens: Array.isArray(order.itens)
+      ? order.itens.map((it) => ({
+          nome: it.produto_nome,
+          quantidade: Math.max(1, Number(it.quantidade || 1)),
+          preco_unitario: it.preco_unitario,
+          subtotal: it.subtotal,
+        }))
+      : [],
+    em_rota: String(order.status || '').toLowerCase().trim() === 'em_rota',
+    lat: null,
+    lng: null,
+    precisao_m: null,
+    posicao_atualizada_em: null,
+    servidor_agora: null,
+    idade_segundos: null,
+    empresa_id: empresaId || null,
+    forma_pagamento: order.forma_pagamento || null,
+    status_pagamento: order.status_pagamento || null,
+  };
+}
+
+function mergeTrackedOrders(
+  primary: TrackedOrder[],
+  secondary: TrackedOrder[]
+): TrackedOrder[] {
+  const map = new Map<string, TrackedOrder>();
+  for (const ord of primary) {
+    const key = String(ord.pedido_id || ord.id || '').trim().toLowerCase();
+    if (!key) continue;
+    map.set(key, ord);
+  }
+  for (const ord of secondary) {
+    const key = String(ord.pedido_id || ord.id || '').trim().toLowerCase();
+    if (!key) continue;
+    if (!map.has(key)) {
+      map.set(key, ord);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => getOrderTimestamp(b) - getOrderTimestamp(a));
+}
+
 interface StorefrontOrderTrackerProps {
   open: boolean;
   onClose: () => void;
@@ -91,6 +204,8 @@ interface StorefrontOrderTrackerProps {
   telefone: string;
   clienteNome?: string;
   initialClient?: IdentifiedStorefrontClient | null;
+  initialOrders?: CustomerOrder[] | null;
+  justCreatedOrder?: TrackedOrder | null;
   highlightedOrderId?: string | null;
   trackingToken?: string | null;
   whatsappHref?: string | null;
@@ -101,7 +216,7 @@ interface StorefrontOrderTrackerProps {
   onDismissSessionError?: () => void;
 }
 
-const PROGRESS_STEPS = ['Em Análise', 'Pendente', 'Em Rota', 'Entregue'] as const;
+const PROGRESS_STEPS = ['Em análise', 'Pendente', 'Em rota', 'Entregue'] as const;
 
 export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   open,
@@ -112,6 +227,8 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   telefone,
   clienteNome,
   initialClient = null,
+  initialOrders = null,
+  justCreatedOrder = null,
   highlightedOrderId = null,
   trackingToken = null,
   whatsappHref = null,
@@ -122,6 +239,9 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   onDismissSessionError,
 }) => {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
+  const [statusFilterTab, setStatusFilterTab] = useState<'ativos' | 'todos'>('ativos');
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
+  const [hasInitializedTab, setHasInitializedTab] = useState(false);
   const [clientData, setClientData] = useState<IdentifiedStorefrontClient | null>(
     initialClient
   );
@@ -236,12 +356,46 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           return;
         }
 
-        if (normalizedPhone.length < 10) return;
+        const seededFromAccount = Array.isArray(initialOrders)
+          ? initialOrders.map((ord) =>
+              mapCustomerOrderToTracked(ord, empresaId, clientData || initialClient)
+            )
+          : [];
+        const extraLocal = [
+          ...(justCreatedOrder ? [justCreatedOrder] : []),
+          ...seededFromAccount,
+        ];
+
+        if (empresaId && empresaId.startsWith('demo-')) {
+          const demoList = getDemoOrders({
+            empresaId,
+            telefone: normalizedPhone || undefined,
+          }).map(demoOrderToTrackedOrder);
+          const mergedDemo = mergeTrackedOrders(
+            justCreatedOrder ? [justCreatedOrder] : [],
+            demoList
+          );
+          setOrders(mergedDemo);
+          setServidorAgora(new Date().toISOString());
+          setErrorState(null);
+          setTokenInvalidReason(null);
+          return;
+        }
+
+        if (normalizedPhone.length < 10) {
+          if (extraLocal.length > 0) {
+            setOrders(mergeTrackedOrders([], extraLocal));
+          }
+          return;
+        }
 
         const res = await rastrearPedidosPorTelefone(empresaSlug, normalizedPhone);
         if (res.error) {
           if (!isBackground) {
             setErrorState(extractSupabaseError(res.error));
+          }
+          if (extraLocal.length > 0) {
+            setOrders((prev) => mergeTrackedOrders(prev, extraLocal));
           }
           return;
         }
@@ -252,7 +406,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           (o) => !empresaId || !o.empresa_id || o.empresa_id === empresaId
         );
 
-        let mergedOrders = scopedOrders;
+        let mergedOrders = mergeTrackedOrders(scopedOrders, extraLocal);
 
         // Fallback seguro via endpoint server-side quando o pedido recém-criado ainda não retornou na RPC
         if (
@@ -295,16 +449,8 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               forma_pagamento: null,
               status_pagamento: null,
             };
-            mergedOrders = [fallbackOrder, ...mergedOrders];
+            mergedOrders = mergeTrackedOrders([fallbackOrder], mergedOrders);
           }
-        }
-
-        if (highlightedOrderId) {
-          mergedOrders = [...mergedOrders].sort((a, b) => {
-            const aMatch = matchesOrderRef(a, highlightedOrderId) ? 1 : 0;
-            const bMatch = matchesOrderRef(b, highlightedOrderId) ? 1 : 0;
-            return bMatch - aMatch;
-          });
         }
 
         setOrders(mergedOrders);
@@ -330,7 +476,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       empresaSlug,
       normalizedPhone,
       highlightedOrderId,
-      clientData?.nome,
+      initialOrders,
+      justCreatedOrder,
+      initialClient,
+      clientData,
       clienteNome,
     ]
   );
@@ -379,13 +528,28 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     }
   };
 
-  // Reseta estado manual ao abrir ou trocar de pedido/token/loja
+  // Reseta estado manual e filtro ao abrir ou trocar de pedido/token/loja
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHasInitializedTab(false);
+      return;
+    }
     setManualMatchedOrder(null);
     manualMatchedOrderRef.current = null;
     setManualNotFound(false);
+    setStatusFilterTab('ativos');
+    setHasInitializedTab(false);
   }, [open, empresaSlug, highlightedOrderId, cleanToken]);
+
+  // Se não houver pedidos em andamento ao carregar, exibe "Todos" automaticamente
+  useEffect(() => {
+    if (!open || loading || hasInitializedTab || orders.length === 0) return;
+    const hasActive = orders.some((o) => isActiveTrackingStatus(o.status));
+    if (!hasActive) {
+      setStatusFilterTab('todos');
+    }
+    setHasInitializedTab(true);
+  }, [open, loading, hasInitializedTab, orders]);
 
   // Carrega ao abrir e rola para o topo
   useEffect(() => {
@@ -526,25 +690,36 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   if (!open) return null;
 
   const formattedPhone = formatBrazilianWhatsAppMask(normalizedPhone);
+  const activeOrdersList = orders.filter((o) => isActiveTrackingStatus(o.status));
+  const displayedOrders = isIsolatedOrderMode
+    ? orders
+    : statusFilterTab === 'ativos'
+      ? activeOrdersList
+      : orders;
+
+  const toggleOrderExpanded = (orderId: string) => {
+    setExpandedOrderIds((prev) => ({ ...prev, [orderId]: !prev[orderId] }));
+  };
 
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-50 bg-[#FAF8F5] text-[#1F2421] overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#F6F5F2] text-[#1C211E] overflow-y-auto"
+      style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif" }}
       role="dialog"
       aria-modal="true"
-      aria-label="Acompanhar Pedido"
+      aria-label="Acompanhar Pedidos"
     >
       {/* Header fixo */}
       <header className="sticky top-0 z-20 bg-[#3B184B] text-white border-b border-white/10 shadow-sm">
-        <div className="max-w-xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+        <div className="max-w-2xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onClose}
             className="h-9 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Voltar para a Loja</span>
+            <span>Voltar para a loja</span>
           </button>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -577,11 +752,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
         </div>
       </header>
 
-      <main className="max-w-xl mx-auto px-4 py-4 pb-16 space-y-4">
+      <main className="max-w-2xl mx-auto px-4 py-4 pb-16 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-0.5 min-w-0">
-            <h1 className="text-lg font-extrabold text-[#1F2421]">
-              Acompanhar Pedido
+            <h1 className="text-lg font-extrabold text-[#1C211E]">
+              {isIsolatedOrderMode ? 'Acompanhar Pedido' : 'Acompanhar Pedidos'}
             </h1>
             <p className="text-xs text-[#5C645E]">
               {empresaNome}
@@ -727,397 +902,545 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
             </button>
           </div>
         ) : (
-          <div className="space-y-4">
-            {orders.map((order) => {
-              const statusMeta = getTrackedOrderStatusMeta(order.status);
-              const isCancelled = order.status === 'cancelado';
-              const isDelivered = order.status === 'entregue';
-              const isClosedForEdit = isDelivered || isCancelled;
-              const hasCoords =
-                order.em_rota === true &&
-                order.lat != null &&
-                order.lng != null &&
-                Number.isFinite(order.lat) &&
-                Number.isFinite(order.lng);
-              const displayCode = order.codigo_curto
-                ? order.codigo_curto.startsWith('#')
-                  ? order.codigo_curto
-                  : `#${order.codigo_curto}`
-                : `#${order.pedido_id.slice(0, 8).toUpperCase()}`;
-
-              // Em modo token (ou consulta manual por código+dígitos), a ÚNICA fonte da verdade
-              // é o registro retornado pela RPC do pedido — nunca fazer merge/fallback com a sessão local.
-              const sessionClient = isIsolatedOrderMode ? null : clientData;
-              const sessionClientName = isIsolatedOrderMode ? '' : clienteNome || '';
-              const displayClientName =
-                order.cliente_nome || sessionClient?.nome || sessionClientName || 'Cliente';
-              const displayPhoneRaw = isIsolatedOrderMode
-                ? order.cliente_telefone || ''
-                : order.cliente_telefone || normalizedPhone || '';
-              const displayPhoneFormatted = formatBrazilianWhatsAppMask(
-                normalizeBrazilianWhatsApp(displayPhoneRaw)
-              );
-              const orderLogradouro = order.logradouro || sessionClient?.endereco || '';
-              const orderNumero = order.numero || sessionClient?.numero || '';
-              const orderBairro = order.bairro || sessionClient?.bairro || '';
-              const orderCidade = order.cidade || sessionClient?.cidade || '';
-              const orderUf =
-                order.uf ||
-                sessionClient?.estado ||
-                inferUfFromCity(orderCidade) ||
-                '';
-              const orderRef =
-                order.ponto_referencia ?? sessionClient?.ponto_referencia ?? '';
-              const orderObsCliente =
-                order.observacao_cliente ?? sessionClient?.observacoes ?? '';
-              const displayAddress =
-                formatClientFullAddress({
-                  endereco: orderLogradouro,
-                  numero: orderNumero,
-                  bairro: orderBairro,
-                  cidade: orderCidade,
-                  estado: orderUf,
-                }) ||
-                order.endereco_resumo ||
-                '';
-              const itemsSubtotalSum = order.itens.reduce((sum, it) => {
-                const sub =
-                  it.subtotal != null && it.subtotal > 0
-                    ? it.subtotal
-                    : it.preco_unitario != null && it.preco_unitario > 0
-                      ? it.preco_unitario * it.quantidade
-                      : 0;
-                return sum + sub;
-              }, 0);
-              const positiveItemsSum = Number(itemsSubtotalSum.toFixed(2));
-              const derivedProductsFromTotal = Math.max(
-                0,
-                Number(((order.valor_total || 0) - (order.taxa_entrega || 0)).toFixed(2))
-              );
-              const rpcSubtotal = Number(order.subtotal_produtos ?? order.valor_produtos ?? 0);
-              const subtotalProdutos =
-                Number.isFinite(rpcSubtotal) && rpcSubtotal > 0
-                  ? Number(rpcSubtotal.toFixed(2))
-                  : positiveItemsSum > 0
-                    ? positiveItemsSum
-                    : derivedProductsFromTotal;
-
-              // Data agendada explícita vs previsão padrão (+2 dias corridos a partir de created_at)
-              const scheduledDateRaw =
-                order.data_entrega_prevista ||
-                order.data_entrega ||
-                order.agendamento ||
-                null;
-              const scheduledDateISO = extractLocalISODate(scheduledDateRaw);
-              const orderCreatedISO =
-                extractLocalISODate(order.created_at || order.criado_em) ||
-                getHojeLocalISO();
-              const estimatedDeliveryISO = shiftISO(orderCreatedISO, 2);
-
-              const isHighlighted = matchesOrderRef(order, highlightedOrderId);
-
-              return (
-                <article
-                  key={order.pedido_id}
-                  className={`bg-white border rounded-3xl p-4 sm:p-5 space-y-3.5 shadow-[0_2px_12px_rgba(31,36,33,0.05)] ${
-                    isHighlighted
-                      ? 'border-emerald-500 ring-2 ring-emerald-200/80'
-                      : 'border-[#EAE5DC]'
+          <div className="space-y-3.5">
+            {!isIsolatedOrderMode && orders.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setStatusFilterTab('ativos')}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                    statusFilterTab === 'ativos'
+                      ? 'bg-[#3B184B] text-white border-[#3B184B] shadow-xs'
+                      : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
                   }`}
                 >
-                  {/* Cabeçalho do pedido */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-mono font-extrabold text-[#3B184B] bg-[#F4EEF8] px-2 py-0.5 rounded-md">
-                          {displayCode}
-                        </span>
-                        {isHighlighted && (
-                          <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
-                            Pedido recente
+                  <span>Em andamento</span>
+                  <span
+                    className={`tabular-nums px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                      statusFilterTab === 'ativos'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-[#F3ECE0] text-[#5C645E]'
+                    }`}
+                  >
+                    {activeOrdersList.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilterTab('todos')}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                    statusFilterTab === 'todos'
+                      ? 'bg-[#3B184B] text-white border-[#3B184B] shadow-xs'
+                      : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
+                  }`}
+                >
+                  <span>Todos</span>
+                  <span
+                    className={`tabular-nums px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                      statusFilterTab === 'todos'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-[#F3ECE0] text-[#5C645E]'
+                    }`}
+                  >
+                    {orders.length}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {displayedOrders.length === 0 ? (
+              <div className="bg-white border border-[#EAE5DC] rounded-3xl p-7 text-center space-y-3 shadow-xs">
+                <div className="w-11 h-11 rounded-2xl bg-[#F3ECE0] text-[#8A6A3A] flex items-center justify-center mx-auto">
+                  <Package className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-extrabold text-[#1C211E]">
+                  Nenhum pedido em andamento no momento
+                </p>
+                <p className="text-xs text-[#5C645E] max-w-xs mx-auto">
+                  Você ainda pode consultar seu histórico completo na aba Todos.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilterTab('todos')}
+                  className="h-9 px-4 rounded-xl bg-[#3B184B] text-white text-xs font-bold cursor-pointer hover:opacity-95"
+                >
+                  Ver todos os pedidos ({orders.length})
+                </button>
+              </div>
+            ) : (
+              displayedOrders.map((order) => {
+                const statusMeta = getTrackedOrderStatusMeta(order.status);
+                const normalizedStatus = String(order.status || '').toLowerCase().trim();
+                const isEmAnalise =
+                  normalizedStatus === 'em_analise' || normalizedStatus === 'analise';
+                const isCancelled = normalizedStatus === 'cancelado';
+                const isDelivered = normalizedStatus === 'entregue';
+                const isClosedForEdit = isDelivered || isCancelled;
+                const hasCoords =
+                  order.em_rota === true &&
+                  order.lat != null &&
+                  order.lng != null &&
+                  Number.isFinite(order.lat) &&
+                  Number.isFinite(order.lng);
+                const displayCode = order.codigo_curto
+                  ? order.codigo_curto.startsWith('#')
+                    ? order.codigo_curto
+                    : `#${order.codigo_curto}`
+                  : `#${order.pedido_id.slice(0, 8).toUpperCase()}`;
+
+                const sessionClient = isIsolatedOrderMode ? null : clientData;
+                const sessionClientName = isIsolatedOrderMode ? '' : clienteNome || '';
+                const displayClientName =
+                  order.cliente_nome || sessionClient?.nome || sessionClientName || 'Cliente';
+                const displayPhoneRaw = isIsolatedOrderMode
+                  ? order.cliente_telefone || ''
+                  : order.cliente_telefone || normalizedPhone || '';
+                const displayPhoneFormatted = formatBrazilianWhatsAppMask(
+                  normalizeBrazilianWhatsApp(displayPhoneRaw)
+                );
+                const orderLogradouro = order.logradouro || sessionClient?.endereco || '';
+                const orderNumero = order.numero || sessionClient?.numero || '';
+                const orderBairro = order.bairro || sessionClient?.bairro || '';
+                const orderCidade = order.cidade || sessionClient?.cidade || '';
+                const orderUf =
+                  order.uf ||
+                  sessionClient?.estado ||
+                  inferUfFromCity(orderCidade) ||
+                  '';
+                const orderRef =
+                  order.ponto_referencia ?? sessionClient?.ponto_referencia ?? '';
+                const orderObsCliente =
+                  order.observacao_cliente ?? sessionClient?.observacoes ?? '';
+                const displayAddress =
+                  formatClientFullAddress({
+                    endereco: orderLogradouro,
+                    numero: orderNumero,
+                    bairro: orderBairro,
+                    cidade: orderCidade,
+                    estado: orderUf,
+                  }) ||
+                  order.endereco_resumo ||
+                  '';
+                const compactAddress =
+                  formatOrderMacroAddress({
+                    endereco: orderLogradouro,
+                    numero: orderNumero,
+                    bairro: orderBairro,
+                    cidade: orderCidade,
+                  }).full ||
+                  order.endereco_resumo ||
+                  'Endereço não informado';
+
+                const itemsSubtotalSum = order.itens.reduce((sum, it) => {
+                  const sub =
+                    it.subtotal != null && it.subtotal > 0
+                      ? it.subtotal
+                      : it.preco_unitario != null && it.preco_unitario > 0
+                        ? it.preco_unitario * it.quantidade
+                        : 0;
+                  return sum + sub;
+                }, 0);
+                const positiveItemsSum = Number(itemsSubtotalSum.toFixed(2));
+                const derivedProductsFromTotal = Math.max(
+                  0,
+                  Number(((order.valor_total || 0) - (order.taxa_entrega || 0)).toFixed(2))
+                );
+                const rpcSubtotal = Number(order.subtotal_produtos ?? order.valor_produtos ?? 0);
+                const subtotalProdutos =
+                  Number.isFinite(rpcSubtotal) && rpcSubtotal > 0
+                    ? Number(rpcSubtotal.toFixed(2))
+                    : positiveItemsSum > 0
+                      ? positiveItemsSum
+                      : derivedProductsFromTotal;
+
+                const itemsSummaryLine =
+                  order.itens.length > 0
+                    ? order.itens
+                        .map((it) => `${it.quantidade}x ${it.nome}`)
+                        .join(', ')
+                    : order.itens_resumo || 'Itens conforme registrado no pedido';
+
+                const scheduledDateRaw =
+                  order.data_entrega_prevista ||
+                  order.data_entrega ||
+                  order.agendamento ||
+                  null;
+                const scheduledDateISO = extractLocalISODate(scheduledDateRaw);
+
+                const isHighlighted = matchesOrderRef(order, highlightedOrderId);
+                const defaultExpanded =
+                  isIsolatedOrderMode ||
+                  displayedOrders.length === 1 ||
+                  isHighlighted ||
+                  order.em_rota === true;
+                const isExpanded =
+                  expandedOrderIds[order.pedido_id] !== undefined
+                    ? expandedOrderIds[order.pedido_id]
+                    : defaultExpanded;
+
+                const forecastLabel = scheduledDateISO
+                  ? `Previsão de entrega: ${formatarDataBR(scheduledDateISO)}`
+                  : isEmAnalise
+                    ? 'Em análise para agendamento'
+                    : isDelivered
+                      ? 'Pedido entregue com sucesso'
+                      : 'Previsão: a confirmar';
+
+                const orderDateTimeText = formatOrderDateTimeBR(
+                  order.criado_em || order.created_at
+                );
+
+                return (
+                  <article
+                    key={order.pedido_id}
+                    className={`bg-white border rounded-2xl p-4 space-y-3 shadow-[0_2px_10px_rgba(31,36,33,0.04)] transition-colors ${
+                      isHighlighted
+                        ? 'border-amber-400 ring-2 ring-amber-200/70'
+                        : 'border-[#EAE5DC]'
+                    }`}
+                  >
+                    {/* Cabeçalho compacto do pedido */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-extrabold text-[#3B184B] bg-[#F4EEF8] px-2 py-0.5 rounded-md tabular-nums">
+                            {displayCode}
                           </span>
-                        )}
-                        {(order.criado_em || order.created_at) && (
-                          <span className="text-[11px] text-[#5C645E]">
-                            {formatarDataBR(order.criado_em || order.created_at)}
-                          </span>
-                        )}
-                      </div>
-                      <h2 className="text-sm font-extrabold text-[#1F2421] mt-1 truncate">
-                        {displayClientName}
-                      </h2>
-                    </div>
-
-                    <span
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border shrink-0 ${statusMeta.badgeClass}`}
-                    >
-                      {statusMeta.label}
-                    </span>
-                  </div>
-
-                  {/* Previsão de entrega / Data agendada */}
-                  {!isCancelled && (
-                    <div
-                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold ${
-                        scheduledDateISO
-                          ? 'bg-[#DCFCE7]/60 border-[#86EFAC] text-[#166534]'
-                          : 'bg-[#F4EEF8] border-[#DFD2EA] text-[#3B184B]'
-                      }`}
-                    >
-                      <Calendar className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {scheduledDateISO
-                          ? `Data agendada: ${formatarDataBR(scheduledDateISO)}`
-                          : `Previsão de entrega: até ${formatarDataBR(estimatedDeliveryISO)}`}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Barra simples de progresso */}
-                  {!isCancelled && (
-                    <div className="grid grid-cols-4 gap-1.5 pt-1">
-                      {PROGRESS_STEPS.map((label, idx) => {
-                        const reached = statusMeta.stepIndex >= idx;
-                        return (
-                          <div key={label} className="space-y-1 text-center">
-                            <div
-                              className={`h-1.5 rounded-full transition-colors ${
-                                reached ? 'bg-[#16A34A]' : 'bg-[#EAE5DC]'
-                              }`}
-                            />
-                            <span
-                              className={`block text-[9px] font-bold leading-tight ${
-                                reached ? 'text-[#166534]' : 'text-[#8C938E]'
-                              }`}
-                            >
-                              {label}
+                          {isHighlighted && (
+                            <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                              Novo
                             </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Bloco de Dados do Cliente e Endereço de Entrega */}
-                  <div className="rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        Dados do Cliente e Endereço
-                      </p>
-                      {!isIsolatedOrderMode && normalizedPhone.length >= 10 && (
-                        <button
-                          type="button"
-                          onClick={() => openEditAddressModal(order)}
-                          disabled={isClosedForEdit}
-                          title={
-                            isClosedForEdit
-                              ? 'Não é possível editar o endereço de um pedido entregue ou cancelado.'
-                              : 'Editar apenas o endereço de entrega'
-                          }
-                          className="h-7 px-2.5 rounded-lg border border-[#166534]/30 bg-white text-[#166534] hover:bg-[#DCFCE7]/50 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Editar endereço</span>
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-[#1F2421]">
-                      <p className="flex items-center gap-2">
-                        <User className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
-                        <span className="font-bold">{displayClientName}</span>
-                      </p>
-                      {displayPhoneFormatted && (
-                        <p className="flex items-center gap-2">
-                          <Phone className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
-                          <span className="font-mono font-semibold">{displayPhoneFormatted}</span>
+                          )}
+                          {orderDateTimeText && (
+                            <span className="text-[11px] font-medium text-[#5C645E] tabular-nums">
+                              {orderDateTimeText}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#3F4741] font-medium truncate">
+                          {itemsSummaryLine}
                         </p>
-                      )}
-                      <div className="flex items-start gap-2">
-                        <MapPin className="w-3.5 h-3.5 text-[#166534] shrink-0 mt-0.5" />
-                        <div className="space-y-0.5 min-w-0">
-                          <p className="font-semibold leading-snug">
-                            {displayAddress || 'Endereço não informado.'}
-                          </p>
-                          {orderRef && (
-                            <p className="text-[11px] text-[#5C645E]">
-                              <strong className="text-[#1F2421]">Ref.:</strong>{' '}
-                              {orderRef}
-                            </p>
-                          )}
-                          {orderObsCliente && (
-                            <p className="text-[11px] text-[#5C645E]">
-                              <strong className="text-[#1F2421]">Obs.:</strong>{' '}
-                              {orderObsCliente}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {isClosedForEdit && (
-                      <p className="text-[11px] text-[#8A6A3A] bg-[#F3ECE0]/70 border border-[#EAE5DC] rounded-xl px-2.5 py-1.5">
-                        Edição de endereço indisponível para pedidos com status{' '}
-                        <strong>{statusMeta.label}</strong>.
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Mapa ao vivo — exibido APENAS quando em_rota === true e lat/lng != null */}
-                  {order.em_rota === true ? (
-                    <div className="space-y-2 pt-1">
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#5B21B6]">
-                        <Truck className="w-4 h-4 shrink-0" />
-                        <span>Seu pedido está a caminho!</span>
                       </div>
 
-                      {hasCoords ? (
-                        <LiveDeliveryMap
-                          lat={order.lat!}
-                          lng={order.lng!}
-                          accuracyMeters={order.precisao_m}
-                          updatedAt={order.posicao_atualizada_em}
-                          idadeSegundos={order.idade_segundos}
-                        />
-                      ) : (
-                        <div className="p-3 rounded-2xl bg-[#F4EEF8] border border-[#DFD2EA] text-xs text-[#3B184B] flex items-center gap-2">
-                          <Clock className="w-4 h-4 shrink-0 text-[#6D28D9]" />
-                          <span>
-                            Aguardando o sinal de GPS do entregador. Esta tela atualiza automaticamente a cada 15 segundos.
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  ) : !isDelivered && !isCancelled ? (
-                    <div className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] text-xs text-[#5C645E] flex items-center gap-2">
-                      <Clock className="w-4 h-4 shrink-0 text-[#8A6A3A]" />
-                      <span>
-                        Pedido <strong className="text-[#1F2421]">{statusMeta.label}</strong> — ainda aguardando saída para rota. O mapa ao vivo aparecerá assim que o entregador iniciar a entrega.
-                      </span>
-                    </div>
-                  ) : null}
-
-                  {/* Discriminação completa do pedido */}
-                  <div className="rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
-                        Produtos / Itens do Pedido
-                      </p>
-                      {order.quantidade_total !== null && (
-                        <span className="text-[10px] font-mono font-bold text-[#166534] bg-[#DCFCE7] px-2 py-0.5 rounded-full">
-                          {order.quantidade_total}{' '}
-                          {order.quantidade_total === 1 ? 'item' : 'itens'}
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold border whitespace-nowrap ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.label}
                         </span>
-                      )}
-                    </div>
-
-                    {order.itens.length > 0 ? (
-                      <ul className="divide-y divide-[#EAE5DC]/70">
-                        {order.itens.map((item, idx) => {
-                          const rawItemSubtotal =
-                            item.subtotal != null && item.subtotal > 0
-                              ? item.subtotal
-                              : item.preco_unitario != null && item.preco_unitario > 0
-                                ? item.preco_unitario * item.quantidade
-                                : null;
-                          const itemSubtotal =
-                            rawItemSubtotal != null && rawItemSubtotal > 0
-                              ? rawItemSubtotal
-                              : order.itens.length === 1 && subtotalProdutos > 0
-                                ? subtotalProdutos
-                                : null;
-                          return (
-                            <li
-                              key={`${order.pedido_id}-item-${idx}`}
-                              className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs text-[#1F2421]"
-                            >
-                              <span className="min-w-0 leading-snug">
-                                <strong className="font-mono text-[#166534]">
-                                  {item.quantidade}x
-                                </strong>{' '}
-                                {item.nome}
-                              </span>
-                              {itemSubtotal !== null && itemSubtotal > 0 && (
-                                <span className="font-mono font-semibold text-[#1F2421] shrink-0">
-                                  — {formatBRL(itemSubtotal)}
-                                </span>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {order.itens_resumo ? (
-                          <p className="text-xs font-medium text-[#1F2421] leading-relaxed whitespace-pre-line">
-                            {order.itens_resumo}
-                          </p>
-                        ) : (
-                          <p className="text-xs text-[#5C645E]">
-                            Produtos conforme registrado no pedido.
-                          </p>
-                        )}
-                        {order.observacoes && (
-                          <p className="text-[11px] text-[#5C645E] leading-relaxed border-t border-[#EAE5DC]/70 pt-1.5">
-                            <strong className="text-[#1F2421]">Observações do pedido:</strong>{' '}
-                            {order.observacoes}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Valores discriminados */}
-                    <div className="pt-2.5 border-t border-[#EAE5DC] space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between gap-2 text-[#5C645E]">
-                        <span>Subtotal dos produtos</span>
-                        <span className="font-mono font-semibold text-[#1F2421]">
-                          {formatBRL(subtotalProdutos)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[#5C645E]">
-                        <span>Taxa de entrega</span>
-                        <span className="font-mono font-semibold text-[#1F2421]">
-                          {formatBRL(order.taxa_entrega)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[#5C645E]">
-                        <span>Forma de pagamento</span>
-                        <span className="font-semibold text-[#1F2421]">
-                          {formatPaymentMethodLabel(order.forma_pagamento)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[#DFD8CC]">
-                        <span className="font-extrabold text-[#1F2421]">
-                          Total do pedido
-                        </span>
-                        <span className="font-mono text-base font-extrabold text-[#15803D]">
+                        <span className="text-sm font-extrabold text-[#15803D] tabular-nums">
                           {formatBRL(order.valor_total)}
                         </span>
                       </div>
                     </div>
-                  </div>
 
-                  {isDelivered && (
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#166534]">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Pedido entregue com sucesso!</span>
+                    {/* Mensagem explícita quando recém-criado em análise */}
+                    {isHighlighted && isEmAnalise && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                        <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Pedido recebido! Ele está em análise pela loja.</span>
+                      </div>
+                    )}
+
+                    {/* Linha compacta de previsão + endereço */}
+                    <div className="flex flex-col gap-1.5 text-xs">
+                      {!isCancelled && (
+                        <div
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border font-semibold ${
+                            scheduledDateISO
+                              ? 'bg-[#DCFCE7]/60 border-[#86EFAC] text-[#166534]'
+                              : isEmAnalise
+                                ? 'bg-amber-50/70 border-amber-200/80 text-amber-900'
+                                : 'bg-[#FAF8F5] border-[#EAE5DC] text-[#3F4741]'
+                          }`}
+                        >
+                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                          <span>{forecastLabel}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5 text-[#5C645E] min-w-0">
+                        <MapPin className="w-3.5 h-3.5 text-[#166534] shrink-0" />
+                        <span className="truncate font-medium">{compactAddress}</span>
+                      </div>
                     </div>
-                  )}
 
-                  {whatsappHref && isHighlighted && (
-                    <a
-                      href={whatsappHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full h-10 px-3.5 rounded-xl border border-[#00A884]/40 bg-white hover:bg-emerald-50 text-[#075E54] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <MessageCircle className="w-4 h-4 text-[#00A884]" />
-                      <span>Enviar no WhatsApp da Loja</span>
-                    </a>
-                  )}
-                </article>
-              );
-            })}
+                    {/* Mapa ao vivo — exibido APENAS quando em_rota === true */}
+                    {order.em_rota === true && (
+                      <div className="space-y-2 pt-0.5">
+                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#5B21B6]">
+                          <Truck className="w-4 h-4 shrink-0" />
+                          <span>Seu pedido está a caminho!</span>
+                        </div>
+
+                        {hasCoords ? (
+                          <LiveDeliveryMap
+                            lat={order.lat!}
+                            lng={order.lng!}
+                            accuracyMeters={order.precisao_m}
+                            updatedAt={order.posicao_atualizada_em}
+                            idadeSegundos={order.idade_segundos}
+                          />
+                        ) : (
+                          <div className="p-3 rounded-xl bg-[#F4EEF8] border border-[#DFD2EA] text-xs text-[#3B184B] flex items-center gap-2">
+                            <Clock className="w-4 h-4 shrink-0 text-[#6D28D9]" />
+                            <span>
+                              Aguardando o sinal de GPS do entregador. Esta tela atualiza automaticamente a cada 15 segundos.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Botão para expandir / recolher detalhes */}
+                    {!isIsolatedOrderMode && (
+                      <div className="pt-0.5 border-t border-[#F0ECE4] flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleOrderExpanded(order.pedido_id)}
+                          className="h-8 px-2.5 rounded-lg hover:bg-[#FAF8F5] text-xs font-bold text-[#3B184B] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <span>{isExpanded ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        {!isExpanded && isDelivered && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#166534]">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Entregue</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {isExpanded && (
+                      <>
+                        {/* Barra simples de progresso */}
+                        {!isCancelled && (
+                          <div className="grid grid-cols-4 gap-1.5 pt-1">
+                            {PROGRESS_STEPS.map((label, idx) => {
+                              const reached = statusMeta.stepIndex >= idx;
+                              return (
+                                <div key={label} className="space-y-1 text-center">
+                                  <div
+                                    className={`h-1.5 rounded-full transition-colors ${
+                                      reached ? 'bg-[#16A34A]' : 'bg-[#EAE5DC]'
+                                    }`}
+                                  />
+                                  <span
+                                    className={`block text-[9px] font-bold leading-tight ${
+                                      reached ? 'text-[#166534]' : 'text-[#8C938E]'
+                                    }`}
+                                  >
+                                    {label}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Bloco de Dados do Cliente e Endereço de Entrega */}
+                        <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
+                              Dados do Cliente e Endereço
+                            </p>
+                            {!isIsolatedOrderMode && normalizedPhone.length >= 10 && (
+                              <button
+                                type="button"
+                                onClick={() => openEditAddressModal(order)}
+                                disabled={isClosedForEdit}
+                                title={
+                                  isClosedForEdit
+                                    ? 'Não é possível editar o endereço de um pedido entregue ou cancelado.'
+                                    : 'Editar apenas o endereço de entrega'
+                                }
+                                className="h-7 px-2.5 rounded-lg border border-[#166534]/30 bg-white text-[#166534] hover:bg-[#DCFCE7]/50 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Editar endereço</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="space-y-1.5 text-xs text-[#1F2421]">
+                            <p className="flex items-center gap-2">
+                              <User className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
+                              <span className="font-bold">{displayClientName}</span>
+                            </p>
+                            {displayPhoneFormatted && (
+                              <p className="flex items-center gap-2">
+                                <Phone className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
+                                <span className="tabular-nums font-semibold">{displayPhoneFormatted}</span>
+                              </p>
+                            )}
+                            <div className="flex items-start gap-2">
+                              <MapPin className="w-3.5 h-3.5 text-[#166534] shrink-0 mt-0.5" />
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="font-semibold leading-snug">
+                                  {displayAddress || 'Endereço não informado.'}
+                                </p>
+                                {orderRef && (
+                                  <p className="text-[11px] text-[#5C645E]">
+                                    <strong className="text-[#1F2421]">Ref.:</strong>{' '}
+                                    {orderRef}
+                                  </p>
+                                )}
+                                {orderObsCliente && (
+                                  <p className="text-[11px] text-[#5C645E]">
+                                    <strong className="text-[#1F2421]">Obs.:</strong>{' '}
+                                    {orderObsCliente}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {isClosedForEdit && (
+                            <p className="text-[11px] text-[#8A6A3A] bg-[#F3ECE0]/70 border border-[#EAE5DC] rounded-xl px-2.5 py-1.5">
+                              Edição de endereço indisponível para pedidos com status{' '}
+                              <strong>{statusMeta.label}</strong>.
+                            </p>
+                          )}
+                        </div>
+
+                        {order.em_rota !== true && !isDelivered && !isCancelled && (
+                          <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] text-xs text-[#5C645E] flex items-center gap-2">
+                            <Clock className="w-4 h-4 shrink-0 text-[#8A6A3A]" />
+                            <span>
+                              Pedido <strong className="text-[#1F2421]">{statusMeta.label}</strong> — o mapa ao vivo aparecerá assim que o entregador iniciar a rota.
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Discriminação completa do pedido */}
+                        <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#5C645E]">
+                              Produtos / Itens do Pedido
+                            </p>
+                            {order.quantidade_total !== null && (
+                              <span className="text-[10px] tabular-nums font-bold text-[#166534] bg-[#DCFCE7] px-2 py-0.5 rounded-md">
+                                {order.quantidade_total}{' '}
+                                {order.quantidade_total === 1 ? 'item' : 'itens'}
+                              </span>
+                            )}
+                          </div>
+
+                          {order.itens.length > 0 ? (
+                            <ul className="divide-y divide-[#EAE5DC]/70">
+                              {order.itens.map((item, idx) => {
+                                const rawItemSubtotal =
+                                  item.subtotal != null && item.subtotal > 0
+                                    ? item.subtotal
+                                    : item.preco_unitario != null && item.preco_unitario > 0
+                                      ? item.preco_unitario * item.quantidade
+                                      : null;
+                                const itemSubtotal =
+                                  rawItemSubtotal != null && rawItemSubtotal > 0
+                                    ? rawItemSubtotal
+                                    : order.itens.length === 1 && subtotalProdutos > 0
+                                      ? subtotalProdutos
+                                      : null;
+                                return (
+                                  <li
+                                    key={`${order.pedido_id}-item-${idx}`}
+                                    className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs text-[#1F2421]"
+                                  >
+                                    <span className="min-w-0 leading-snug">
+                                      <strong className="tabular-nums text-[#166534]">
+                                        {item.quantidade}x
+                                      </strong>{' '}
+                                      {item.nome}
+                                    </span>
+                                    {itemSubtotal !== null && itemSubtotal > 0 && (
+                                      <span className="tabular-nums font-semibold text-[#1F2421] shrink-0">
+                                        {formatBRL(itemSubtotal)}
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {order.itens_resumo ? (
+                                <p className="text-xs font-medium text-[#1F2421] leading-relaxed whitespace-pre-line">
+                                  {order.itens_resumo}
+                                </p>
+                              ) : (
+                                <p className="text-xs text-[#5C645E]">
+                                  Produtos conforme registrado no pedido.
+                                </p>
+                              )}
+                              {order.observacoes && (
+                                <p className="text-[11px] text-[#5C645E] leading-relaxed border-t border-[#EAE5DC]/70 pt-1.5">
+                                  <strong className="text-[#1F2421]">Observações do pedido:</strong>{' '}
+                                  {order.observacoes}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Valores discriminados */}
+                          <div className="pt-2.5 border-t border-[#EAE5DC] space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between gap-2 text-[#5C645E]">
+                              <span>Subtotal dos produtos</span>
+                              <span className="tabular-nums font-semibold text-[#1F2421]">
+                                {formatBRL(subtotalProdutos)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[#5C645E]">
+                              <span>Taxa de entrega</span>
+                              <span className="tabular-nums font-semibold text-[#1F2421]">
+                                {formatBRL(order.taxa_entrega)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[#5C645E]">
+                              <span>Forma de pagamento</span>
+                              <span className="font-semibold text-[#1F2421]">
+                                {formatPaymentMethodLabel(order.forma_pagamento)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[#DFD8CC]">
+                              <span className="font-extrabold text-[#1F2421]">
+                                Total do pedido
+                              </span>
+                              <span className="tabular-nums text-base font-extrabold text-[#15803D]">
+                                {formatBRL(order.valor_total)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {isDelivered && (
+                          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#166534]">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Pedido entregue com sucesso!</span>
+                          </div>
+                        )}
+
+                        {whatsappHref && isHighlighted && (
+                          <a
+                            href={whatsappHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full h-10 px-3.5 rounded-xl border border-[#00A884]/40 bg-white hover:bg-emerald-50 text-[#075E54] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <MessageCircle className="w-4 h-4 text-[#00A884]" />
+                            <span>Enviar no WhatsApp da Loja</span>
+                          </a>
+                        )}
+                      </>
+                    )}
+                  </article>
+                );
+              })
+            )}
 
             {whatsappHref &&
               !orders.some((o) => matchesOrderRef(o, highlightedOrderId)) && (

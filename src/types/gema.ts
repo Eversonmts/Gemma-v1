@@ -243,6 +243,7 @@ export interface Pedido {
   cancelado_por?: string | null;
   cancelado_em?: string | null;
   origem?: OrderOrigin | null;
+  canal?: 'portal' | 'loja_virtual' | 'pdv' | string | null;
   empresa_id?: string | null;
   codigo_curto?: string | null;
   tracking_token?: string | null;
@@ -713,6 +714,10 @@ export interface EmpresaAtiva {
   loja_frete_config?: LojaFreteConfig | Record<string, any> | null;
   loja_aparencia_config?: LojaAparenciaConfig | Record<string, any> | null;
   loja_personalizacao_ativa?: boolean | null;
+  // Portal local multi-tenant
+  ativo_no_portal?: boolean | null;
+  portal_categoria?: string | null;
+  cidades_atendidas?: string[] | null;
 }
 
 export type SaasFaturaStatus = 'pendente' | 'pago' | 'atrasado' | 'cancelado';

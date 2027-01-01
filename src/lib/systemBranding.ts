@@ -9,8 +9,8 @@ export interface SystemBranding {
 }
 
 export const DEFAULT_SYSTEM_BRANDING: SystemBranding = {
-  name: 'LojaKi',
-  subtitle: 'Gestão Comercial',
+  name: 'Lojaky',
+  subtitle: 'Portal & Gestão Comercial',
   logoUrl: null,
   primaryColor: '#4B0BDB',
   secondaryColor: '#24105F',
@@ -41,11 +41,17 @@ export function getSystemBranding(): SystemBranding {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SYSTEM_BRANDING;
     const parsed = JSON.parse(raw) as Partial<SystemBranding>;
-    const name = String(parsed?.name || '').trim() || DEFAULT_SYSTEM_BRANDING.name;
+    const rawName = String(parsed?.name || '').trim();
+    const name =
+      !rawName || rawName.toLowerCase() === 'lojaki'
+        ? DEFAULT_SYSTEM_BRANDING.name
+        : rawName;
+    const rawSubtitle =
+      typeof parsed?.subtitle === 'string' ? parsed.subtitle.trim() : '';
     const subtitle =
-      typeof parsed?.subtitle === 'string'
-        ? parsed.subtitle.trim()
-        : DEFAULT_SYSTEM_BRANDING.subtitle;
+      !rawSubtitle || rawSubtitle === 'Gestão Comercial'
+        ? DEFAULT_SYSTEM_BRANDING.subtitle
+        : rawSubtitle;
     return {
       name: name.slice(0, 60),
       subtitle: subtitle.slice(0, 80),
@@ -61,6 +67,43 @@ export function getSystemBranding(): SystemBranding {
   }
 }
 
+export function applyGlobalLojakyIdentity(customTitle?: string): void {
+  if (typeof document === 'undefined') return;
+  const branding = getSystemBranding();
+  const title = customTitle || `${branding.name} — ${branding.subtitle || 'Portal & Gestão Comercial'}`;
+  const desc =
+    'Lojaky — Portal local e gestão comercial multiempresa para vendas, entregas, clientes, estoque e controle financeiro.';
+  document.title = title;
+
+  const setMeta = (selector: string, attr: 'name' | 'property', key: string, value: string) => {
+    let el = document.querySelector(selector) as HTMLMetaElement | null;
+    if (!el) {
+      el = document.createElement('meta');
+      el.setAttribute(attr, key);
+      document.head.appendChild(el);
+    }
+    el.setAttribute('content', value);
+  };
+  setMeta('meta[name="description"]', 'name', 'description', desc);
+  setMeta('meta[property="og:title"]', 'property', 'og:title', title);
+  setMeta('meta[property="og:description"]', 'property', 'og:description', desc);
+  setMeta('meta[name="apple-mobile-web-app-title"]', 'name', 'apple-mobile-web-app-title', branding.name);
+  setMeta('meta[name="theme-color"]', 'name', 'theme-color', '#0052FF');
+
+  const setLink = (rel: string, href: string) => {
+    let el = document.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null;
+    if (!el) {
+      el = document.createElement('link');
+      el.rel = rel;
+      document.head.appendChild(el);
+    }
+    el.href = href;
+  };
+  setLink('icon', '/icon.svg');
+  setLink('apple-touch-icon', '/apple-touch-icon.png');
+  setLink('manifest', '/manifest.json');
+}
+
 export function applySystemBrandingToDocument(branding: SystemBranding): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -69,9 +112,16 @@ export function applySystemBrandingToDocument(branding: SystemBranding): void {
   const fullTitle = branding.subtitle
     ? `${branding.name} — ${branding.subtitle}`
     : branding.name;
-  // Só atualiza o título da aba se não estivermos em vitrine pública de um cliente
+  // Só atualiza o título/identidade se não estivermos em vitrine pública de um parceiro
   const path = (typeof window !== 'undefined' ? window.location.pathname : '').toLowerCase();
-  if (!path.startsWith('/lojavirtual') && !path.startsWith('/loja')) {
+  const isStorefront =
+    path === '/lojavirtual' ||
+    path.startsWith('/lojavirtual/') ||
+    path === '/loja' ||
+    path.startsWith('/loja/') ||
+    path === '/pedido' ||
+    path.startsWith('/pedido/');
+  if (!isStorefront) {
     document.title = fullTitle;
   }
 }

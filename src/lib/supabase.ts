@@ -400,6 +400,8 @@ const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
     if (isPermDenied && typeof window !== 'undefined') {
       const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       const isPublicRoute =
+        p === '/portal' ||
+        p.startsWith('/portal/') ||
         p === '/loja' ||
         p.startsWith('/loja/') ||
         p === '/lojavirtual' ||

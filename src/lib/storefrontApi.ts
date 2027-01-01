@@ -1070,6 +1070,7 @@ export interface SubmitStorefrontOrderInput {
   taxaEntrega?: number;
   empresaId?: string | null;
   empresaSlug?: string | null;
+  canal?: 'portal' | 'loja_virtual' | 'pdv';
 }
 
 export async function submitPublicStorefrontOrder(
@@ -1149,6 +1150,8 @@ export async function submitPublicStorefrontOrder(
     p_slug_vendedor: cleanSlugVendedor,
     p_vendedor_id: null,
     p_observacoes: observacoes || null,
+    p_status: 'em_analise',
+    p_canal: input.canal || 'loja_virtual',
   });
 
   if (!rpcRes.ok || !rpcRes.data) {

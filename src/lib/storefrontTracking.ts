@@ -843,7 +843,7 @@ export function getTrackedOrderStatusMeta(status: string): {
     case 'analise':
     case 'em_analise':
       return {
-        label: 'Em Análise',
+        label: 'Em análise',
         badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
         stepIndex: 0,
       };
@@ -854,10 +854,15 @@ export function getTrackedOrderStatusMeta(status: string): {
         stepIndex: 1,
       };
     case 'em_rota':
+      return {
+        label: 'Em rota',
+        badgeClass: 'bg-violet-100 text-violet-800 border-violet-300',
+        stepIndex: 2,
+      };
     case 'proxima':
       return {
-        label: 'Em Rota',
-        badgeClass: 'bg-violet-100 text-violet-800 border-violet-300',
+        label: 'Próxima entrega',
+        badgeClass: 'bg-indigo-100 text-indigo-800 border-indigo-300',
         stepIndex: 2,
       };
     case 'remarcar':
@@ -881,8 +886,8 @@ export function getTrackedOrderStatusMeta(status: string): {
       };
     default:
       return {
-        label: status || 'Em Análise',
-        badgeClass: 'bg-stone-100 text-stone-700 border-stone-300',
+        label: status || 'Em análise',
+        badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
         stepIndex: 0,
       };
   }
