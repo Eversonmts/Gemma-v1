@@ -73,13 +73,16 @@ import {
   CustomerAccountTab,
 } from '../components/storefront/CustomerAccountModal';
 import {
+  buildAccountSnapshotFromSession,
   CustomerAccount,
   CustomerOrder,
   fetchCustomerAccount,
   getCustomerInitials,
   getCustomerSession,
   hydrateStoreSessionFromToken,
+  isOrderActiveStatus,
   onCustomerAuthStateChange,
+  readCachedStoreSession,
   signOutCustomerAccount,
 } from '../lib/customerAccountApi';
 import {
@@ -157,9 +160,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [tokenHydratedOrders, setTokenHydratedOrders] = useState<CustomerOrder[] | null>(
     null
   );
+  const [activeTrackingSession, setActiveTrackingSession] = useState<{
+    pedidoId: string;
+    token: string;
+  } | null>(null);
   const [storeSessionError, setStoreSessionError] = useState<SupabaseErrorState | null>(
     null
   );
+  const hydratedTokenKeyRef = React.useRef<string>('');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalPurpose, setAuthModalPurpose] = useState<'account' | 'track'>('account');
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
@@ -403,12 +411,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     // Ao trocar de loja, limpa imediatamente qualquer conta/dado da loja anterior.
     setCustomerAccount(null);
     setTokenHydratedOrders(null);
+    setActiveTrackingSession(null);
     setStoreSessionError(null);
     setIdentifiedClient(null);
     setIdentifiedPhone('');
     setLookupPhoneInput('');
     setIsAccountModalOpen(false);
     setIsTrackerOpen(false);
+    hydratedTokenKeyRef.current = '';
 
     const loadAuthenticatedCustomer = async () => {
       if (!empresaSlug) return;
@@ -418,6 +428,25 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           return;
         }
       }
+
+      // Hidratação instantânea a partir da sessão isolada da loja (lojacq_store_session:<slug>)
+      const cachedSession = readCachedStoreSession(empresaSlug);
+      if (cachedSession && active) {
+        const snapshot = buildAccountSnapshotFromSession(cachedSession);
+        if (snapshot) {
+          applyCustomerAccountToForm(snapshot);
+        }
+        if (Array.isArray(cachedSession.pedidos) && cachedSession.pedidos.length > 0) {
+          setTokenHydratedOrders(cachedSession.pedidos);
+        }
+        if (cachedSession.trackingPedidoId && cachedSession.trackingToken) {
+          setActiveTrackingSession({
+            pedidoId: cachedSession.trackingPedidoId,
+            token: cachedSession.trackingToken,
+          });
+        }
+      }
+
       const session = await getCustomerSession(empresaSlug);
       if (!active || !session) return;
       const res = await fetchCustomerAccount(empresaSlug);
@@ -429,6 +458,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         return;
       }
       applyCustomerAccountToForm(res.data);
+      const refreshed = readCachedStoreSession(empresaSlug);
+      if (refreshed && Array.isArray(refreshed.pedidos) && refreshed.pedidos.length > 0) {
+        setTokenHydratedOrders(refreshed.pedidos);
+      }
+      if (refreshed?.trackingPedidoId && refreshed?.trackingToken) {
+        setActiveTrackingSession({
+          pedidoId: refreshed.trackingPedidoId,
+          token: refreshed.trackingToken,
+        });
+      }
     };
     void loadAuthenticatedCustomer();
 
@@ -437,9 +476,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       if (!session || session.empresaSlug !== empresaSlug.trim().toLowerCase()) {
         setCustomerAccount(null);
         setTokenHydratedOrders(null);
+        setActiveTrackingSession(null);
         return;
       }
-      if (empresaSlug) {
+      const snapshot = buildAccountSnapshotFromSession(session);
+      if (snapshot) {
+        applyCustomerAccountToForm(snapshot);
+      }
+      if (Array.isArray(session.pedidos) && session.pedidos.length > 0) {
+        setTokenHydratedOrders(session.pedidos);
+      }
+      if (session.trackingPedidoId && session.trackingToken) {
+        setActiveTrackingSession({
+          pedidoId: session.trackingPedidoId,
+          token: session.trackingToken,
+        });
+      }
+      if (empresaSlug && !(session.trackingPedidoId && session.trackingToken)) {
         void fetchCustomerAccount(empresaSlug).then((res) => {
           if (active && res.ok && res.data) {
             applyCustomerAccountToForm(res.data);
@@ -501,9 +554,61 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
   }, [empresaSlug]);
 
+  const handleTokenSessionValidated = React.useCallback(
+    (pedidoId: string, token: string, force = false) => {
+      if (!empresaSlug || !pedidoId || !token) return;
+      const dedupeKey = `${empresaSlug}:${pedidoId}:${token}`;
+      if (!force && hydratedTokenKeyRef.current === dedupeKey) return;
+      hydratedTokenKeyRef.current = dedupeKey;
+
+      void hydrateStoreSessionFromToken(empresaSlug, pedidoId, token, empresaId, {
+        notify: false,
+      }).then((res) => {
+        if (!res.ok || !res.data) {
+          hydratedTokenKeyRef.current = '';
+          if (res.rawError) {
+            setStoreSessionError(extractSupabaseError(res.rawError));
+          } else if (res.error) {
+            setStoreSessionError({
+              code: res.invalidReason || null,
+              message: res.error,
+              details: null,
+              hint: null,
+            });
+          }
+          return;
+        }
+        setStoreSessionError(null);
+        applyCustomerAccountToForm(res.data.account);
+        setTokenHydratedOrders(res.data.orders);
+        setActiveTrackingSession({ pedidoId, token });
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [empresaSlug, empresaId]
+  );
+
+  // Hidratação automática imediata sempre que a URL da loja receber pedido + tk
+  useEffect(() => {
+    if (typeof window === 'undefined' || !empresaSlug) return;
+    const params = new URLSearchParams(window.location.search || '');
+    const pedidoId = String(params.get('pedido') || '').trim();
+    const tkParam = String(params.get('tk') || '').trim();
+    if (!pedidoId || tkParam.length < 16) return;
+    handleTokenSessionValidated(pedidoId, tkParam);
+  }, [empresaSlug, handleTokenSessionValidated]);
+
   const handleCloseTracker = () => {
+    const pendingPedido = recentOrderBanner?.pedidoId || activeTrackingSession?.pedidoId || '';
+    const pendingToken = trackingTokenParam || activeTrackingSession?.token || '';
     setIsTrackerOpen(false);
     setTrackingTokenParam(null);
+
+    // Garante que a sessão da loja esteja hidratada ao voltar do Acompanhar Pedido
+    if (pendingPedido && pendingToken.length >= 16 && !customerAccount) {
+      handleTokenSessionValidated(pendingPedido, pendingToken, true);
+    }
+
     if (typeof window === 'undefined') return;
     try {
       const url = new URL(window.location.href);
@@ -540,13 +645,32 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setIsAccountModalOpen(true);
   };
 
-  const handleOpenTrackOrder = () => {
+  const handleOpenTrackOrder = (specificPedidoId?: string) => {
+    if (
+      activeTrackingSession?.pedidoId &&
+      activeTrackingSession?.token &&
+      (!specificPedidoId || specificPedidoId === activeTrackingSession.pedidoId)
+    ) {
+      setRecentOrderBanner({
+        pedidoId: activeTrackingSession.pedidoId,
+        phone: identifiedPhone || customerAccount?.telefone || '',
+      });
+      setTrackingTokenParam(activeTrackingSession.token);
+      setIsTrackerOpen(true);
+      return;
+    }
     if (
       customerAccount?.status_vinculo === 'vinculado' ||
       confirmation?.telefone ||
       recentOrderBanner?.phone ||
       identifiedPhone
     ) {
+      if (specificPedidoId) {
+        setRecentOrderBanner({
+          pedidoId: specificPedidoId,
+          phone: identifiedPhone || customerAccount?.telefone || '',
+        });
+      }
       setIsTrackerOpen(true);
       return;
     }
@@ -557,33 +681,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     handleOpenAuthModal('track');
   };
 
-  const handleTokenSessionValidated = React.useCallback(
-    (pedidoId: string, token: string) => {
-      if (!empresaSlug || !pedidoId || !token) return;
-      void hydrateStoreSessionFromToken(empresaSlug, pedidoId, token, empresaId, {
-        notify: false,
-      }).then((res) => {
-        if (!res.ok || !res.data) {
-          if (res.rawError) {
-            setStoreSessionError(extractSupabaseError(res.rawError));
-          }
-          return;
-        }
-        setStoreSessionError(null);
-        applyCustomerAccountToForm(res.data.account);
-        setTokenHydratedOrders(res.data.orders);
-      });
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [empresaSlug, empresaId]
-  );
-
   const handleCustomerSignOut = async () => {
     await signOutCustomerAccount(empresaSlug);
     if (empresaSlug) clearSavedStorefrontPhone(empresaSlug);
     if (empresaId && empresaId !== empresaSlug) clearSavedStorefrontPhone(empresaId);
+    hydratedTokenKeyRef.current = '';
     setCustomerAccount(null);
     setTokenHydratedOrders(null);
+    setActiveTrackingSession(null);
+    setTrackingTokenParam(null);
     setStoreSessionError(null);
     setIdentifiedClient(null);
     setIdentifiedPhone('');
@@ -1167,19 +1273,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           )}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-sm font-extrabold text-[#1F2421] truncate">
-                            Olá, {(customerAccount.nome || 'Cliente').split(' ')[0]}
+                          <p className="text-sm font-extrabold text-[#1F2421] truncate flex items-center gap-1.5 flex-wrap">
+                            <span>
+                              Olá, {(customerAccount.nome || 'Cliente').split(' ')[0]}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#065F46]">
+                              · <ShieldCheck className="w-3 h-3" /> Conectado
+                            </span>
                           </p>
                           <p className="text-[11px] text-[#5C645E] flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono">
-                              {formatBrazilianWhatsAppMask(customerAccount.telefone)}
-                            </span>
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#065F46]">
-                              <ShieldCheck className="w-3 h-3" />
-                              {customerAccount.auth_metodo === 'telefone_simples'
-                                ? 'Conectado'
-                                : 'Acesso PIN'}
-                            </span>
+                            {customerAccount.telefone && (
+                              <span className="font-mono">
+                                {formatBrazilianWhatsAppMask(customerAccount.telefone)}
+                              </span>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -1191,7 +1298,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         className="h-8 px-2.5 rounded-lg border border-[#EAE5DC] bg-[#FAF8F5] text-[#5C645E] hover:text-[#1F2421] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <LogOut className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Sair</span>
+                        <span>Sair</span>
                       </button>
                     </div>
 
@@ -1223,7 +1330,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={handleOpenTrackOrder}
+                        onClick={() => handleOpenTrackOrder()}
                         className="h-8 px-3 rounded-lg border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-white text-[#1F2421] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Truck className="w-3.5 h-3.5" />
@@ -1273,7 +1380,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleOpenTrackOrder}
+                      onClick={() => handleOpenTrackOrder()}
                       className="h-9 px-3 rounded-xl border border-[#DDD6C9] bg-white hover:bg-[#F5F1EA] text-[#1F2421] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Truck className="w-3.5 h-3.5" />
@@ -1385,7 +1492,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={handleOpenTrackOrder}
+                      onClick={() => handleOpenTrackOrder(recentOrderBanner.pedidoId)}
                       className="h-9 px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Truck className="w-3.5 h-3.5" />
@@ -1394,6 +1501,93 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   </div>
                 </div>
               )}
+
+              {customerAccount &&
+                Array.isArray(tokenHydratedOrders) &&
+                tokenHydratedOrders.length > 0 && (() => {
+                  const activeOrdersList = tokenHydratedOrders.filter((o) =>
+                    isOrderActiveStatus(o.status)
+                  );
+                  const primaryActiveOrder = activeOrdersList[0] || null;
+                  const recentList = tokenHydratedOrders.slice(0, 3);
+                  return (
+                    <section className="rounded-2xl border border-[#E3DDD2] bg-white p-3.5 space-y-2.5 shadow-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-extrabold text-[#1F2421] flex items-center gap-1.5">
+                          <Package className="w-3.5 h-3.5" style={{ color: storePrimary }} />
+                          <span>
+                            {activeOrdersList.length > 0
+                              ? 'Pedidos em andamento e recentes'
+                              : 'Seus últimos pedidos'}
+                          </span>
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAccountTab('pedidos')}
+                          className="text-[11px] font-bold hover:underline cursor-pointer"
+                          style={{ color: storePrimary }}
+                        >
+                          Ver todos
+                        </button>
+                      </div>
+
+                      {primaryActiveOrder && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenTrackOrder(primaryActiveOrder.id)}
+                          className="w-full h-10 px-3.5 rounded-xl text-white text-xs font-extrabold inline-flex items-center justify-between gap-2 cursor-pointer hover:opacity-95 transition-opacity"
+                          style={{ backgroundColor: storePrimary }}
+                        >
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            <Truck className="w-4 h-4 shrink-0" />
+                            <span>
+                              Acompanhar pedido #{primaryActiveOrder.codigo}
+                            </span>
+                          </span>
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      )}
+
+                      <div className="divide-y divide-[#F0EBE2]">
+                        {recentList.map((ord) => (
+                          <div
+                            key={ord.id}
+                            className="py-2 first:pt-1 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-mono font-bold text-[#1F2421] truncate">
+                                #{ord.codigo}{' '}
+                                <span className="font-sans font-normal text-[#5C645E]">
+                                  · {formatBRL(ord.valor_total)}
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-[#5C645E] capitalize">
+                                {String(ord.status || 'analise').replace(/_/g, ' ')}
+                              </p>
+                            </div>
+                            {isOrderActiveStatus(ord.status) ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenTrackOrder(ord.id)}
+                                className="h-7 px-2.5 rounded-lg border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-[#F3EDE2] text-[11px] font-bold text-[#1F2421] cursor-pointer shrink-0"
+                              >
+                                Acompanhar
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAccountTab('pedidos')}
+                                className="h-7 px-2.5 rounded-lg border border-[#E3DDD2] bg-white hover:bg-[#FAF8F5] text-[11px] font-semibold text-[#5C645E] cursor-pointer shrink-0"
+                              >
+                                Detalhes
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })()}
 
               <StorefrontPwaInstallBanner
                 storeName={empresa?.nome || settings.nome_loja}
@@ -2333,6 +2527,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         trackingToken={trackingTokenParam}
         whatsappHref={whatsappHref}
         onTokenSessionValidated={handleTokenSessionValidated}
+        sessionError={storeSessionError}
+        onDismissSessionError={() => setStoreSessionError(null)}
         onClientUpdated={(updated) => {
           if (trackingTokenParam) return;
           setIdentifiedClient(updated);

@@ -95,6 +95,8 @@ interface StorefrontOrderTrackerProps {
   whatsappHref?: string | null;
   onClientUpdated?: (client: IdentifiedStorefrontClient) => void;
   onTokenSessionValidated?: (pedidoId: string, token: string) => void;
+  sessionError?: SupabaseErrorState | null;
+  onDismissSessionError?: () => void;
 }
 
 const PROGRESS_STEPS = ['Em Análise', 'Pendente', 'Em Rota', 'Entregue'] as const;
@@ -113,6 +115,8 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   whatsappHref = null,
   onClientUpdated,
   onTokenSessionValidated,
+  sessionError = null,
+  onDismissSessionError,
 }) => {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
   const [clientData, setClientData] = useState<IdentifiedStorefrontClient | null>(
@@ -130,11 +134,16 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   const [manualNotFound, setManualNotFound] = useState(false);
   const [manualMatchedOrder, setManualMatchedOrder] = useState<TrackedOrder | null>(null);
   const manualMatchedOrderRef = useRef<TrackedOrder | null>(null);
+  const onTokenSessionValidatedRef = useRef(onTokenSessionValidated);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     manualMatchedOrderRef.current = manualMatchedOrder;
   }, [manualMatchedOrder]);
+
+  useEffect(() => {
+    onTokenSessionValidatedRef.current = onTokenSessionValidated;
+  }, [onTokenSessionValidated]);
 
   // Estado do modal "Editar endereço"
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
@@ -216,7 +225,10 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
             setServidorAgora(tokenRes.order.servidor_agora);
           }
           if (!isBackground) {
-            onTokenSessionValidated?.(tokenRes.order.pedido_id || highlightedOrderId, cleanToken);
+            onTokenSessionValidatedRef.current?.(
+              tokenRes.order.pedido_id || highlightedOrderId,
+              cleanToken
+            );
           }
           return;
         }
@@ -317,7 +329,6 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       highlightedOrderId,
       clientData?.nome,
       clienteNome,
-      onTokenSessionValidated,
     ]
   );
 
@@ -586,6 +597,13 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           <SupabaseErrorAlert
             error={errorState}
             onDismiss={() => setErrorState(null)}
+          />
+        )}
+
+        {sessionError && (
+          <SupabaseErrorAlert
+            error={sessionError}
+            onDismiss={onDismissSessionError}
           />
         )}
 

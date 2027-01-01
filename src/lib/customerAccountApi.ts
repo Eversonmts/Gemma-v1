@@ -11,6 +11,9 @@ export interface CustomerSessionInfo {
   clienteId: string;
   telefone: string;
   nome?: string | null;
+  endereco?: CustomerAddress | null;
+  pedidosEmAndamento?: CustomerOrder[];
+  pedidos?: CustomerOrder[];
   trackingPedidoId?: string | null;
   trackingToken?: string | null;
   source?: 'phone' | 'tracking_token';
@@ -160,12 +163,30 @@ function parseSessionPayload(raw: string, slug: string): CustomerSessionInfo | n
     if (Date.parse(parsed.expiresAt) <= Date.now()) {
       return null;
     }
+    const parsedAddr =
+      parsed.endereco && typeof parsed.endereco === 'object'
+        ? normalizeAddress(parsed.endereco)
+        : null;
+    const parsedPedidos = Array.isArray(parsed.pedidos)
+      ? parsed.pedidos.map(normalizeOrder).filter((o): o is CustomerOrder => Boolean(o))
+      : [];
+    const parsedEmAndamento = Array.isArray(parsed.pedidosEmAndamento)
+      ? parsed.pedidosEmAndamento
+          .map(normalizeOrder)
+          .filter((o): o is CustomerOrder => Boolean(o))
+      : parsedPedidos.filter(
+          (o) => !['entregue', 'cancelado'].includes(String(o.status || '').toLowerCase())
+        );
+
     return {
       empresaSlug: slug,
       empresaId: parsed.empresaId ? String(parsed.empresaId) : null,
       clienteId: parsed.clienteId ? String(parsed.clienteId) : '',
       telefone: normalizeBrazilianWhatsApp(parsed.telefone || ''),
       nome: parsed.nome ? String(parsed.nome) : null,
+      endereco: parsedAddr && parsedAddr.endereco ? parsedAddr : null,
+      pedidosEmAndamento: parsedEmAndamento,
+      pedidos: parsedPedidos,
       trackingPedidoId: parsed.trackingPedidoId ? String(parsed.trackingPedidoId) : null,
       trackingToken: parsed.trackingToken ? String(parsed.trackingToken) : null,
       source: parsed.source === 'tracking_token' ? 'tracking_token' : 'phone',
@@ -174,6 +195,37 @@ function parseSessionPayload(raw: string, slug: string): CustomerSessionInfo | n
   } catch {
     return null;
   }
+}
+
+export function isOrderActiveStatus(status: string | null | undefined): boolean {
+  const s = String(status || '').toLowerCase().trim();
+  return s !== 'entregue' && s !== 'cancelado';
+}
+
+export function buildAccountSnapshotFromSession(
+  session: CustomerSessionInfo
+): CustomerAccount | null {
+  if (!session || (!session.clienteId && !session.trackingPedidoId && !session.telefone)) {
+    return null;
+  }
+  return {
+    id: session.clienteId || session.trackingPedidoId || 'session',
+    empresa_id: session.empresaId || '',
+    cliente_id: session.clienteId || null,
+    telefone: normalizeBrazilianWhatsApp(session.telefone || ''),
+    nome: session.nome || 'Cliente',
+    email: null,
+    avatar_url: null,
+    status_vinculo: 'vinculado',
+    auth_metodo: 'telefone_simples',
+    qtd_correspondencias: 1,
+    pref_promocoes: false,
+    pref_promocoes_em: null,
+    pref_atualizacoes_pedido: true,
+    pref_atualizacoes_pedido_em: null,
+    cadastrado_em: null,
+    enderecos: session.endereco ? [session.endereco] : [],
+  };
 }
 
 function readStoredSession(empresaSlug: string): CustomerSessionInfo | null {
@@ -397,6 +449,7 @@ function saveSessionFromAccount(
   extra?: {
     trackingPedidoId?: string | null;
     trackingToken?: string | null;
+    orders?: CustomerOrder[];
     source?: 'phone' | 'tracking_token';
     notify?: boolean;
   }
@@ -404,6 +457,10 @@ function saveSessionFromAccount(
   const clienteId = account.cliente_id || account.id;
   const hasTokenAuth = Boolean(extra?.trackingPedidoId && extra?.trackingToken);
   if ((!clienteId || !account.telefone) && !hasTokenAuth) return;
+  const primaryAddress =
+    account.enderecos.find((a) => a.principal) || account.enderecos[0] || null;
+  const allOrders = Array.isArray(extra?.orders) ? extra.orders : [];
+  const activeOrders = allOrders.filter((o) => isOrderActiveStatus(o.status));
   writeStoredSession(
     {
       empresaSlug: normalizeSlug(empresaSlug),
@@ -411,6 +468,9 @@ function saveSessionFromAccount(
       clienteId: clienteId || '',
       telefone: account.telefone || '',
       nome: account.nome || null,
+      endereco: primaryAddress,
+      pedidosEmAndamento: activeOrders,
+      pedidos: allOrders,
       trackingPedidoId: extra?.trackingPedidoId || null,
       trackingToken: extra?.trackingToken || null,
       source: extra?.source || 'phone',
@@ -465,7 +525,67 @@ export async function hydrateStoreSessionFromToken(
     }
 
     const payload = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
-    if (!payload.ok || !payload.account) {
+    const rawAccountCandidate =
+      payload.account && typeof payload.account === 'object'
+        ? payload.account
+        : payload.cliente && typeof payload.cliente === 'object'
+          ? {
+              ...payload.cliente,
+              id: payload.cliente.id || payload.cliente_id || cleanPedidoId,
+              empresa_id: payload.empresa_id || payload.cliente.empresa_id || '',
+              cliente_id: payload.cliente.cliente_id || payload.cliente.id || payload.cliente_id || null,
+              status_vinculo: 'vinculado',
+              auth_metodo: 'telefone_simples',
+              enderecos:
+                Array.isArray(payload.cliente.enderecos) && payload.cliente.enderecos.length > 0
+                  ? payload.cliente.enderecos
+                  : payload.endereco && typeof payload.endereco === 'string'
+                    ? [
+                        {
+                          id: `pedido-${cleanPedidoId}`,
+                          apelido: 'Endereço de entrega',
+                          endereco: payload.endereco,
+                          numero: payload.numero || 'S/N',
+                          bairro: payload.bairro || '',
+                          cidade: payload.cidade || '',
+                          estado: payload.estado || payload.uf || null,
+                          ponto_referencia: payload.ponto_referencia || null,
+                          observacoes: payload.observacao_cliente || null,
+                          principal: true,
+                        },
+                      ]
+                    : [],
+            }
+          : payload.ok && (payload.cliente_id || payload.cliente_nome || payload.nome)
+            ? {
+                id: payload.cliente_id || cleanPedidoId,
+                empresa_id: payload.empresa_id || '',
+                cliente_id: payload.cliente_id || null,
+                telefone: payload.cliente_telefone || payload.telefone || '',
+                nome: payload.cliente_nome || payload.nome || 'Cliente',
+                status_vinculo: 'vinculado',
+                auth_metodo: 'telefone_simples',
+                enderecos:
+                  payload.endereco && typeof payload.endereco === 'string'
+                    ? [
+                        {
+                          id: `pedido-${cleanPedidoId}`,
+                          apelido: 'Endereço de entrega',
+                          endereco: payload.endereco,
+                          numero: payload.numero || 'S/N',
+                          bairro: payload.bairro || '',
+                          cidade: payload.cidade || '',
+                          estado: payload.estado || payload.uf || null,
+                          ponto_referencia: payload.ponto_referencia || null,
+                          observacoes: payload.observacao_cliente || null,
+                          principal: true,
+                        },
+                      ]
+                    : [],
+              }
+            : null;
+
+    if (!payload.ok || !rawAccountCandidate) {
       const motivo = String(payload.motivo || '').toUpperCase();
       return {
         ok: false,
@@ -478,7 +598,9 @@ export async function hydrateStoreSessionFromToken(
     }
 
     // Isolamento estrito por empresa_id e slug
-    const returnedEmpresaId = String(payload.empresa_id || payload.account?.empresa_id || '').trim();
+    const returnedEmpresaId = String(
+      payload.empresa_id || rawAccountCandidate?.empresa_id || ''
+    ).trim();
     if (
       expectedEmpresaId &&
       returnedEmpresaId &&
@@ -491,7 +613,7 @@ export async function hydrateStoreSessionFromToken(
       };
     }
 
-    const account = normalizeAccount(payload.account);
+    const account = normalizeAccount(rawAccountCandidate);
     if (!account) {
       return {
         ok: false,
@@ -500,13 +622,21 @@ export async function hydrateStoreSessionFromToken(
       };
     }
 
-    const orders = Array.isArray(payload.pedidos)
-      ? payload.pedidos.map(normalizeOrder).filter((o): o is CustomerOrder => Boolean(o))
-      : [];
+    const rawPedidosList = Array.isArray(payload.pedidos)
+      ? payload.pedidos
+      : Array.isArray(payload.historico_pedidos)
+        ? payload.historico_pedidos
+        : Array.isArray(payload.pedidos_em_andamento)
+          ? payload.pedidos_em_andamento
+          : [];
+    const orders = rawPedidosList
+      .map(normalizeOrder)
+      .filter((o): o is CustomerOrder => Boolean(o));
 
     saveSessionFromAccount(slug, account, {
       trackingPedidoId: cleanPedidoId,
       trackingToken: cleanToken,
+      orders,
       source: 'tracking_token',
       notify: options?.notify !== false,
     });
@@ -519,6 +649,11 @@ export async function hydrateStoreSessionFromToken(
   } catch (err: any) {
     return mapRpcError(err, 'Falha de conexão ao restaurar sua sessão da loja.');
   }
+}
+
+export function readCachedStoreSession(empresaSlug?: string): CustomerSessionInfo | null {
+  if (!empresaSlug) return null;
+  return readStoredSession(empresaSlug);
 }
 
 export async function getCustomerSession(
