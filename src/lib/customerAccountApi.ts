@@ -855,6 +855,9 @@ export async function fetchCustomerAccount(
       if (!error && data) {
         const account = normalizeAccount(data);
         if (account) {
+          const dbAddresses = Array.isArray(account.enderecos) ? account.enderecos : [];
+          const dbPrimary =
+            dbAddresses.find((a) => a.principal) ?? dbAddresses[0] ?? null;
           saveSessionFromAccount(slug, account, {
             trackingPedidoId: session.trackingPedidoId || null,
             trackingToken: session.trackingToken || null,
@@ -862,14 +865,22 @@ export async function fetchCustomerAccount(
             source: session.source || 'phone',
             notify: false,
           });
-          const dbPrimary =
-            account.enderecos.find((a) => a.principal) ?? account.enderecos[0] ?? null;
           const addrKey = resolveCustomerAddressKey(
             account.telefone,
             account.cliente_id || account.id
           );
-          if (addrKey && dbPrimary) {
-            saveScopedPrimaryAddress(slug, addrKey, dbPrimary);
+          if (addrKey) {
+            if (dbPrimary) {
+              saveScopedPrimaryAddress(slug, addrKey, dbPrimary);
+            } else {
+              const currentScoped = readScopedCustomerAddresses(slug, addrKey);
+              if (currentScoped.primaryOverride) {
+                writeScopedCustomerAddresses(slug, addrKey, {
+                  ...currentScoped,
+                  primaryOverride: null,
+                });
+              }
+            }
           }
           return { ok: true, data: account };
         }

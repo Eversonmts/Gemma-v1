@@ -144,18 +144,11 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
 
   const displayedAddresses = useMemo(() => {
     const dbList = Array.isArray(account.enderecos) ? account.enderecos : [];
-    const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
     if (dbList.length > 0) {
-      return mergeCustomerAddresses(dbList, null, scoped, { preferDb: true });
+      return dbList;
     }
-    const cachedSession = readCachedStoreSession(empresaSlug);
-    const sessionMatchesCustomer =
-      cachedSession &&
-      resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) ===
-        clienteAddressKey;
-    const fallbackPrimary = sessionMatchesCustomer ? cachedSession?.endereco || null : null;
-    return mergeCustomerAddresses([], fallbackPrimary, scoped);
-  }, [empresaSlug, clienteAddressKey, account.enderecos, addressSyncTick]);
+    return [];
+  }, [account.enderecos, addressSyncTick]);
 
   // Pedidos
   const [orders, setOrders] = useState<CustomerOrder[]>(() => initialOrders || []);
@@ -233,10 +226,8 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
       .then((res) => {
         if (!active || !res.ok || !res.data) return;
         const dbAddresses = Array.isArray(res.data.enderecos) ? res.data.enderecos : [];
-        const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
-        const merged = mergeCustomerAddresses(dbAddresses, null, scoped, { preferDb: true });
         setAddressSyncTick((t) => t + 1);
-        onAccountChange({ ...res.data, enderecos: merged });
+        onAccountChange({ ...res.data, enderecos: dbAddresses });
       })
       .finally(() => {
         if (active) setLoadingAddresses(false);
@@ -1079,7 +1070,9 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
             ) : (
               <div className="space-y-2.5">
                 {displayedAddresses.map((addr) => {
-                  const full = formatClientFullAddress(addr);
+                  const streetLine = [addr.endereco, addr.numero].filter(Boolean).join(', ');
+                  const cityState = [addr.cidade, addr.estado].filter(Boolean).join('/');
+                  const localityLine = [addr.bairro, cityState].filter(Boolean).join(' · ');
                   const busy = busyAddrId === addr.id;
                   const canRemove = !addr.principal || displayedAddresses.length > 1;
                   return (
@@ -1098,7 +1091,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                             {addr.principal ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
                                 <Check className="w-3 h-3" />
-                                Endereço principal
+                                Principal
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF8F5] text-[#5C645E] border border-[#DDD6C9]">
@@ -1106,7 +1099,16 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-[#4A524C] leading-snug">{full}</p>
+                          {streetLine && (
+                            <p className="text-xs font-semibold text-[#1F2421] leading-snug">
+                              {streetLine}
+                            </p>
+                          )}
+                          {localityLine && (
+                            <p className="text-xs text-[#4A524C] leading-snug">
+                              {localityLine}
+                            </p>
+                          )}
                           {addr.cep && (
                             <p className="text-[11px] text-[#7A827C] font-mono">
                               CEP: {formatCepMask(addr.cep)}

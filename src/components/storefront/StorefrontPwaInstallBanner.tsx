@@ -15,6 +15,7 @@ interface StorefrontPwaInstallBannerProps {
   logoUrl?: string | null;
   primaryColor?: string | null;
   className?: string;
+  compact?: boolean;
 }
 
 function isRunningStandalone(): boolean {
@@ -39,7 +40,15 @@ function readPwaDismissed(storageKey: string): boolean {
 
 export const StorefrontPwaInstallBanner: React.FC<
   StorefrontPwaInstallBannerProps
-> = ({ storeName, empresaId, storeKey, logoUrl, primaryColor, className = '' }) => {
+> = ({
+  storeName,
+  empresaId,
+  storeKey,
+  logoUrl,
+  primaryColor,
+  className = '',
+  compact = true,
+}) => {
   const { isInstalled, isIosSafari, triggerInstallPrompt: runPrompt } = usePWAInstall();
   const dismissScope = String(empresaId || storeKey || '').trim();
   const dismissStorageKey = dismissScope ? `pwa_install_dismissed_${dismissScope}` : '';
@@ -94,19 +103,16 @@ export const StorefrontPwaInstallBanner: React.FC<
   const handleInstallClick = async () => {
     setInlineNotice(null);
 
-    // 1. Fluxo principal: prompt nativo capturado via beforeinstallprompt
     if (hasCapturedInstallPrompt()) {
       await runPrompt();
       return;
     }
 
-    // 2. iOS / Safari: navegador não expõe beforeinstallprompt -> exibe orientação curta após tentativa
     if (isIosSafari) {
       setShowIosModal(true);
       return;
     }
 
-    // 3. Android / Desktop sem prompt ainda: revalida SW e manifest da loja (com fallback blob)
     setChecking(true);
     try {
       if (storeKey) {
@@ -124,7 +130,7 @@ export const StorefrontPwaInstallBanner: React.FC<
         return;
       }
       setInlineNotice(
-        'Para instalar agora, abra o menu do navegador e toque em "Instalar aplicativo" ou "Adicionar à tela inicial".'
+        'Abra o menu do navegador e toque em "Instalar aplicativo" ou "Adicionar à tela inicial".'
       );
     } finally {
       setChecking(false);
@@ -133,62 +139,116 @@ export const StorefrontPwaInstallBanner: React.FC<
 
   return (
     <>
-      <div
-        className={`relative rounded-2xl border border-[#E3DDD2] bg-white px-3.5 py-3 shadow-xs ${className}`}
-      >
-        <div className="flex items-center gap-3">
-          <div
-            className="w-11 h-11 rounded-xl shrink-0 overflow-hidden flex items-center justify-center text-white border border-black/5"
-            style={{ backgroundColor: safeLogo ? '#FFFFFF' : safeColor }}
-          >
-            {safeLogo ? (
-              <img
-                src={safeLogo}
-                alt={cleanName}
-                onError={() => setLogoFailed(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <Smartphone className="w-5 h-5" />
-            )}
+      {compact ? (
+        <div
+          className={`relative rounded-xl border border-[#E3DDD2] bg-white/95 px-2.5 py-1.5 ${className}`}
+        >
+          <div className="flex items-center gap-2">
+            <div
+              className="w-6 h-6 rounded-md shrink-0 overflow-hidden flex items-center justify-center text-white"
+              style={{ backgroundColor: safeLogo ? '#FFFFFF' : safeColor }}
+            >
+              {safeLogo ? (
+                <img
+                  src={safeLogo}
+                  alt={cleanName}
+                  onError={() => setLogoFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Smartphone className="w-3.5 h-3.5" />
+              )}
+            </div>
+
+            <p className="text-[11px] font-semibold text-[#3F4741] truncate flex-1 min-w-0">
+              Instalar app <span className="font-bold text-[#1F2421]">{cleanName}</span>
+            </p>
+
+            <button
+              type="button"
+              disabled={checking}
+              onClick={() => void handleInstallClick()}
+              className="h-6 px-2.5 rounded-lg text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:opacity-95 transition-opacity disabled:opacity-65"
+              style={{ backgroundColor: safeColor }}
+            >
+              <Download className="w-3 h-3" />
+              <span>{checking ? '...' : 'Instalar'}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Fechar aviso de instalação"
+              onClick={handleDismiss}
+              className="w-5 h-5 rounded-full text-[#71717A] hover:bg-[#F5F1EA] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
           </div>
 
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-extrabold text-[#1F2421] leading-tight truncate">
-              Instalar aplicativo {cleanName}
+          {inlineNotice && (
+            <p className="mt-1.5 pt-1.5 border-t border-[#F0EBE2] text-[10px] text-[#5C645E] leading-snug">
+              {inlineNotice}
             </p>
-            <p className="text-[11px] text-[#5C645E] leading-snug mt-0.5">
-              Acesse direto da tela inicial e acompanhe seus pedidos.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={checking}
-            onClick={() => void handleInstallClick()}
-            className="h-9 px-3 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-95 transition-opacity disabled:opacity-65"
-            style={{ backgroundColor: safeColor }}
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{checking ? 'Verificando...' : 'Instalar'}</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="Fechar aviso de instalação"
-            onClick={handleDismiss}
-            className="w-6 h-6 -mr-1 rounded-full text-[#71717A] hover:bg-[#F5F1EA] inline-flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          )}
         </div>
+      ) : (
+        <div
+          className={`relative rounded-2xl border border-[#E3DDD2] bg-white px-3.5 py-3 shadow-xs ${className}`}
+        >
+          <div className="flex items-center gap-3">
+            <div
+              className="w-10 h-10 rounded-xl shrink-0 overflow-hidden flex items-center justify-center text-white border border-black/5"
+              style={{ backgroundColor: safeLogo ? '#FFFFFF' : safeColor }}
+            >
+              {safeLogo ? (
+                <img
+                  src={safeLogo}
+                  alt={cleanName}
+                  onError={() => setLogoFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Smartphone className="w-5 h-5" />
+              )}
+            </div>
 
-        {inlineNotice && (
-          <p className="mt-2 pt-2 border-t border-[#F0EBE2] text-[11px] text-[#5C645E] leading-snug">
-            {inlineNotice}
-          </p>
-        )}
-      </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-extrabold text-[#1F2421] leading-tight truncate">
+                Instalar aplicativo {cleanName}
+              </p>
+              <p className="text-[11px] text-[#5C645E] leading-snug mt-0.5">
+                Acesse direto da tela inicial e acompanhe seus pedidos.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={checking}
+              onClick={() => void handleInstallClick()}
+              className="h-9 px-3 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-95 transition-opacity disabled:opacity-65"
+              style={{ backgroundColor: safeColor }}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{checking ? 'Verificando...' : 'Instalar'}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Fechar aviso de instalação"
+              onClick={handleDismiss}
+              className="w-6 h-6 -mr-1 rounded-full text-[#71717A] hover:bg-[#F5F1EA] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {inlineNotice && (
+            <p className="mt-2 pt-2 border-t border-[#F0EBE2] text-[11px] text-[#5C645E] leading-snug">
+              {inlineNotice}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Aviso curto específico para iOS / Safari (onde beforeinstallprompt não existe) */}
       {showIosModal && (

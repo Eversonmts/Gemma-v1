@@ -66,7 +66,7 @@ import { criarPedidoUnificado } from '../services/orderService';
 import { getActiveEmpresaSlug } from '../lib/empresaTenant';
 import { ensureOrderTrackingToken } from '../lib/orderTrackingLink';
 import { applyStorePwaHead } from '../lib/pwaTenant';
-import { saveStorefrontPhone } from '../lib/storefrontTracking';
+import { parseConcatenatedAddress, saveStorefrontPhone } from '../lib/storefrontTracking';
 import { PaymentMethod, Produto } from '../types/gema';
 import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 
@@ -594,39 +594,39 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
             const dbAddresses = Array.isArray(accRes.data.enderecos)
               ? accRes.data.enderecos
               : [];
-            const addrKey = resolveCustomerAddressKey(
-              accRes.data.telefone,
-              accRes.data.cliente_id || accRes.data.id
-            );
-            const scoped = readScopedCustomerAddresses(targetStoreSlug, addrKey);
-            const merged = mergeCustomerAddresses(dbAddresses, null, scoped, {
-              preferDb: dbAddresses.length > 0,
-            });
-            setSavedSessionAddresses(merged);
+            setSavedSessionAddresses(dbAddresses);
             const primary =
-              (dbAddresses.length > 0
-                ? dbAddresses.find((e) => e.principal) ?? dbAddresses[0]
-                : null) ??
-              merged[0] ??
-              null;
+              dbAddresses.find((e) => e.principal) ?? dbAddresses[0] ?? null;
             if (primary) {
+              const parsed = parseConcatenatedAddress({
+                endereco: primary.endereco,
+                numero: primary.numero,
+                bairro: primary.bairro,
+                cidade: primary.cidade,
+                estado: primary.estado,
+              });
               setSelectedSavedAddressId(primary.id);
               const loadedCities = getServedCitiesFromTaxas(loadedTaxas);
-              const matchedCity = matchServedCityOption(primary.cidade, loadedCities);
-              setGuidedRua((prev) => (prev.trim() ? prev : primary.endereco || ''));
+              const matchedCity = matchServedCityOption(parsed.cidade, loadedCities);
+              setGuidedRua((prev) => (prev.trim() ? prev : parsed.endereco || ''));
               setGuidedNumero((prev) => {
                 if (prev.trim()) return prev;
-                return String(primary.numero || '').replace(/\D/g, '');
+                return String(parsed.numero || '').replace(/\D/g, '');
               });
-              if (String(primary.numero || '').toUpperCase().includes('S/N')) {
+              if (String(parsed.numero || '').toUpperCase().includes('S/N')) {
                 setGuidedSemNumero(true);
               }
               setGuidedComplemento((prev) =>
-                prev.trim() ? prev : primary.complemento || primary.ponto_referencia || ''
+                prev.trim()
+                  ? prev
+                  : primary.complemento ||
+                    primary.ponto_referencia ||
+                    primary.observacoes ||
+                    ''
               );
-              setGuidedBairro((prev) => (prev.trim() ? prev : primary.bairro || ''));
+              setGuidedBairro((prev) => (prev.trim() ? prev : parsed.bairro || ''));
               setGuidedCidade((prev) =>
-                prev.trim() ? prev : matchedCity || primary.cidade || ''
+                prev.trim() ? prev : matchedCity || parsed.cidade || ''
               );
               if (matchedCity) {
                 setGuidedOutraCidade(false);
@@ -1382,20 +1382,29 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       setGuidedOutroBairro(false);
       return;
     }
+    const parsed = parseConcatenatedAddress({
+      endereco: target.endereco,
+      numero: target.numero,
+      bairro: target.bairro,
+      cidade: target.cidade,
+      estado: target.estado,
+    });
     setSelectedSavedAddressId(target.id);
-    setGuidedRua(target.endereco || '');
-    const digits = String(target.numero || '').replace(/\D/g, '');
+    setGuidedRua(parsed.endereco || '');
+    const digits = String(parsed.numero || '').replace(/\D/g, '');
     if (digits) {
       setGuidedNumero(digits);
       setGuidedSemNumero(false);
-    } else if (String(target.numero || '').toUpperCase().includes('S/N')) {
+    } else if (String(parsed.numero || '').toUpperCase().includes('S/N')) {
       setGuidedNumero('');
       setGuidedSemNumero(true);
     }
-    setGuidedComplemento(target.complemento || target.ponto_referencia || '');
-    setGuidedBairro(target.bairro || '');
-    const matchedCity = matchServedCityOption(target.cidade, servedCities);
-    setGuidedCidade(matchedCity || target.cidade || '');
+    setGuidedComplemento(
+      target.complemento || target.ponto_referencia || target.observacoes || ''
+    );
+    setGuidedBairro(parsed.bairro || '');
+    const matchedCity = matchServedCityOption(parsed.cidade, servedCities);
+    setGuidedCidade(matchedCity || parsed.cidade || '');
     setGuidedOutraCidade(false);
     setGuidedOutroBairro(false);
     setGuidedStepError(null);
