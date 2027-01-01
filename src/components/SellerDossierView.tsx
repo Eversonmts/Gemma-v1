@@ -1207,7 +1207,7 @@ export const SellerDossierView: React.FC<SellerDossierViewProps> = ({
                                 ? 'Em Rota'
                                 : ord.status === 'proxima'
                                   ? 'Próxima'
-                                  : ord.status === 'analise'
+                                  : ord.status === 'em_analise' || ord.status === 'analise'
                                     ? 'Análise'
                                     : 'Pendente'}
                           </Badge>

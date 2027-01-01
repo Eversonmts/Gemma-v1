@@ -36,6 +36,7 @@ import {
   formatScheduleLabel,
   getOrderAddressParts,
   getOrderEffectiveDateISO,
+  isOrderInAnalysisStatus,
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import {
@@ -97,6 +98,7 @@ interface OrderDetailModalProps {
 }
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
+  em_analise: 'Em Análise',
   analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
@@ -1076,7 +1078,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
         {/* Primary Status & Edit Actions */}
         <div className="pt-2 border-t border-border space-y-2">
-          {canChangeStatus && order.status === 'analise' && (
+          {canChangeStatus && isOrderInAnalysisStatus(order.status) && (
             <Button
               type="button"
               variant="gradient"

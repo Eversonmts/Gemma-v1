@@ -207,6 +207,119 @@ export function composeClientObservacoes(
   return parts.length > 0 ? parts.join(' • ') : null;
 }
 
+export interface ParsedAddressFields {
+  endereco: string;
+  numero: string;
+  bairro: string;
+  cidade: string;
+  estado: string;
+}
+
+/**
+ * Faz parse seguro quando `numero` ou `cidade` vêm vazios e `endereco` está concatenado
+ * (ex.: "Rua X, 72 - Pinhais - PR" ou "Rua X, 72, Centro - Pinhais / PR").
+ * Nunca depende de coluna `uf` em `public.clientes`.
+ */
+export function parseConcatenatedAddress(input: {
+  endereco?: string | null;
+  numero?: string | null;
+  bairro?: string | null;
+  cidade?: string | null;
+  estado?: string | null;
+}): ParsedAddressFields {
+  let rua = String(input.endereco || '').trim();
+  let numero = String(input.numero || '').trim();
+  let bairro = String(input.bairro || '').trim();
+  let cidade = String(input.cidade || '').trim();
+  let estado = String(input.estado || '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
+
+  if (cidade) {
+    const cityUfMatch = cidade.match(/^(.+?)\s*(?:[-/]|[(])\s*([A-Za-z]{2})[)]?$/);
+    if (cityUfMatch && BRAZIL_UFS.includes(cityUfMatch[2].toUpperCase() as (typeof BRAZIL_UFS)[number])) {
+      cidade = cityUfMatch[1].trim();
+      if (!estado) estado = cityUfMatch[2].toUpperCase();
+    }
+  }
+
+  if (rua && (!numero || !cidade)) {
+    let working = rua.replace(/\s*[—–]\s*/g, ' - ').trim();
+
+    // Remove sufixo de UF no final (ex.: "- PR", "/ PR", "-PR")
+    const trailingUfMatch = working.match(/^(.*?)(?:\s*[-/]\s*|\s+[(])([A-Za-z]{2})[)]?$/);
+    if (
+      trailingUfMatch &&
+      BRAZIL_UFS.includes(trailingUfMatch[2].toUpperCase() as (typeof BRAZIL_UFS)[number])
+    ) {
+      if (!estado) estado = trailingUfMatch[2].toUpperCase();
+      working = trailingUfMatch[1].trim();
+    }
+
+    // Divide segmentos por " - "
+    const dashParts = working
+      .split(/\s+-\s+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (dashParts.length >= 2) {
+      const lastPart = dashParts[dashParts.length - 1];
+      const looksLikeCity =
+        lastPart.length >= 2 &&
+        lastPart.length <= 60 &&
+        !/^\d+[A-Za-z]?$/.test(lastPart) &&
+        !/^cep[:\s]/i.test(lastPart);
+
+      if (looksLikeCity && !cidade) {
+        const cityWithBairro = lastPart.split(',').map((p) => p.trim()).filter(Boolean);
+        if (cityWithBairro.length >= 2 && !bairro) {
+          bairro = cityWithBairro[0];
+          cidade = cityWithBairro.slice(1).join(', ');
+        } else {
+          cidade = lastPart;
+        }
+        dashParts.pop();
+      }
+      working = dashParts.join(' - ').trim();
+    }
+
+    // Extrai número e possível bairro do segmento da rua (ex.: "Rua X, 72" ou "Rua X, 72, Centro")
+    const commaParts = working
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (commaParts.length >= 2) {
+      const candidateNumRaw = commaParts[1]
+        .replace(/^(?:n[°ºo.]?\s*)/i, '')
+        .trim();
+      const numMatch = candidateNumRaw.match(/^(\d+[A-Za-z0-9/-]*|s\/?n\.?)(?:\s+.*)?$/i);
+      if (numMatch && !numero) {
+        numero = numMatch[1].toUpperCase().replace(/^SN\.?$/, 'S/N');
+        rua = commaParts[0];
+        if (commaParts.length >= 3 && !bairro) {
+          bairro = commaParts[2];
+        }
+      } else if (!numero && /^\d+/.test(commaParts[commaParts.length - 1])) {
+        numero = commaParts[commaParts.length - 1].trim();
+        rua = commaParts.slice(0, -1).join(', ');
+      }
+    } else if (working !== rua) {
+      rua = working;
+    }
+  }
+
+  if (!estado && cidade) {
+    estado = inferUfFromCity(cidade);
+  }
+
+  return {
+    endereco: rua,
+    numero,
+    bairro,
+    cidade,
+    estado,
+  };
+}
+
 export function formatClientFullAddress(client: {
   endereco?: string | null;
   numero?: string | null;
@@ -214,11 +327,12 @@ export function formatClientFullAddress(client: {
   cidade?: string | null;
   estado?: string | null;
 }): string {
-  const rua = String(client.endereco || '').trim();
-  const numero = String(client.numero || '').trim();
-  const bairro = String(client.bairro || '').trim();
-  const cidade = String(client.cidade || '').trim();
-  const uf = String(client.estado || '').trim().toUpperCase() || inferUfFromCity(cidade);
+  const parsed = parseConcatenatedAddress(client);
+  const rua = parsed.endereco;
+  const numero = parsed.numero;
+  const bairro = parsed.bairro;
+  const cidade = parsed.cidade;
+  const uf = parsed.estado || inferUfFromCity(cidade);
 
   const streetPart = [rua, numero].filter(Boolean).join(', ');
   const cityPart = [cidade, uf].filter(Boolean).join('/');
@@ -325,7 +439,7 @@ function toFiniteNumber(val: unknown): number | null {
 }
 
 function normalizeTrackedOrderRow(row: any): TrackedOrder {
-  const status = String(row?.status || 'analise').toLowerCase().trim();
+  const status = String(row?.status || 'em_analise').toLowerCase().trim();
   const explicitEmRota = row?.em_rota === true;
   const lat = toFiniteNumber(row?.lat ?? row?.latitude ?? row?.rota_lat);
   const lng = toFiniteNumber(row?.lng ?? row?.longitude ?? row?.rota_lng);
@@ -350,18 +464,18 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
     (!rawNumero && !rawBairro && !rawCidade && typeof row?.endereco === 'string'
       ? row.endereco
       : null);
-  const cleanLogradouro =
-    rawLogradouro && String(rawLogradouro).trim()
-      ? String(rawLogradouro).trim()
-      : null;
-  const cleanNumero =
-    rawNumero && String(rawNumero).trim() ? String(rawNumero).trim() : null;
-  const cleanBairro =
-    rawBairro && String(rawBairro).trim() ? String(rawBairro).trim() : null;
-  const cleanCidade =
-    rawCidade && String(rawCidade).trim() ? String(rawCidade).trim() : null;
-  const cleanUf =
-    rawUf && String(rawUf).trim() ? String(rawUf).trim().toUpperCase() : null;
+  const parsedAddr = parseConcatenatedAddress({
+    endereco: rawLogradouro ? String(rawLogradouro) : '',
+    numero: rawNumero ? String(rawNumero) : '',
+    bairro: rawBairro ? String(rawBairro) : '',
+    cidade: rawCidade ? String(rawCidade) : '',
+    estado: rawUf ? String(rawUf) : '',
+  });
+  const cleanLogradouro = parsedAddr.endereco || null;
+  const cleanNumero = parsedAddr.numero || null;
+  const cleanBairro = parsedAddr.bairro || null;
+  const cleanCidade = parsedAddr.cidade || null;
+  const cleanUf = parsedAddr.estado || null;
   const isSummaryOnlyAddress =
     !cleanNumero &&
     !cleanBairro &&
@@ -663,17 +777,33 @@ export async function atualizarEnderecoClienteLoja(
   };
 
   try {
-    const rpcRes = await supabase.rpc('rpc_atualizar_endereco_cliente_loja', {
+    const composedObs =
+      composeClientObservacoes(pontoReferencia, observacao) || observacao || null;
+
+    let rpcRes = await supabase.rpc('rpc_atualizar_endereco_cliente_loja', {
       p_empresa_slug: slug,
       p_telefone: telefone,
       p_endereco: endereco,
       p_numero: numero,
       p_bairro: bairro,
       p_cidade: cidade,
-      p_estado: estado || null,
-      p_ponto_referencia: pontoReferencia || null,
-      p_observacao: observacao || null,
+      p_observacoes: composedObs,
     });
+
+    // Fallback seguro caso o banco ainda utilize a assinatura anterior da RPC
+    if (rpcRes.error && String(rpcRes.error.code || '') === 'PGRST202') {
+      rpcRes = await supabase.rpc('rpc_atualizar_endereco_cliente_loja', {
+        p_empresa_slug: slug,
+        p_telefone: telefone,
+        p_endereco: endereco,
+        p_numero: numero,
+        p_bairro: bairro,
+        p_cidade: cidade,
+        p_estado: null,
+        p_ponto_referencia: pontoReferencia || null,
+        p_observacao: observacao || null,
+      });
+    }
 
     if (!rpcRes.error) {
       return { ok: true, client: updatedClient };

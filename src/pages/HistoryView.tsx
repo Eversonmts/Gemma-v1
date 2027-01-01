@@ -25,6 +25,7 @@ import {
   getOrderAddressParts,
   getOrderEffectiveDateISO,
   getPeriodRange,
+  isOrderInAnalysisStatus,
 } from '../lib/format';
 import { PAYMENT_METHOD_DISPLAY } from '../lib/orderMutations';
 import {
@@ -87,6 +88,7 @@ const PAYMENT_LABEL: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
+  em_analise: 'Em Análise',
   analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
@@ -97,6 +99,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
 };
 
 const STATUS_BADGE_TONE: Record<OrderStatus, BadgeTone> = {
+  em_analise: 'warning',
   analise: 'warning',
   pendente: 'warning',
   em_rota: 'info',
@@ -436,6 +439,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const statusCounts = useMemo(() => {
     const counts: Record<HistoryStatusFilter, number> = {
       todos: baseScopedOrders.length,
+      em_analise: 0,
       analise: 0,
       pendente: 0,
       em_rota: 0,
@@ -446,7 +450,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       fiado: 0,
     };
     for (const o of baseScopedOrders) {
-      if (o.status === 'analise') counts.analise += 1;
+      if (isOrderInAnalysisStatus(o.status)) {
+        counts.analise += 1;
+        counts.em_analise += 1;
+      }
       else if (o.status === 'pendente') counts.pendente += 1;
       else if (o.status === 'em_rota') counts.em_rota += 1;
       else if (o.status === 'proxima') counts.proxima += 1;
@@ -464,7 +471,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return baseScopedOrders.filter((o) => {
       const isFiado =
         o.status_pagamento === 'fiado' || o.forma_pagamento === 'fiado';
-      if (statusFilter === 'analise' && o.status !== 'analise') return false;
+      if (isOrderInAnalysisStatus(statusFilter) && !isOrderInAnalysisStatus(o.status)) return false;
       if (statusFilter === 'pendente' && o.status !== 'pendente') return false;
       if (statusFilter === 'em_rota' && o.status !== 'em_rota' && o.status !== 'proxima') return false;
       if (statusFilter === 'proxima' && o.status !== 'proxima') return false;

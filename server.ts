@@ -4226,7 +4226,9 @@ REGRAS OBRIGATÓRIAS:
     switch (String(rawStatus || '').trim().toLowerCase()) {
       case 'pendente':
         return { visual: 'pendente', label: 'Pendente' };
+      case 'em_analise':
       case 'analise':
+        return { visual: 'em_preparacao', label: 'Em análise' };
       case 'remarcar':
         return { visual: 'em_preparacao', label: 'Em preparação' };
       case 'em_rota':

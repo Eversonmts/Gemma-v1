@@ -29,6 +29,7 @@ import {
   CustomerOrder,
   deleteCustomerAddress,
   deleteScopedSecondaryAddress,
+  fetchCustomerAccount,
   fetchCustomerOrders,
   getCustomerInitials,
   getPaymentMethodLabel,
@@ -46,11 +47,13 @@ import {
   setPrimaryCustomerAddress,
 } from '../../lib/customerAccountApi';
 import {
+  atualizarEnderecoClienteLoja,
   BRAZIL_UFS,
   formatBrazilianWhatsAppMask,
   formatClientFullAddress,
   getTrackedOrderStatusMeta,
   inferUfFromCity,
+  parseConcatenatedAddress,
 } from '../../lib/storefrontTracking';
 import { cleanPhoneDigits, COMMON_CITIES, formatarDataBR, formatBRL } from '../../lib/format';
 import { formatCepMask } from '../../lib/storefrontConfig';
@@ -137,15 +140,21 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
     [account.telefone, account.cliente_id, account.id]
   );
 
+  const [loadingAddresses, setLoadingAddresses] = useState(false);
+
   const displayedAddresses = useMemo(() => {
-    const cachedSession = readCachedStoreSession(empresaSlug);
+    const dbList = Array.isArray(account.enderecos) ? account.enderecos : [];
     const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+    if (dbList.length > 0) {
+      return mergeCustomerAddresses(dbList, null, scoped, { preferDb: true });
+    }
+    const cachedSession = readCachedStoreSession(empresaSlug);
     const sessionMatchesCustomer =
       cachedSession &&
       resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) ===
         clienteAddressKey;
     const fallbackPrimary = sessionMatchesCustomer ? cachedSession?.endereco || null : null;
-    return mergeCustomerAddresses(account.enderecos || [], fallbackPrimary, scoped);
+    return mergeCustomerAddresses([], fallbackPrimary, scoped);
   }, [empresaSlug, clienteAddressKey, account.enderecos, addressSyncTick]);
 
   // Pedidos
@@ -214,6 +223,29 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
       void loadOrders();
     }
   }, [open, activeTab, loadOrders]);
+
+  // Sincroniza account.enderecos diretamente do banco via loja_cliente_obter_conta ao abrir a aba Endereços
+  useEffect(() => {
+    if (!open || activeTab !== 'enderecos' || !empresaSlug) return;
+    let active = true;
+    setLoadingAddresses(true);
+    void fetchCustomerAccount(empresaSlug)
+      .then((res) => {
+        if (!active || !res.ok || !res.data) return;
+        const dbAddresses = Array.isArray(res.data.enderecos) ? res.data.enderecos : [];
+        const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+        const merged = mergeCustomerAddresses(dbAddresses, null, scoped, { preferDb: true });
+        setAddressSyncTick((t) => t + 1);
+        onAccountChange({ ...res.data, enderecos: merged });
+      })
+      .finally(() => {
+        if (active) setLoadingAddresses(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeTab, empresaSlug, clienteAddressKey]);
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -322,15 +354,22 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   };
 
   const openEditAddressForm = (addr: CustomerAddress) => {
+    const parsed = parseConcatenatedAddress({
+      endereco: addr.endereco,
+      numero: addr.numero,
+      bairro: addr.bairro,
+      cidade: addr.cidade,
+      estado: addr.estado,
+    });
     setEditingAddress(addr);
     setAddrApelido(addr.apelido || (addr.principal ? 'Endereço principal' : ''));
     setAddrCep(addr.cep ? formatCepMask(addr.cep) : '');
-    setAddrRua(addr.endereco);
-    setAddrNumero(addr.numero);
+    setAddrRua(parsed.endereco);
+    setAddrNumero(parsed.numero);
     setAddrComplemento(addr.complemento || '');
-    setAddrBairro(addr.bairro);
-    setAddrCidade(addr.cidade);
-    setAddrEstado(addr.estado || inferUfFromCity(addr.cidade) || 'PR');
+    setAddrBairro(parsed.bairro);
+    setAddrCidade(parsed.cidade);
+    setAddrEstado(parsed.estado || inferUfFromCity(parsed.cidade) || 'PR');
     setAddrReferencia(addr.ponto_referencia || '');
     setAddrObs(addr.observacoes || '');
     setAddrPrincipal(addr.principal);
@@ -395,26 +434,55 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
         return;
       }
 
-      // Atualização/criação de endereço principal
+      // Atualização/criação de endereço principal: envia campos separados via RPC
+      // (public.clientes não possui coluna uf) e atualiza cache local imediatamente.
+      const rpcRes = await atualizarEnderecoClienteLoja({
+        empresaId: account.empresa_id || null,
+        empresaSlug,
+        clienteId: account.cliente_id || null,
+        clienteNome: account.nome || null,
+        telefone: account.telefone,
+        endereco: payload.endereco,
+        numero: payload.numero,
+        bairro: payload.bairro,
+        cidade: payload.cidade,
+        estado: payload.estado,
+        ponto_referencia: payload.ponto_referencia,
+        observacoes: payload.observacoes,
+      });
+
       if (!isLocalOnlyId) {
         const res = await saveCustomerAddress(empresaSlug, payload);
         if (res.ok && res.data) {
           saveScopedPrimaryAddress(empresaSlug, clienteAddressKey, payload);
+          const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+          const merged = mergeCustomerAddresses(res.data.enderecos || [], null, scoped);
           setAddressSyncTick((t) => t + 1);
-          onAccountChange(res.data);
+          onAccountChange({ ...res.data, enderecos: merged });
           setShowAddressForm(false);
-          toast.success(editingAddress ? 'Endereço principal atualizado!' : 'Endereço principal salvo!');
+          toast.success(
+            editingAddress ? 'Endereço principal atualizado!' : 'Endereço principal salvo!'
+          );
           return;
         }
       }
 
       saveScopedPrimaryAddress(empresaSlug, clienteAddressKey, payload);
       const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
-      const merged = mergeCustomerAddresses(account.enderecos || [], null, scoped);
+      const cachedSession = readCachedStoreSession(empresaSlug);
+      const merged = mergeCustomerAddresses(
+        account.enderecos || [],
+        cachedSession?.endereco || null,
+        scoped
+      );
       setAddressSyncTick((t) => t + 1);
       onAccountChange({ ...account, enderecos: merged });
       setShowAddressForm(false);
-      toast.success('Endereço principal atualizado!');
+      if (rpcRes.ok) {
+        toast.success('Endereço principal atualizado!');
+      } else {
+        toast.success('Endereço atualizado neste dispositivo!');
+      }
     } finally {
       setSavingAddr(false);
     }
@@ -992,6 +1060,12 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                   </button>
                 </div>
               </form>
+            ) : loadingAddresses && displayedAddresses.length === 0 ? (
+              <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 text-center space-y-2">
+                <p className="text-sm font-extrabold text-[#1F2421]">
+                  Carregando seus endereços...
+                </p>
+              </div>
             ) : displayedAddresses.length === 0 ? (
               <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 text-center space-y-3">
                 <MapPin className="w-7 h-7 text-[#8C938E] mx-auto" />
@@ -1033,6 +1107,11 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                             )}
                           </div>
                           <p className="text-xs text-[#4A524C] leading-snug">{full}</p>
+                          {addr.cep && (
+                            <p className="text-[11px] text-[#7A827C] font-mono">
+                              CEP: {formatCepMask(addr.cep)}
+                            </p>
+                          )}
                           {addr.complemento && (
                             <p className="text-[11px] text-[#7A827C]">
                               Complemento: {addr.complemento}
@@ -1041,6 +1120,11 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                           {addr.ponto_referencia && (
                             <p className="text-[11px] text-[#7A827C]">
                               Ref.: {addr.ponto_referencia}
+                            </p>
+                          )}
+                          {addr.observacoes && (
+                            <p className="text-[11px] text-[#7A827C]">
+                              Obs.: {addr.observacoes}
                             </p>
                           )}
                         </div>

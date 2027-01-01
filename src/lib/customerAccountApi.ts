@@ -1,5 +1,8 @@
 import { cleanPhoneDigits } from './format';
-import { normalizeBrazilianWhatsApp } from './storefrontTracking';
+import {
+  normalizeBrazilianWhatsApp,
+  parseConcatenatedAddress,
+} from './storefrontTracking';
 import { supabase } from './supabase';
 
 export type CustomerLinkStatus = 'vinculado' | 'pendente_revisao' | 'novo';
@@ -341,17 +344,26 @@ export function isMissingCustomerMigrationError(err: any): boolean {
   );
 }
 
-function normalizeAddress(raw: any): CustomerAddress {
+function normalizeAddress(raw: any, fallbackIndex?: number): CustomerAddress {
+  const parsed = parseConcatenatedAddress({
+    endereco: raw?.endereco,
+    numero: raw?.numero,
+    bairro: raw?.bairro,
+    cidade: raw?.cidade,
+    estado: raw?.estado || raw?.uf,
+  });
+  const rawId = raw?.id !== undefined && raw?.id !== null ? String(raw.id).trim() : '';
+  const hasContent = Boolean(parsed.endereco || parsed.bairro || parsed.cidade);
   return {
-    id: String(raw?.id || ''),
+    id: rawId || (hasContent ? `db-addr-${fallbackIndex ?? 0}` : ''),
     apelido: raw?.apelido ? String(raw.apelido) : null,
     cep: raw?.cep ? String(raw.cep) : null,
-    endereco: String(raw?.endereco || ''),
-    numero: String(raw?.numero || ''),
+    endereco: parsed.endereco,
+    numero: parsed.numero,
     complemento: raw?.complemento ? String(raw.complemento) : null,
-    bairro: String(raw?.bairro || ''),
-    cidade: String(raw?.cidade || ''),
-    estado: raw?.estado ? String(raw.estado).toUpperCase() : null,
+    bairro: parsed.bairro,
+    cidade: parsed.cidade,
+    estado: parsed.estado || (raw?.estado || raw?.uf ? String(raw.estado || raw.uf).trim().toUpperCase().slice(0, 2) : null),
     ponto_referencia: raw?.ponto_referencia ? String(raw.ponto_referencia) : null,
     observacoes: raw?.observacoes ? String(raw.observacoes) : null,
     principal: Boolean(raw?.principal),
@@ -360,20 +372,28 @@ function normalizeAddress(raw: any): CustomerAddress {
 }
 
 function normalizeAccount(raw: any): CustomerAccount | null {
-  if (!raw || typeof raw !== 'object' || !raw.id) return null;
-  const statusRaw = String(raw.status_vinculo || 'vinculado');
+  const source =
+    raw && typeof raw === 'object' && raw.account && typeof raw.account === 'object'
+      ? raw.account
+      : raw;
+  if (!source || typeof source !== 'object' || !source.id) return null;
+  const statusRaw = String(source.status_vinculo || 'vinculado');
   const status: CustomerLinkStatus =
     statusRaw === 'vinculado' || statusRaw === 'pendente_revisao' || statusRaw === 'novo'
       ? statusRaw
       : 'vinculado';
-  const metodoRaw = String(raw.auth_metodo || 'telefone_simples');
+  const metodoRaw = String(source.auth_metodo || 'telefone_simples');
   const authMetodo: CustomerAuthMethod =
     metodoRaw === 'pin_local' || metodoRaw === 'legado_sms' || metodoRaw === 'telefone_simples'
       ? metodoRaw
       : 'telefone_simples';
-  const enderecos = Array.isArray(raw.enderecos)
-    ? raw.enderecos.map(normalizeAddress).filter((e) => Boolean(e.id))
+  const enderecos = Array.isArray(source.enderecos)
+    ? source.enderecos
+        .map((item: any, idx: number) => normalizeAddress(item, idx))
+        .filter((e: CustomerAddress) => Boolean(e.id) || hasAddressContent(e))
     : [];
+  const rawFinal = source;
+  raw = rawFinal;
   return {
     id: String(raw.id),
     empresa_id: String(raw.empresa_id || ''),
@@ -414,7 +434,7 @@ function normalizeOrder(raw: any): CustomerOrder | null {
   return {
     id: String(raw.id),
     codigo: String(raw.codigo || String(raw.id).slice(0, 8).toUpperCase()),
-    status: String(raw.status || 'analise'),
+    status: String(raw.status || 'em_analise'),
     forma_pagamento: raw.forma_pagamento ? String(raw.forma_pagamento) : null,
     status_pagamento: raw.status_pagamento ? String(raw.status_pagamento) : null,
     valor_produtos: Number(raw.valor_produtos) || 0,
@@ -718,6 +738,12 @@ export async function loginOrCheckCustomerByPhone(
         return { ok: false, error: 'Resposta inválida ao carregar sua conta.' };
       }
       saveSessionFromAccount(slug, account);
+      const dbPrimary =
+        account.enderecos.find((a) => a.principal) ?? account.enderecos[0] ?? null;
+      const addrKey = resolveCustomerAddressKey(account.telefone, account.cliente_id || account.id);
+      if (addrKey && dbPrimary) {
+        saveScopedPrimaryAddress(slug, addrKey, dbPrimary);
+      }
       return { ok: true, data: { found: true, account } };
     }
 
@@ -816,7 +842,57 @@ export async function fetchCustomerAccount(
     return { ok: false, error: 'Entre com seu telefone para acessar sua conta.' };
   }
 
-  // Sessão hidratada via token individual: revalida exclusivamente via rpc_sessao_cliente_por_token
+  // Prioriza sempre loja_cliente_obter_conta quando há clienteId + telefone na sessão,
+  // para sincronizar account.enderecos reais direto do banco (mesmo se a sessão veio de token).
+  if (session.clienteId && session.telefone) {
+    try {
+      const { data, error } = await supabase.rpc('loja_cliente_obter_conta', {
+        p_empresa_slug: slug,
+        p_cliente_id: session.clienteId,
+        p_telefone: session.telefone,
+      });
+
+      if (!error && data) {
+        const account = normalizeAccount(data);
+        if (account) {
+          saveSessionFromAccount(slug, account, {
+            trackingPedidoId: session.trackingPedidoId || null,
+            trackingToken: session.trackingToken || null,
+            orders: session.pedidos || [],
+            source: session.source || 'phone',
+            notify: false,
+          });
+          const dbPrimary =
+            account.enderecos.find((a) => a.principal) ?? account.enderecos[0] ?? null;
+          const addrKey = resolveCustomerAddressKey(
+            account.telefone,
+            account.cliente_id || account.id
+          );
+          if (addrKey && dbPrimary) {
+            saveScopedPrimaryAddress(slug, addrKey, dbPrimary);
+          }
+          return { ok: true, data: account };
+        }
+      }
+
+      if (error && !(session.trackingPedidoId && session.trackingToken)) {
+        if (String(error?.code || '') === '42501' || String(error?.code || '') === 'P0002') {
+          clearStoredSession(slug, true);
+        }
+        return mapRpcError(error, 'Não foi possível carregar sua conta.');
+      }
+      if (!error && !data && !(session.trackingPedidoId && session.trackingToken)) {
+        clearStoredSession(slug, true);
+        return { ok: false, error: 'Conta não encontrada para esta loja.' };
+      }
+    } catch (err: any) {
+      if (!(session.trackingPedidoId && session.trackingToken)) {
+        return mapRpcError(err, 'Falha de conexão ao carregar sua conta.');
+      }
+    }
+  }
+
+  // Fallback para sessão hidratada apenas via token individual (sem clienteId/telefone completos)
   if (session.trackingPedidoId && session.trackingToken) {
     const tokenRes = await hydrateStoreSessionFromToken(
       slug,
@@ -839,30 +915,7 @@ export async function fetchCustomerAccount(
     };
   }
 
-  try {
-    const { data, error } = await supabase.rpc('loja_cliente_obter_conta', {
-      p_empresa_slug: slug,
-      p_cliente_id: session.clienteId,
-      p_telefone: session.telefone,
-    });
-
-    if (error) {
-      if (String(error?.code || '') === '42501' || String(error?.code || '') === 'P0002') {
-        clearStoredSession(slug, true);
-      }
-      return mapRpcError(error, 'Não foi possível carregar sua conta.');
-    }
-
-    const account = normalizeAccount(data);
-    if (!account) {
-      clearStoredSession(slug, true);
-      return { ok: false, error: 'Conta não encontrada para esta loja.' };
-    }
-
-    return { ok: true, data: account };
-  } catch (err: any) {
-    return mapRpcError(err, 'Falha de conexão ao carregar sua conta.');
-  }
+  return { ok: false, error: 'Conta não encontrada para esta loja.' };
 }
 
 export async function completeCustomerProfile(
@@ -1214,19 +1267,46 @@ function addressFingerprint(addr: Partial<CustomerAddress>): string {
   ].join('|');
 }
 
+export function normalizeCityComparisonKey(raw?: string | null): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s*[-/]\s*[A-Za-z]{2}\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function matchServedCityOption(
+  rawCity: string | null | undefined,
+  servedCities: string[]
+): string | null {
+  const target = normalizeCityComparisonKey(rawCity);
+  if (!target || !Array.isArray(servedCities) || servedCities.length === 0) return null;
+  const exact = servedCities.find((c) => normalizeCityComparisonKey(c) === target);
+  return exact || null;
+}
+
 export function mergeCustomerAddresses(
   dbAddresses: CustomerAddress[],
   fallbackPrimary?: CustomerAddress | null,
-  scoped?: ScopedCustomerAddressesState | null
+  scoped?: ScopedCustomerAddressesState | null,
+  options?: { preferDb?: boolean }
 ): CustomerAddress[] {
   const validDb = Array.isArray(dbAddresses)
     ? dbAddresses.filter((a) => hasAddressContent(a))
     : [];
-  const dbPrimary = validDb.find((a) => a.principal) || validDb[0] || null;
+  const dbPrimary = validDb.find((a) => a.principal) ?? validDb[0] ?? null;
   const dbSecondary = validDb.filter((a) => a !== dbPrimary);
 
   let primary: CustomerAddress | null = null;
-  if (scoped?.primaryOverride && hasAddressContent(scoped.primaryOverride)) {
+  if (options?.preferDb && dbPrimary) {
+    primary = {
+      ...dbPrimary,
+      apelido: dbPrimary.apelido?.trim() || 'Endereço principal',
+      principal: true,
+    };
+  } else if (scoped?.primaryOverride && hasAddressContent(scoped.primaryOverride)) {
     primary = {
       ...scoped.primaryOverride,
       id: scoped.primaryOverride.id || dbPrimary?.id || 'primary-local',
@@ -1428,5 +1508,54 @@ export function promoteScopedAddressToPrimary(
   }
 
   return nextState;
+}
+
+/**
+ * Lê os campos reais de endereço do cliente na empresa ativa exclusivamente via RPC segura
+ * (`endereco`, `numero`, `bairro`, `cidade`, `observacoes` — SEM coluna `uf`).
+ * Faz parse seguro se `numero` ou `cidade` estiverem vazios e `endereco` vier concatenado.
+ */
+export async function fetchClientAddressFromStoreRpc(
+  empresaSlug: string,
+  rawTelefone: string
+): Promise<CustomerAddress | null> {
+  const slug = normalizeSlug(empresaSlug);
+  const telefone = normalizeBrazilianWhatsApp(rawTelefone);
+  if (!slug || telefone.length < 10) return null;
+
+  try {
+    const { data, error } = await supabase.rpc('rpc_obter_endereco_cliente_loja', {
+      p_empresa_slug: slug,
+      p_telefone: telefone,
+    });
+    if (error || !data || typeof data !== 'object') return null;
+    const payload = data as Record<string, any>;
+    if (!payload.ok || !payload.found || !payload.cliente) return null;
+    const cli = payload.cliente as Record<string, any>;
+    const parsed = parseConcatenatedAddress({
+      endereco: cli.endereco,
+      numero: cli.numero,
+      bairro: cli.bairro,
+      cidade: cli.cidade,
+    });
+    if (!parsed.endereco && !parsed.bairro && !parsed.cidade) return null;
+    return {
+      id: cli.id ? `primary-${String(cli.id)}` : 'primary-registered',
+      apelido: 'Endereço principal',
+      cep: null,
+      endereco: parsed.endereco,
+      numero: parsed.numero,
+      complemento: null,
+      bairro: parsed.bairro,
+      cidade: parsed.cidade,
+      estado: parsed.estado || null,
+      ponto_referencia: null,
+      observacoes: cli.observacoes ? String(cli.observacoes).trim() : null,
+      principal: true,
+      updated_at: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
 }
 

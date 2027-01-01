@@ -10,20 +10,45 @@ import { ensureStoreManifestLink } from '../../lib/pwaTenant';
 
 interface StorefrontPwaInstallBannerProps {
   storeName: string;
+  empresaId?: string | null;
   storeKey?: string | null;
   logoUrl?: string | null;
   primaryColor?: string | null;
   className?: string;
 }
 
+function isRunningStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
+    return Boolean((window.navigator as { standalone?: boolean }).standalone);
+  } catch {
+    return false;
+  }
+}
+
+function readPwaDismissed(storageKey: string): boolean {
+  if (!storageKey || typeof window === 'undefined') return false;
+  try {
+    const val = window.localStorage.getItem(storageKey);
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export const StorefrontPwaInstallBanner: React.FC<
   StorefrontPwaInstallBannerProps
-> = ({ storeName, storeKey, logoUrl, primaryColor, className = '' }) => {
+> = ({ storeName, empresaId, storeKey, logoUrl, primaryColor, className = '' }) => {
   const { isInstalled, isIosSafari, triggerInstallPrompt: runPrompt } = usePWAInstall();
+  const dismissScope = String(empresaId || storeKey || '').trim();
+  const dismissStorageKey = dismissScope ? `pwa_install_dismissed_${dismissScope}` : '';
+
   const [showIosModal, setShowIosModal] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [standalone, setStandalone] = useState<boolean>(() => isRunningStandalone());
+  const [dismissed, setDismissed] = useState<boolean>(() => readPwaDismissed(dismissStorageKey));
   const [logoFailed, setLogoFailed] = useState(false);
 
   const safeColor =
@@ -40,7 +65,31 @@ export const StorefrontPwaInstallBanner: React.FC<
     setLogoFailed(false);
   }, [logoUrl]);
 
-  if (isInstalled || dismissed) return null;
+  useEffect(() => {
+    setDismissed(readPwaDismissed(dismissStorageKey));
+  }, [dismissStorageKey]);
+
+  useEffect(() => {
+    setStandalone(isRunningStandalone());
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(display-mode: standalone)');
+    const onChange = () => setStandalone(isRunningStandalone());
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    if (dismissStorageKey && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(dismissStorageKey, '1');
+      } catch {
+        // Ignora erro de quota/privacidade do navegador
+      }
+    }
+  };
+
+  if (isInstalled || standalone || dismissed) return null;
 
   const handleInstallClick = async () => {
     setInlineNotice(null);
@@ -127,7 +176,7 @@ export const StorefrontPwaInstallBanner: React.FC<
           <button
             type="button"
             aria-label="Fechar aviso de instalação"
-            onClick={() => setDismissed(true)}
+            onClick={handleDismiss}
             className="w-6 h-6 -mr-1 rounded-full text-[#71717A] hover:bg-[#F5F1EA] inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />

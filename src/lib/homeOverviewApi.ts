@@ -592,7 +592,7 @@ export async function fetchHomeOverviewData(params: {
               .from('pedidos')
               .select(selectExpr)
               .eq('empresa_id', empresaId)
-              .in('status', ['pendente', 'em_rota', 'proxima', 'remarcar', 'analise'])
+              .in('status', ['pendente', 'em_rota', 'proxima', 'remarcar', 'em_analise', 'analise'])
               .order('data_entrega', { ascending: true, nullsFirst: false })
               .limit(120);
             if (isSellerOnly) {
@@ -654,7 +654,7 @@ export async function fetchHomeOverviewData(params: {
             .from('pedidos')
             .select('id', { count: 'exact', head: true })
             .eq('empresa_id', empresaId)
-            .eq('status', 'analise');
+            .in('status', ['em_analise', 'analise']);
           if (isSellerOnly) {
             analiseCountQuery = analiseCountQuery.eq('vendedor_id', currentUser.id);
           } else if (isDriverOnly) {

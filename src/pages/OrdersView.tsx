@@ -33,6 +33,7 @@ import {
   getOrderAddressParts,
   getOrderEffectiveDateISO,
   getOrderQuantitySummary,
+  isOrderInAnalysisStatus,
   NO_CITY_LABEL,
   shiftISO,
 } from '../lib/format';
@@ -134,6 +135,7 @@ const STATUS_TABS: { key: OrderQueueTab; label: string; shortLabel: string }[] =
 
 const STATUS_LABEL: Record<OrderQueueTab, string> = {
   todos: 'Todos',
+  em_analise: 'Em Análise',
   analise: 'Em Análise',
   pendente: 'Pendente',
   em_rota: 'Em Rota',
@@ -580,7 +582,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     (order: Pedido, explicitKey?: WhatsAppTemplateKey) => {
       const key: WhatsAppTemplateKey =
         explicitKey ||
-        (order.status === 'analise'
+        (isOrderInAnalysisStatus(order.status)
           ? 'aprovado'
           : order.status === 'proxima'
           ? 'proxima'
@@ -590,7 +592,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           ? 'entregue'
           : 'confirmacao');
       setWaModalState({ order, templateKey: key });
-      void fetchWhatsappTemplates().then((res) => {
+      void fetchWhatsappTemplates(order.empresa_id).then((res) => {
         if (res.data) {
           const next = res.data;
           setWaTemplates((prev) =>
@@ -742,7 +744,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         !matchesDispatchDate(o, 'hoje', today, today)
     ).length;
     const remarcarTotal = roleScopedOrders.filter((o) => o.status === 'remarcar').length;
-    const analiseTotal = roleScopedOrders.filter((o) => o.status === 'analise').length;
+    const analiseTotal = roleScopedOrders.filter((o) =>
+      isOrderInAnalysisStatus(o.status)
+    ).length;
     const parts: string[] = [];
     if (remarcarTotal > 0) parts.push(`${remarcarTotal} em Remarcar`);
     if (analiseTotal > 0) parts.push(`${analiseTotal} em Análise`);
@@ -753,7 +757,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const matchesDateForOrder = useCallback(
     (order: Pedido): boolean => {
       const isActiveStatus =
-        order.status === 'analise' ||
+        isOrderInAnalysisStatus(order.status) ||
         order.status === 'pendente' ||
         order.status === 'em_rota' ||
         order.status === 'proxima' ||
@@ -933,6 +937,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const counts = useMemo(() => {
     const map: Record<OrderQueueTab, number> = {
       todos: 0,
+      em_analise: 0,
       analise: 0,
       pendente: 0,
       em_rota: 0,
@@ -943,7 +948,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     };
     for (const o of filteredBaseOrders) {
       map.todos += 1;
-      if (o.status === 'proxima') {
+      if (isOrderInAnalysisStatus(o.status)) {
+        map.analise += 1;
+        map.em_analise += 1;
+      } else if (o.status === 'proxima') {
         map.em_rota += 1;
         map.proxima += 1;
       } else {
@@ -1068,7 +1076,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         return aProx - bProx;
       });
     }
-    const list = filteredBaseOrders.filter((o) => o.status === queueFilter);
+    const list = filteredBaseOrders.filter((o) =>
+      isOrderInAnalysisStatus(queueFilter)
+        ? isOrderInAnalysisStatus(o.status)
+        : o.status === queueFilter
+    );
     if (queueFilter === 'entregue') {
       return [...list].sort((a, b) => {
         const cmpDate = getOrderEffectiveDateISO(b).localeCompare(
@@ -1364,12 +1376,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
 
     toast.success(
-      prevStatus === 'analise' && nextStatus === 'pendente'
+      isOrderInAnalysisStatus(prevStatus) && nextStatus === 'pendente'
         ? 'Pedido aprovado e movido para Pendentes!'
         : `Pedido atualizado para ${STATUS_LABEL[nextStatus]}`
     );
 
-    if (prevStatus === 'analise' && nextStatus === 'pendente') {
+    if (isOrderInAnalysisStatus(prevStatus) && nextStatus === 'pendente') {
       openWhatsAppPreview({ ...order, status: 'pendente' }, 'aprovado');
     } else if (nextStatus === 'proxima') {
       openWhatsAppPreview({ ...order, status: 'proxima' }, 'proxima');

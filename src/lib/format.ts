@@ -580,3 +580,8 @@ export function getOrderQuantitySummary(
     label,
   };
 }
+
+export function isOrderInAnalysisStatus(status?: string | null): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'em_analise' || s === 'analise';
+}

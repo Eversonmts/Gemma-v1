@@ -655,6 +655,7 @@ export async function fetchFinanceiroSaldos(
       if (
         meta.status === 'pendente' ||
         meta.status === 'remarcar' ||
+        meta.status === 'em_analise' ||
         meta.status === 'analise' ||
         meta.status === 'cancelado'
       ) {

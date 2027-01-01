@@ -33,11 +33,32 @@ import { formatBrazilianWhatsAppMask } from '../../lib/storefrontTracking';
 interface OrderLookupModalProps {
   open: boolean;
   onClose: () => void;
+  empresaId?: string | null;
   empresaSlug: string;
   empresaNome: string;
   primaryColor?: string;
   initialPhone?: string;
   initialOrderCode?: string;
+}
+
+function isRunningStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
+    return Boolean((window.navigator as { standalone?: boolean }).standalone);
+  } catch {
+    return false;
+  }
+}
+
+function readPwaDismissed(storageKey: string): boolean {
+  if (!storageKey || typeof window === 'undefined') return false;
+  try {
+    const val = window.localStorage.getItem(storageKey);
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
 }
 
 type Step = 'phone' | 'order_code' | 'result';
@@ -120,6 +141,7 @@ function formatDateTimeBR(iso?: string | null): string {
 export const OrderLookupModal: React.FC<OrderLookupModalProps> = ({
   open,
   onClose,
+  empresaId,
   empresaSlug,
   empresaNome,
   primaryColor = '#166534',
@@ -128,6 +150,8 @@ export const OrderLookupModal: React.FC<OrderLookupModalProps> = ({
 }) => {
   useBodyScrollLock(open);
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
+  const pwaDismissScope = String(empresaId || empresaSlug || '').trim();
+  const pwaDismissKey = pwaDismissScope ? `pwa_install_dismissed_${pwaDismissScope}` : '';
 
   const [step, setStep] = useState<Step>('phone');
   const [phoneInput, setPhoneInput] = useState('');
@@ -139,6 +163,32 @@ export const OrderLookupModal: React.FC<OrderLookupModalProps> = ({
   const [orderResult, setOrderResult] = useState<PublicOrderLookupResult | null>(null);
   const [installingPwa, setInstallingPwa] = useState(false);
   const [pwaFeedback, setPwaFeedback] = useState<string | null>(null);
+  const [standalone, setStandalone] = useState<boolean>(() => isRunningStandalone());
+  const [pwaDismissed, setPwaDismissed] = useState<boolean>(() => readPwaDismissed(pwaDismissKey));
+
+  useEffect(() => {
+    setPwaDismissed(readPwaDismissed(pwaDismissKey));
+  }, [pwaDismissKey]);
+
+  useEffect(() => {
+    setStandalone(isRunningStandalone());
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(display-mode: standalone)');
+    const onChange = () => setStandalone(isRunningStandalone());
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const handleDismissPwa = () => {
+    setPwaDismissed(true);
+    if (pwaDismissKey && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(pwaDismissKey, '1');
+      } catch {
+        // Ignora erro de quota/privacidade do navegador
+      }
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -605,75 +655,80 @@ export const OrderLookupModal: React.FC<OrderLookupModalProps> = ({
                 </div>
               </div>
 
-              {/* Convite de Instalação PWA */}
-              <div className="rounded-2xl bg-white border border-[#EAE5DC] p-4 space-y-3">
-                <div className="flex items-start gap-2.5">
-                  <div
-                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-white"
-                    style={{ backgroundColor: primaryColor }}
-                  >
-                    <Smartphone className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-[#1F2421]">
-                      Adicione à tela inicial
-                    </p>
-                    <p className="text-xs text-[#5C645E] mt-0.5 leading-relaxed">
-                      Tenha nossa loja sempre à mão! Adicione o aplicativo à tela inicial do seu celular e acompanhe seus pedidos com mais facilidade.
-                    </p>
-                  </div>
-                </div>
-
-                {isInstalled ? (
-                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-800 inline-flex items-center gap-2 w-full">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Este aplicativo já está instalado neste dispositivo.</span>
-                  </div>
-                ) : isInstallable ? (
+              {/* Convite de Instalação PWA (oculto se já instalado ou dispensado) */}
+              {!isInstalled && !standalone && !pwaDismissed && (
+                <div className="relative rounded-2xl bg-white border border-[#EAE5DC] p-4 space-y-3">
                   <button
                     type="button"
-                    onClick={() => void handleInstallPwa()}
-                    disabled={installingPwa}
-                    className="w-full h-11 rounded-xl text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer hover:opacity-95 disabled:opacity-60"
-                    style={{ backgroundColor: primaryColor }}
+                    aria-label="Dispensar aviso de instalação"
+                    onClick={handleDismissPwa}
+                    className="absolute top-3 right-3 w-7 h-7 rounded-full text-[#71717A] hover:bg-[#F5F1EA] inline-flex items-center justify-center cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>
-                      {installingPwa
-                        ? 'Abrindo instalador...'
-                        : isAndroid
-                          ? 'Instalar aplicativo no celular'
-                          : 'Instalar aplicativo'}
-                    </span>
+                    <X className="w-3.5 h-3.5" />
                   </button>
-                ) : isIOS ? (
-                  <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] p-3 text-xs text-[#1F2421] space-y-1.5">
-                    <p className="font-extrabold inline-flex items-center gap-1.5">
-                      <Share className="w-3.5 h-3.5 text-[#166534]" />
-                      Como instalar no iPhone ou iPad:
-                    </p>
-                    <ol className="list-decimal list-inside space-y-1 text-[#5C645E]">
-                      <li>
-                        Toque no botão <strong className="text-[#1F2421]">Compartilhar</strong> na barra do Safari.
-                      </li>
-                      <li>
-                        Role e escolha <strong className="text-[#1F2421]">Adicionar à Tela de Início</strong>.
-                      </li>
-                      <li>
-                        Confirme tocando em <strong className="text-[#1F2421]">Adicionar</strong>.
-                      </li>
-                    </ol>
+                  <div className="flex items-start gap-2.5 pr-7">
+                    <div
+                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-white"
+                      style={{ backgroundColor: primaryColor }}
+                    >
+                      <Smartphone className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-extrabold text-[#1F2421]">
+                        Adicione à tela inicial
+                      </p>
+                      <p className="text-xs text-[#5C645E] mt-0.5 leading-relaxed">
+                        Tenha nossa loja sempre à mão! Adicione o aplicativo à tela inicial do seu celular e acompanhe seus pedidos com mais facilidade.
+                      </p>
+                    </div>
                   </div>
-                ) : (
-                  <p className="rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] px-3 py-2 text-[11px] text-[#5C645E]">
-                    A instalação automática não está disponível neste navegador agora. Se quiser criar um atalho, use a opção <strong className="text-[#1F2421]">Instalar aplicativo</strong> ou <strong className="text-[#1F2421]">Adicionar à tela inicial</strong> no menu do navegador.
-                  </p>
-                )}
 
-                {pwaFeedback && (
-                  <p className="text-[11px] font-semibold text-[#5C645E]">{pwaFeedback}</p>
-                )}
-              </div>
+                  {isInstallable ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleInstallPwa()}
+                      disabled={installingPwa}
+                      className="w-full h-11 rounded-xl text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer hover:opacity-95 disabled:opacity-60"
+                      style={{ backgroundColor: primaryColor }}
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>
+                        {installingPwa
+                          ? 'Abrindo instalador...'
+                          : isAndroid
+                            ? 'Instalar aplicativo no celular'
+                            : 'Instalar aplicativo'}
+                      </span>
+                    </button>
+                  ) : isIOS ? (
+                    <div className="rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] p-3 text-xs text-[#1F2421] space-y-1.5">
+                      <p className="font-extrabold inline-flex items-center gap-1.5">
+                        <Share className="w-3.5 h-3.5 text-[#166534]" />
+                        Como instalar no iPhone ou iPad:
+                      </p>
+                      <ol className="list-decimal list-inside space-y-1 text-[#5C645E]">
+                        <li>
+                          Toque no botão <strong className="text-[#1F2421]">Compartilhar</strong> na barra do Safari.
+                        </li>
+                        <li>
+                          Role e escolha <strong className="text-[#1F2421]">Adicionar à Tela de Início</strong>.
+                        </li>
+                        <li>
+                          Confirme tocando em <strong className="text-[#1F2421]">Adicionar</strong>.
+                        </li>
+                      </ol>
+                    </div>
+                  ) : (
+                    <p className="rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] px-3 py-2 text-[11px] text-[#5C645E]">
+                      A instalação automática não está disponível neste navegador agora. Se quiser criar um atalho, use a opção <strong className="text-[#1F2421]">Instalar aplicativo</strong> ou <strong className="text-[#1F2421]">Adicionar à tela inicial</strong> no menu do navegador.
+                    </p>
+                  )}
+
+                  {pwaFeedback && (
+                    <p className="text-[11px] font-semibold text-[#5C645E]">{pwaFeedback}</p>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <button

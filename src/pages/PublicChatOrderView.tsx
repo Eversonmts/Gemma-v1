@@ -54,7 +54,10 @@ import {
 } from '../lib/publicChatApi';
 import {
   CustomerAddress,
+  fetchCustomerAccount,
+  matchServedCityOption,
   mergeCustomerAddresses,
+  normalizeCityComparisonKey,
   readCachedStoreSession,
   readScopedCustomerAddresses,
   resolveCustomerAddressKey,
@@ -518,10 +521,14 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setPendingFocusField(null);
       setShowEditMenu(false);
 
-      // Carrega endereços salvos da sessão isolada desta loja (sem sobrescrever nada)
+      // Carrega endereços salvos da sessão isolada desta loja (mantendo sessão e endereços salvos)
+      let restoredName = '';
+      let restoredPhone = '';
       if (targetStoreSlug) {
         const cachedSession = readCachedStoreSession(targetStoreSlug);
         if (cachedSession) {
+          restoredName = String(cachedSession.nome || '').trim();
+          restoredPhone = String(cachedSession.telefone || '').trim();
           const addrKey = resolveCustomerAddressKey(
             cachedSession.telefone,
             cachedSession.clienteId
@@ -545,6 +552,12 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       } else {
         setSavedSessionAddresses([]);
         setSelectedSavedAddressId('');
+      }
+      if (resetSession && restoredName) {
+        setGuidedNome(restoredName);
+      }
+      if (resetSession && restoredPhone) {
+        setGuidedTelefone(restoredPhone);
       }
 
       const res = await fetchPublicChatContext(empresaSlug, atendimentoSlug);
@@ -570,6 +583,64 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setCatalogo(loadedCat);
       setAllProducts(loadedAllProducts);
       setTaxas(loadedTaxas);
+
+      // Sincroniza account.enderecos direto do banco via loja_cliente_obter_conta
+      // quando o cliente já possui sessão conectada nesta loja.
+      if (targetStoreSlug) {
+        const currentSession = readCachedStoreSession(targetStoreSlug);
+        if (currentSession) {
+          void fetchCustomerAccount(targetStoreSlug).then((accRes) => {
+            if (!accRes.ok || !accRes.data) return;
+            const dbAddresses = Array.isArray(accRes.data.enderecos)
+              ? accRes.data.enderecos
+              : [];
+            const addrKey = resolveCustomerAddressKey(
+              accRes.data.telefone,
+              accRes.data.cliente_id || accRes.data.id
+            );
+            const scoped = readScopedCustomerAddresses(targetStoreSlug, addrKey);
+            const merged = mergeCustomerAddresses(dbAddresses, null, scoped, {
+              preferDb: dbAddresses.length > 0,
+            });
+            setSavedSessionAddresses(merged);
+            const primary =
+              (dbAddresses.length > 0
+                ? dbAddresses.find((e) => e.principal) ?? dbAddresses[0]
+                : null) ??
+              merged[0] ??
+              null;
+            if (primary) {
+              setSelectedSavedAddressId(primary.id);
+              const loadedCities = getServedCitiesFromTaxas(loadedTaxas);
+              const matchedCity = matchServedCityOption(primary.cidade, loadedCities);
+              setGuidedRua((prev) => (prev.trim() ? prev : primary.endereco || ''));
+              setGuidedNumero((prev) => {
+                if (prev.trim()) return prev;
+                return String(primary.numero || '').replace(/\D/g, '');
+              });
+              if (String(primary.numero || '').toUpperCase().includes('S/N')) {
+                setGuidedSemNumero(true);
+              }
+              setGuidedComplemento((prev) =>
+                prev.trim() ? prev : primary.complemento || primary.ponto_referencia || ''
+              );
+              setGuidedBairro((prev) => (prev.trim() ? prev : primary.bairro || ''));
+              setGuidedCidade((prev) =>
+                prev.trim() ? prev : matchedCity || primary.cidade || ''
+              );
+              if (matchedCity) {
+                setGuidedOutraCidade(false);
+              }
+            }
+            if (accRes.data.nome && (resetSession || !restoredName)) {
+              setGuidedNome((prev) => (prev.trim() ? prev : accRes.data!.nome || ''));
+            }
+            if (accRes.data.telefone && (resetSession || !restoredPhone)) {
+              setGuidedTelefone((prev) => (prev.trim() ? prev : accRes.data!.telefone || ''));
+            }
+          });
+        }
+      }
 
       let serverGeminiReady = false;
       if (!quickOrderOnly && loadedConfig.usar_ia_google) {
@@ -1321,9 +1392,10 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       setGuidedNumero('');
       setGuidedSemNumero(true);
     }
-    setGuidedComplemento(target.complemento || '');
+    setGuidedComplemento(target.complemento || target.ponto_referencia || '');
     setGuidedBairro(target.bairro || '');
-    setGuidedCidade(target.cidade || '');
+    const matchedCity = matchServedCityOption(target.cidade, servedCities);
+    setGuidedCidade(matchedCity || target.cidade || '');
     setGuidedOutraCidade(false);
     setGuidedOutroBairro(false);
     setGuidedStepError(null);
@@ -2517,7 +2589,8 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                             {servedCities.map((city) => {
                               const active =
                                 !guidedOutraCidade &&
-                                guidedCidade.toLowerCase() === city.toLowerCase();
+                                normalizeCityComparisonKey(guidedCidade) ===
+                                  normalizeCityComparisonKey(city);
                               return (
                                 <button
                                   key={city}

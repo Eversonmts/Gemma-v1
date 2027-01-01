@@ -131,6 +131,7 @@ function getDynamicGreeting(): string {
 
 function formatStatusLabel(status: string): { text: string; className: string } {
   switch (status) {
+    case 'em_analise':
     case 'analise':
       return {
         text: 'Em análise',

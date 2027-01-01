@@ -1,4 +1,5 @@
 export type OrderStatus =
+  | 'em_analise'
   | 'analise'
   | 'pendente'
   | 'em_rota'
@@ -42,6 +43,7 @@ export type PeriodFilter = 'hoje' | 'semana' | 'mes';
 export type HistoryPeriodFilter = 'todos' | 'hoje' | 'semana' | 'mes' | 'personalizado';
 export type HistoryStatusFilter =
   | 'todos'
+  | 'em_analise'
   | 'analise'
   | 'pendente'
   | 'em_rota'

@@ -36,6 +36,7 @@ import {
   IdentifiedStorefrontClient,
   inferUfFromCity,
   normalizeBrazilianWhatsApp,
+  parseConcatenatedAddress,
   rastrearPedidoPorCodigoETelefone,
   rastrearPedidoPorToken,
   rastrearPedidosPorTelefone,
@@ -95,6 +96,7 @@ interface StorefrontOrderTrackerProps {
   whatsappHref?: string | null;
   onClientUpdated?: (client: IdentifiedStorefrontClient) => void;
   onTokenSessionValidated?: (pedidoId: string, token: string) => void;
+  onNewOrder?: () => void;
   sessionError?: SupabaseErrorState | null;
   onDismissSessionError?: () => void;
 }
@@ -115,6 +117,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   whatsappHref = null,
   onClientUpdated,
   onTokenSessionValidated,
+  onNewOrder,
   sessionError = null,
   onDismissSessionError,
 }) => {
@@ -268,7 +271,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
               pedido_id: p.numero_pedido || highlightedOrderId,
               codigo_curto: p.numero_pedido || null,
               cliente_nome: clientData?.nome || clienteNome || 'Cliente',
-              status: p.status || 'analise',
+              status: p.status || 'em_analise',
               criado_em: p.data_compra || null,
               created_at: p.data_compra || null,
               data_entrega: p.data_prevista_entrega || null,
@@ -431,25 +434,23 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
 
   const openEditAddressModal = (order?: TrackedOrder) => {
     if (isIsolatedOrderMode) return;
-    const logradouroVal = order?.logradouro || clientData?.endereco || '';
-    const numeroVal = order?.numero || clientData?.numero || '';
-    const bairroVal = order?.bairro || clientData?.bairro || '';
-    const cidadeVal = order?.cidade || clientData?.cidade || '';
-    const ufVal =
-      order?.uf ||
-      clientData?.estado ||
-      inferUfFromCity(cidadeVal) ||
-      'PR';
+    const parsed = parseConcatenatedAddress({
+      endereco: order?.logradouro || clientData?.endereco || '',
+      numero: order?.numero || clientData?.numero || '',
+      bairro: order?.bairro || clientData?.bairro || '',
+      cidade: order?.cidade || clientData?.cidade || '',
+      estado: order?.uf || clientData?.estado || '',
+    });
     const refVal =
       order?.ponto_referencia ?? clientData?.ponto_referencia ?? '';
     const obsVal =
       order?.observacao_cliente ?? clientData?.observacoes ?? '';
 
-    setEditRua(logradouroVal);
-    setEditNumero(numeroVal);
-    setEditBairro(bairroVal);
-    setEditCidade(cidadeVal);
-    setEditEstado(ufVal);
+    setEditRua(parsed.endereco);
+    setEditNumero(parsed.numero);
+    setEditBairro(parsed.bairro);
+    setEditCidade(parsed.cidade);
+    setEditEstado(parsed.estado || inferUfFromCity(parsed.cidade) || 'PR');
     setEditReferencia(refVal);
     setEditObservacao(obsVal);
     setAddressError(null);
@@ -546,19 +547,33 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
             <span>Voltar para a Loja</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void loadOrders(true)}
-            disabled={loading || refreshing}
-            title="Atualizar status"
-            aria-label="Atualizar status dos pedidos"
-            className="h-9 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
-            />
-            <span>{refreshing ? 'Atualizando...' : 'Atualizar'}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onNewOrder && (
+              <button
+                type="button"
+                onClick={onNewOrder}
+                className="h-9 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>Novo pedido</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadOrders(true)}
+              disabled={loading || refreshing}
+              title="Atualizar status"
+              aria-label="Atualizar status dos pedidos"
+              className="h-9 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">
+                {refreshing ? 'Atualizando...' : 'Atualizar'}
+              </span>
+            </button>
+          </div>
         </div>
       </header>
 

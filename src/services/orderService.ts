@@ -237,7 +237,21 @@ export async function criarPedidoUnificado(
   };
 
   try {
-    const { data, error } = await supabase.rpc('criar_pedido_unificado', rpcParams);
+    const isOnlineChannel =
+      rpcParams.p_canal_origem === 'loja_virtual' ||
+      rpcParams.p_canal_origem === 'chat_publico';
+
+    let { data, error } = await supabase.rpc(
+      'criar_pedido_unificado',
+      isOnlineChannel ? { ...rpcParams, p_status: 'em_analise' } : rpcParams
+    );
+
+    // Fallback seguro caso a assinatura atual da RPC ainda não declare p_status
+    if (error && isOnlineChannel && String(error.code || '') === 'PGRST202') {
+      const retry = await supabase.rpc('criar_pedido_unificado', rpcParams);
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       const formatted = extractDetailedRpcError(error);

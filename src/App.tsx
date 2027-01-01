@@ -65,6 +65,7 @@ import {
   extractLocalISODate,
   formatarDataBR,
   formatBRL,
+  isOrderInAnalysisStatus,
   shiftISO,
 } from './lib/format';
 import {
@@ -1211,7 +1212,7 @@ export default function App() {
               const vendedorNome = await resolveSellerName(newOrder);
               if (!active) return;
               const valorFormatado = formatBRL(Number(newOrder.valor_total) || 0);
-              const isAnalise = newOrder.status === 'analise';
+              const isAnalise = isOrderInAnalysisStatus(newOrder.status);
               await notificarEventoPedido({
                 titulo: isAnalise
                   ? '🧐 Pedido da Loja em Análise!'
@@ -1576,7 +1577,7 @@ export default function App() {
         let query = supabase
           .from('pedidos')
           .select('id', { count: 'exact', head: true })
-          .eq('status', 'analise');
+          .in('status', ['em_analise', 'analise']);
         if (currentUser.perfil === 'entregador') {
           query = query.eq('entregador_id', currentUser.id);
         } else if (

@@ -25,6 +25,7 @@ import {
   getOrderEffectiveDateISO,
   getOrderQuantitySummary,
   getPeriodRange,
+  isOrderInAnalysisStatus,
   shiftISO,
 } from '../lib/format';
 import { SERVER_TIME_TIMEZONE } from '../lib/serverTime';
@@ -477,8 +478,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       (o) => o.status === 'em_rota' || o.status === 'proxima'
     ).length;
 
-    const analysisCount = sellerMetrics.ownOrders.filter(
-      (o) => o.status === 'analise'
+    const analysisCount = sellerMetrics.ownOrders.filter((o) =>
+      isOrderInAnalysisStatus(o.status)
     ).length;
 
     const deliveredInCurrentWeek = sellerMetrics.ownOrders.filter((o) => {

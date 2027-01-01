@@ -44,6 +44,7 @@ const STATUS_BADGE: Record<
   OrderStatus,
   { label: string; tone: 'success' | 'warning' | 'purple' | 'danger' | 'neutral' }
 > = {
+  em_analise: { label: 'Análise', tone: 'danger' },
   analise: { label: 'Análise', tone: 'danger' },
   entregue: { label: 'Entregue', tone: 'success' },
   pendente: { label: 'Pendente', tone: 'warning' },

@@ -52,12 +52,15 @@ import {
   BRAZIL_UFS,
   clearSavedStorefrontPhone,
   formatBrazilianWhatsAppMask,
+  getTrackedOrderStatusMeta,
   IdentifiedStorefrontClient,
   inferUfFromCity,
   loadSavedStorefrontPhone,
   normalizeBrazilianWhatsApp,
+  parseConcatenatedAddress,
   saveStorefrontPhone,
 } from '../lib/storefrontTracking';
+import { ensureOrderTrackingToken } from '../lib/orderTrackingLink';
 import { applyStorePwaHead } from '../lib/pwaTenant';
 import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
 import {
@@ -77,16 +80,20 @@ import {
   CustomerAccount,
   CustomerAddress,
   CustomerOrder,
+  fetchClientAddressFromStoreRpc,
   fetchCustomerAccount,
   getCustomerInitials,
   getCustomerSession,
   hydrateStoreSessionFromToken,
   isOrderActiveStatus,
+  matchServedCityOption,
   mergeCustomerAddresses,
+  normalizeCityComparisonKey,
   onCustomerAuthStateChange,
   readCachedStoreSession,
   readScopedCustomerAddresses,
   resolveCustomerAddressKey,
+  saveScopedPrimaryAddress,
   signOutCustomerAccount,
 } from '../lib/customerAccountApi';
 import {
@@ -373,58 +380,95 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     };
   }, [sellerSlug, isResellerMode, empresaId, empresaSlug]);
 
-  const applyCustomerAccountToForm = (account: CustomerAccount) => {
+  const applyCustomerAccountToForm = (
+    account: CustomerAccount,
+    options?: { preferDb?: boolean }
+  ) => {
     const addrKey = resolveCustomerAddressKey(account.telefone, account.cliente_id || account.id);
+    const dbAddresses = Array.isArray(account.enderecos) ? account.enderecos : [];
+    const preferDb = options?.preferDb !== false && dbAddresses.length > 0;
     const cachedSession = readCachedStoreSession(empresaSlug);
     const scoped = readScopedCustomerAddresses(empresaSlug, addrKey);
     const sessionMatches =
       cachedSession &&
       resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) === addrKey;
     const mergedAddresses = mergeCustomerAddresses(
-      account.enderecos || [],
+      dbAddresses,
       sessionMatches ? cachedSession?.endereco || null : null,
-      scoped
+      scoped,
+      { preferDb }
     );
     const syncedAccount: CustomerAccount = {
       ...account,
       enderecos: mergedAddresses,
     };
     setCustomerAccount(syncedAccount);
+    // Pega sempre o endereço principal de account.enderecos (fallback para merged se vazio)
     const primaryAddress =
-      mergedAddresses.find((a) => a.principal) || mergedAddresses[0] || null;
+      (dbAddresses.length > 0
+        ? dbAddresses.find((e) => e.principal) ?? dbAddresses[0]
+        : null) ??
+      mergedAddresses.find((a) => a.principal) ??
+      mergedAddresses[0] ??
+      null;
     const phoneDigits = normalizeBrazilianWhatsApp(account.telefone);
     setIdentifiedPhone(phoneDigits);
     setLookupPhoneInput(formatBrazilianWhatsAppMask(phoneDigits));
     if (account.nome) setNome(account.nome);
     if (phoneDigits) setTelefone(formatBrazilianWhatsAppMask(phoneDigits));
     if (primaryAddress) {
+      const parsedPrimary = parseConcatenatedAddress({
+        endereco: primaryAddress.endereco,
+        numero: primaryAddress.numero,
+        bairro: primaryAddress.bairro,
+        cidade: primaryAddress.cidade,
+        estado: primaryAddress.estado,
+      });
+      const currentServedCities = getServedCitiesFromTaxas(deliveryFees);
+      const matchedCity = matchServedCityOption(parsedPrimary.cidade, currentServedCities);
+      const resolvedCity = matchedCity || parsedPrimary.cidade || '';
       setSelectedCheckoutAddressId(primaryAddress.id);
-      setEndereco(primaryAddress.endereco || '');
-      setNumero(primaryAddress.numero || '');
-      setBairro(primaryAddress.bairro || '');
-      if (primaryAddress.cidade) {
-        setCidade(primaryAddress.cidade);
-        setEstado(primaryAddress.estado || inferUfFromCity(primaryAddress.cidade) || '');
+      setEndereco(parsedPrimary.endereco || '');
+      setNumero(parsedPrimary.numero || '');
+      setBairro(parsedPrimary.bairro || '');
+      if (resolvedCity) {
+        setCidade(resolvedCity);
+        setEstado(parsedPrimary.estado || inferUfFromCity(resolvedCity) || '');
         setIsOtherCity(false);
       }
       if (primaryAddress.cep) setCep(formatCepMask(primaryAddress.cep));
       if (primaryAddress.ponto_referencia) {
         setPontoReferencia(primaryAddress.ponto_referencia);
       }
-      if (primaryAddress.observacoes) setObservacaoCliente(primaryAddress.observacoes);
+      if (primaryAddress.observacoes !== null && primaryAddress.observacoes !== undefined) {
+        setObservacaoCliente(primaryAddress.observacoes);
+      }
+      setIdentifiedClient({
+        id: account.cliente_id,
+        nome: account.nome || 'Cliente',
+        telefone: phoneDigits,
+        endereco: parsedPrimary.endereco || '',
+        numero: parsedPrimary.numero || '',
+        bairro: parsedPrimary.bairro || '',
+        cidade: resolvedCity,
+        estado: parsedPrimary.estado || '',
+        ponto_referencia: primaryAddress.ponto_referencia || '',
+        observacoes: primaryAddress.observacoes || '',
+      });
+    } else {
+      setIdentifiedClient({
+        id: account.cliente_id,
+        nome: account.nome || 'Cliente',
+        telefone: phoneDigits,
+        endereco: '',
+        numero: '',
+        bairro: '',
+        cidade: '',
+        estado: '',
+        ponto_referencia: '',
+        observacoes: '',
+      });
     }
-    setIdentifiedClient({
-      id: account.cliente_id,
-      nome: account.nome || 'Cliente',
-      telefone: phoneDigits,
-      endereco: primaryAddress?.endereco || '',
-      numero: primaryAddress?.numero || '',
-      bairro: primaryAddress?.bairro || '',
-      cidade: primaryAddress?.cidade || '',
-      estado: primaryAddress?.estado || '',
-      ponto_referencia: primaryAddress?.ponto_referencia || '',
-      observacoes: primaryAddress?.observacoes || '',
-    });
   };
 
   const checkoutAddresses = useMemo<CustomerAddress[]>(() => {
@@ -433,15 +477,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       customerAccount.telefone,
       customerAccount.cliente_id || customerAccount.id
     );
+    const dbAddresses = Array.isArray(customerAccount.enderecos)
+      ? customerAccount.enderecos
+      : [];
     const cachedSession = readCachedStoreSession(empresaSlug);
     const scoped = readScopedCustomerAddresses(empresaSlug, addrKey);
     const sessionMatches =
       cachedSession &&
       resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) === addrKey;
     return mergeCustomerAddresses(
-      customerAccount.enderecos || [],
+      dbAddresses,
       sessionMatches ? cachedSession?.endereco || null : null,
-      scoped
+      scoped,
+      { preferDb: dbAddresses.length > 0 }
     );
   }, [customerAccount, empresaSlug]);
 
@@ -457,18 +505,28 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setPontoReferencia('');
       return;
     }
+    const parsedTarget = parseConcatenatedAddress({
+      endereco: target.endereco,
+      numero: target.numero,
+      bairro: target.bairro,
+      cidade: target.cidade,
+      estado: target.estado,
+    });
+    const matchedCity = matchServedCityOption(
+      parsedTarget.cidade,
+      getServedCitiesFromTaxas(deliveryFees)
+    );
+    const resolvedCity = matchedCity || parsedTarget.cidade || '';
     setSelectedCheckoutAddressId(target.id);
-    setEndereco(target.endereco || '');
-    setNumero(target.numero || '');
-    setBairro(target.bairro || '');
-    setCidade(target.cidade || '');
+    setEndereco(parsedTarget.endereco || '');
+    setNumero(parsedTarget.numero || '');
+    setBairro(parsedTarget.bairro || '');
+    setCidade(resolvedCity);
     setIsOtherCity(false);
-    setEstado(target.estado || inferUfFromCity(target.cidade) || '');
+    setEstado(parsedTarget.estado || inferUfFromCity(resolvedCity) || '');
     setCep(target.cep ? formatCepMask(target.cep) : '');
     setPontoReferencia(target.ponto_referencia || '');
-    if (target.observacoes) {
-      setObservacaoCliente(target.observacoes);
-    }
+    setObservacaoCliente(target.observacoes || '');
   };
 
   // Restaura somente a sessão local da loja atual (isolada por empresaSlug).
@@ -664,11 +722,48 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     handleTokenSessionValidated(pedidoId, tkParam);
   }, [empresaSlug, handleTokenSessionValidated]);
 
+  const handleStartNewOrder = () => {
+    // Limpa apenas o carrinho e a etapa de checkout, mantendo sessão e endereços salvos da empresa atual
+    setConfirmation(null);
+    setQuantities({});
+    setIsCheckoutOpen(false);
+    setIsTrackerOpen(false);
+    setTrackingTokenParam(null);
+    setSubmitError(null);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        const changed =
+          url.searchParams.has('tab') ||
+          url.searchParams.has('pedido') ||
+          url.searchParams.has('tel') ||
+          url.searchParams.has('tk');
+        if (changed) {
+          url.searchParams.delete('tab');
+          url.searchParams.delete('pedido');
+          url.searchParams.delete('tel');
+          url.searchParams.delete('tk');
+          const cleanSearch = url.searchParams.toString();
+          window.history.replaceState(
+            {},
+            '',
+            `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`
+          );
+        }
+      } catch {
+        // ignore history errors
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const handleCloseTracker = () => {
     const pendingPedido = recentOrderBanner?.pedidoId || activeTrackingSession?.pedidoId || '';
     const pendingToken = trackingTokenParam || activeTrackingSession?.token || '';
     setIsTrackerOpen(false);
     setTrackingTokenParam(null);
+    setConfirmation(null);
+    setIsCheckoutOpen(false);
 
     // Garante que a sessão da loja esteja hidratada ao voltar do Acompanhar Pedido
     if (pendingPedido && pendingToken.length >= 16 && !customerAccount) {
@@ -676,10 +771,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
 
     if (typeof window === 'undefined') return;
-    // Mantém pedido/tk na URL se a sessão ainda não hidratou, para garantir recuperação após reload
-    if (pendingPedido && pendingToken.length >= 16 && !customerAccount) {
-      return;
-    }
     try {
       const url = new URL(window.location.href);
       const changed =
@@ -699,6 +790,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     } catch {
       // ignore URL cleanup errors
     }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleOpenAuthModal = (purpose: 'account' | 'track') => {
@@ -773,6 +865,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     () => getServedCitiesFromTaxas(deliveryFees),
     [deliveryFees]
   );
+
+  // Quando as cidades atendidas terminam de carregar após a conta do cliente,
+  // garante que o chip da cidade correspondente seja selecionado automaticamente.
+  useEffect(() => {
+    if (!cidade.trim() || servedCities.length === 0) return;
+    const matched = matchServedCityOption(cidade, servedCities);
+    if (matched && matched !== cidade) {
+      setCidade(matched);
+      setIsOtherCity(false);
+    }
+  }, [cidade, servedCities]);
 
   const handleSelectServedCity = (city: string) => {
     setIsOtherCity(false);
@@ -1055,6 +1158,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       saveStorefrontPhone(empresaSlug, savedPhone);
       setIdentifiedPhone(savedPhone);
       setLookupPhoneInput(formatBrazilianWhatsAppMask(savedPhone));
+
       // Mantém o endereço principal intacto quando o pedido usou endereço secundário ou temporário
       const usedAlternateAddress =
         checkoutAddresses.length > 0 &&
@@ -1063,27 +1167,75 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             (a) => a.id === selectedCheckoutAddressId && !a.principal
           ));
       if (!usedAlternateAddress) {
+        const parsedSubmitted = parseConcatenatedAddress({
+          endereco,
+          numero,
+          bairro,
+          cidade,
+          estado: finalUf,
+        });
         setIdentifiedClient({
           nome: nome.trim(),
           telefone: savedPhone,
-          endereco: endereco.trim(),
-          numero: numero.trim(),
-          bairro: bairro.trim(),
-          cidade: cidade.trim(),
-          estado: finalUf,
+          endereco: parsedSubmitted.endereco,
+          numero: parsedSubmitted.numero,
+          bairro: parsedSubmitted.bairro,
+          cidade: parsedSubmitted.cidade,
+          estado: parsedSubmitted.estado || finalUf,
+          ponto_referencia: pontoReferencia.trim(),
+          observacoes: observacaoCliente.trim(),
         });
+        const addrKey = resolveCustomerAddressKey(
+          savedPhone,
+          customerAccount?.cliente_id || customerAccount?.id
+        );
+        if (empresaSlug && addrKey) {
+          saveScopedPrimaryAddress(empresaSlug, addrKey, {
+            apelido: 'Endereço principal',
+            endereco: parsedSubmitted.endereco,
+            numero: parsedSubmitted.numero,
+            bairro: parsedSubmitted.bairro,
+            cidade: parsedSubmitted.cidade,
+            estado: parsedSubmitted.estado || finalUf,
+            ponto_referencia: pontoReferencia.trim() || null,
+            observacoes: observacaoCliente.trim() || null,
+            principal: true,
+          });
+        }
       }
 
-      setConfirmation({
-        pedidoId: res.data.pedidoId,
-        produtos: subtotal,
-        taxaEntrega: finalTaxa,
-        total: res.data.total,
-        itensCount: totalItemsCount,
-        telefone: savedPhone,
-      });
+      // Garante token individual e hidrata sessão isolada da loja antes de abrir Acompanhamento
+      let createdToken: string | null = null;
+      if (res.data.pedidoId && empresaId) {
+        const tokenRes = await ensureOrderTrackingToken(
+          {
+            id: res.data.pedidoId,
+            empresa_id: empresaId,
+            codigo_curto: null,
+            tracking_token: null,
+          },
+          empresaSlug || undefined
+        );
+        if (tokenRes.ok && tokenRes.trackingToken) {
+          createdToken = tokenRes.trackingToken;
+        }
+      }
+
+      setRecentOrderBanner({ pedidoId: res.data.pedidoId, phone: savedPhone });
+      if (createdToken) {
+        setTrackingTokenParam(createdToken);
+        setActiveTrackingSession({ pedidoId: res.data.pedidoId, token: createdToken });
+        handleTokenSessionValidated(res.data.pedidoId, createdToken, true);
+      } else {
+        setTrackingTokenParam(null);
+      }
+
+      // Fluxo direto sem loop: Finalizar pedido -> Acompanhamento (Em análise) -> Voltar para a Loja
+      setConfirmation(null);
       setQuantities({});
       setIsCheckoutOpen(false);
+      setIsTrackerOpen(true);
+      toast.success('Pedido recebido! Acompanhe o status em tempo real.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSubmitting(false);
@@ -1182,6 +1334,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               <div className="max-w-sm mx-auto text-left pt-1">
                 <StorefrontPwaInstallBanner
                   storeName={empresa?.nome || settings.nome_loja}
+                  empresaId={empresaId || empresa?.id || null}
                   storeKey={empresaSlug || empresa?.slug || empresaId || null}
                   logoUrl={logoImageUrl}
                   primaryColor={storePrimary}
@@ -1210,7 +1363,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => setConfirmation(null)}
+                  onClick={handleStartNewOrder}
                   className="h-11 px-5 rounded-xl border border-[#EAE5DC] bg-white text-[#1F2421] text-sm font-bold hover:bg-[#FAF8F5] cursor-pointer"
                 >
                   Fazer novo pedido
@@ -1640,8 +1793,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                   · {formatBRL(ord.valor_total)}
                                 </span>
                               </p>
-                              <p className="text-[11px] text-[#5C645E] capitalize">
-                                {String(ord.status || 'analise').replace(/_/g, ' ')}
+                              <p className="text-[11px] text-[#5C645E]">
+                                {getTrackedOrderStatusMeta(ord.status || 'em_analise').label}
                               </p>
                             </div>
                             {isOrderActiveStatus(ord.status) ? (
@@ -1670,6 +1823,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
               <StorefrontPwaInstallBanner
                 storeName={empresa?.nome || settings.nome_loja}
+                empresaId={empresaId || empresa?.id || null}
                 storeKey={empresaSlug || empresa?.slug || empresaId || null}
                 logoUrl={logoImageUrl}
                 primaryColor={storePrimary}
@@ -1938,6 +2092,47 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSubmitError(null);
+                      const cachedSession = empresaSlug ? readCachedStoreSession(empresaSlug) : null;
+                      if (empresaSlug && (customerAccount || cachedSession)) {
+                        void fetchCustomerAccount(empresaSlug).then((res) => {
+                          if (!res.ok || !res.data) return;
+                          applyCustomerAccountToForm(res.data, { preferDb: true });
+                        });
+                      } else {
+                        const phoneToCheck = normalizeBrazilianWhatsApp(
+                          identifiedPhone || telefone
+                        );
+                        if (
+                          empresaSlug &&
+                          phoneToCheck.length >= 10 &&
+                          (!endereco.trim() || !numero.trim() || !cidade.trim())
+                        ) {
+                          void fetchClientAddressFromStoreRpc(empresaSlug, phoneToCheck).then(
+                            (remoteAddr) => {
+                              if (!remoteAddr) return;
+                              const parsed = parseConcatenatedAddress({
+                                endereco: remoteAddr.endereco,
+                                numero: remoteAddr.numero,
+                                bairro: remoteAddr.bairro,
+                                cidade: remoteAddr.cidade,
+                                estado: remoteAddr.estado,
+                              });
+                              if (!endereco.trim() && parsed.endereco) setEndereco(parsed.endereco);
+                              if (!numero.trim() && parsed.numero) setNumero(parsed.numero);
+                              if (!bairro.trim() && parsed.bairro) setBairro(parsed.bairro);
+                              if (!cidade.trim() && parsed.cidade) {
+                                const matched = matchServedCityOption(parsed.cidade, servedCities);
+                                setCidade(matched || parsed.cidade);
+                                setEstado(parsed.estado || inferUfFromCity(parsed.cidade) || '');
+                                setIsOtherCity(false);
+                              }
+                              if (!observacaoCliente.trim() && remoteAddr.observacoes) {
+                                setObservacaoCliente(remoteAddr.observacoes);
+                              }
+                            }
+                          );
+                        }
+                      }
                       setIsCheckoutOpen(true);
                     }}
                     className="w-full h-12 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-sm sm:text-[15px] flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer px-4"
@@ -2385,7 +2580,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           {servedCities.map((city) => {
                             const active =
                               !isOtherCity &&
-                              cidade.toLowerCase() === city.toLowerCase();
+                              normalizeCityComparisonKey(cidade) ===
+                                normalizeCityComparisonKey(city);
                             return (
                               <button
                                 key={city}
@@ -2651,21 +2847,62 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         trackingToken={trackingTokenParam}
         whatsappHref={whatsappHref}
         onTokenSessionValidated={handleTokenSessionValidated}
+        onNewOrder={handleStartNewOrder}
         sessionError={storeSessionError}
         onDismissSessionError={() => setStoreSessionError(null)}
         onClientUpdated={(updated) => {
           if (trackingTokenParam) return;
-          setIdentifiedClient(updated);
-          if (updated.endereco) setEndereco(updated.endereco);
-          if (updated.numero) setNumero(updated.numero);
-          if (updated.bairro) setBairro(updated.bairro);
-          if (updated.cidade) setCidade(updated.cidade);
-          if (updated.estado) setEstado(updated.estado);
+          const parsed = parseConcatenatedAddress({
+            endereco: updated.endereco,
+            numero: updated.numero,
+            bairro: updated.bairro,
+            cidade: updated.cidade,
+            estado: updated.estado,
+          });
+          setIdentifiedClient({
+            ...updated,
+            endereco: parsed.endereco,
+            numero: parsed.numero,
+            bairro: parsed.bairro,
+            cidade: parsed.cidade,
+            estado: parsed.estado || updated.estado,
+          });
+          if (parsed.endereco) setEndereco(parsed.endereco);
+          if (parsed.numero) setNumero(parsed.numero);
+          if (parsed.bairro) setBairro(parsed.bairro);
+          if (parsed.cidade) setCidade(parsed.cidade);
+          if (parsed.estado || updated.estado) setEstado(parsed.estado || updated.estado);
           if (updated.ponto_referencia !== undefined) {
             setPontoReferencia(updated.ponto_referencia);
           }
           if (updated.observacoes !== undefined) {
             setObservacaoCliente(updated.observacoes);
+          }
+          const addrKey = resolveCustomerAddressKey(
+            updated.telefone || customerAccount?.telefone,
+            updated.id || customerAccount?.cliente_id || customerAccount?.id
+          );
+          if (empresaSlug && addrKey) {
+            const nextPrimary = saveScopedPrimaryAddress(empresaSlug, addrKey, {
+              apelido: 'Endereço principal',
+              endereco: parsed.endereco,
+              numero: parsed.numero,
+              bairro: parsed.bairro,
+              cidade: parsed.cidade,
+              estado: parsed.estado || updated.estado || null,
+              ponto_referencia: updated.ponto_referencia || null,
+              observacoes: updated.observacoes || null,
+              principal: true,
+            });
+            if (customerAccount) {
+              const scoped = readScopedCustomerAddresses(empresaSlug, addrKey);
+              const merged = mergeCustomerAddresses(
+                customerAccount.enderecos || [],
+                nextPrimary,
+                scoped
+              );
+              setCustomerAccount({ ...customerAccount, enderecos: merged });
+            }
           }
         }}
       />
