@@ -532,7 +532,7 @@ export const AdminAIChatPanel: React.FC<AdminAIChatPanelProps> = ({
                     type="text"
                     value={nomeAtendente}
                     onChange={(e) => setNomeAtendente(e.target.value)}
-                    placeholder="Ex: Sabor Caipira · Atendimento"
+                    placeholder="Ex: Nome da Loja · Atendimento"
                     className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                   />
                 </div>

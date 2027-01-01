@@ -19,6 +19,7 @@ import {
   getOrderEffectiveDateISO,
 } from './format';
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 import { getAgoraServidor } from './serverTime';
 
 export interface CommissionApiResult<T> {
@@ -401,13 +402,19 @@ function normalizePaymentRow(raw: Record<string, any>): ComissaoPagamento {
   };
 }
 
-export async function fetchComissaoFaixas(): Promise<
-  CommissionApiResult<ComissaoFaixa[]>
-> {
+export async function fetchComissaoFaixas(
+  empresaIdOverride?: string | null
+): Promise<CommissionApiResult<ComissaoFaixa[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const { data, error } = await supabase
       .from('comissao_faixas')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .order('qtd_min', { ascending: true });
 
     if (error) {
@@ -530,10 +537,19 @@ function sortCountedOrders(
   });
 }
 
-async function fetchOrdersFromViewOrTable(limit = 3000) {
+async function fetchOrdersFromViewOrTable(
+  limit = 3000,
+  empresaIdOverride?: string | null
+) {
+  const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+  if (!activeEmpresaId) {
+    return { data: [], error: null };
+  }
+
   const viewAttempt = await supabase
     .from('vw_pedidos_completos')
     .select('*')
+    .eq('empresa_id', activeEmpresaId)
     .order('created_at', { ascending: false })
     .limit(limit);
 
@@ -544,22 +560,31 @@ async function fetchOrdersFromViewOrTable(limit = 3000) {
   return supabase
     .from('pedidos')
     .select('*')
+    .eq('empresa_id', activeEmpresaId)
     .order('created_at', { ascending: false })
     .limit(limit);
 }
 
 export async function fetchFinanceiroComissoesVendedores(
-  mesRef: string
+  mesRef: string,
+  empresaIdOverride?: string | null
 ): Promise<CommissionApiResult<FinanceiroComissaoVendedor[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const [teamRes, ordersRes, faixasRes] = await Promise.all([
       supabase
         .from('usuarios_equipe')
-        .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix'),
-      fetchOrdersFromViewOrTable(3000),
+        .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix')
+        .eq('empresa_id', activeEmpresaId),
+      fetchOrdersFromViewOrTable(3000, activeEmpresaId),
       supabase
         .from('comissao_faixas')
         .select('*')
+        .eq('empresa_id', activeEmpresaId)
         .order('qtd_min', { ascending: true }),
     ]);
 
@@ -982,26 +1007,36 @@ function buildWeeklyCommissionRows(params: {
 }
 
 export async function fetchFinanceiroComissoesSemanal(
-  cicloChave?: string
+  cicloChave?: string,
+  empresaIdOverride?: string | null
 ): Promise<CommissionApiResult<FinanceiroComissaoSemanal[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const [viewRes, teamRes, ordersRes, faixasRes, paymentsRes] =
       await Promise.all([
         supabase
           .from('financeiro_comissoes_semanal')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .order('ciclo_inicio', { ascending: false }),
         supabase
           .from('usuarios_equipe')
-          .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix'),
-        fetchOrdersFromViewOrTable(3000),
+          .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix')
+          .eq('empresa_id', activeEmpresaId),
+        fetchOrdersFromViewOrTable(3000, activeEmpresaId),
         supabase
           .from('comissao_faixas')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .order('qtd_min', { ascending: true }),
         supabase
           .from('comissao_pagamentos')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .order('created_at', { ascending: false }),
       ]);
 
@@ -1080,29 +1115,39 @@ export async function fetchFinanceiroComissoesSemanal(
 
 export async function fetchSellerWeeklyCommissions(
   vendedorId: string,
-  vendedorNome?: string
+  vendedorNome?: string,
+  empresaIdOverride?: string | null
 ): Promise<CommissionApiResult<FinanceiroComissaoSemanal[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const [viewRes, sellerRes, ordersRes, faixasRes, paymentsRes] =
       await Promise.all([
         supabase
           .from('financeiro_comissoes_semanal')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .eq('vendedor_id', vendedorId)
           .order('ciclo_inicio', { ascending: false }),
         supabase
           .from('usuarios_equipe')
           .select('id, nome, perfil, ativo, tipo_chave_pix, chave_pix')
+          .eq('empresa_id', activeEmpresaId)
           .eq('id', vendedorId)
           .maybeSingle(),
-        fetchOrdersFromViewOrTable(2000),
+        fetchOrdersFromViewOrTable(2000, activeEmpresaId),
         supabase
           .from('comissao_faixas')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .order('qtd_min', { ascending: true }),
         supabase
           .from('comissao_pagamentos')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .eq('vendedor_id', vendedorId)
           .order('created_at', { ascending: false }),
       ]);
@@ -1184,12 +1229,19 @@ export async function fetchSellerWeeklyCommissions(
 }
 
 export async function fetchSellerCommissionPayments(
-  vendedorId: string
+  vendedorId: string,
+  empresaIdOverride?: string | null
 ): Promise<CommissionApiResult<ComissaoPagamento[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const { data, error } = await supabase
       .from('comissao_pagamentos')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .eq('vendedor_id', vendedorId)
       .order('created_at', { ascending: false });
 
@@ -1321,13 +1373,19 @@ export async function updateSellerPixKey(params: {
   }
 }
 
-export async function fetchActiveSellers(): Promise<
-  CommissionApiResult<Array<{ id: string; nome: string }>>
-> {
+export async function fetchActiveSellers(
+  empresaIdOverride?: string | null
+): Promise<CommissionApiResult<Array<{ id: string; nome: string }>>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const { data, error } = await supabase
       .from('usuarios_equipe')
       .select('id, nome')
+      .eq('empresa_id', activeEmpresaId)
       .eq('perfil', 'vendedor')
       .eq('ativo', true)
       .order('nome', { ascending: true });
@@ -1374,23 +1432,32 @@ function normalizeRoiRow(raw: Record<string, any>): FinanceiroRoiVendedor {
 }
 
 export async function fetchFinanceiroRoiVendedores(
-  mesRef: string
+  mesRef: string,
+  empresaIdOverride?: string | null
 ): Promise<CommissionApiResult<FinanceiroRoiVendedor[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const [viewRes, teamRes, ordersRes, faixasRes, adsRes] = await Promise.all([
       supabase
         .from('financeiro_roi_vendedores')
         .select('*')
+        .eq('empresa_id', activeEmpresaId)
         .eq('mes_ref', mesRef),
       supabase
         .from('usuarios_equipe')
-        .select('id, nome, perfil, ativo'),
-      fetchOrdersFromViewOrTable(3000),
+        .select('id, nome, perfil, ativo')
+        .eq('empresa_id', activeEmpresaId),
+      fetchOrdersFromViewOrTable(3000, activeEmpresaId),
       supabase
         .from('comissao_faixas')
         .select('*')
+        .eq('empresa_id', activeEmpresaId)
         .order('qtd_min', { ascending: true }),
-      fetchVendedorAnuncios({ mesRef }),
+      fetchVendedorAnuncios({ mesRef, empresaId: activeEmpresaId }),
     ]);
 
     if (ordersRes.error && viewRes.error) {
@@ -1546,11 +1613,18 @@ export async function fetchFinanceiroRoiVendedores(
 export async function fetchVendedorAnuncios(options?: {
   mesRef?: string;
   vendedorId?: string;
+  empresaId?: string | null;
 }): Promise<CommissionApiResult<VendedorAnuncio[]>> {
   try {
+    const activeEmpresaId = options?.empresaId || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     let query = supabase
       .from('vendedor_anuncios')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .order('data_aporte', { ascending: false })
       .order('created_at', { ascending: false });
 

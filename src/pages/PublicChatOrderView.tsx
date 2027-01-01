@@ -60,7 +60,8 @@ import {
   resolveCustomerAddressKey,
 } from '../lib/customerAccountApi';
 import { criarPedidoUnificado } from '../services/orderService';
-import { DEFAULT_EMPRESA_SLUG, getActiveEmpresaSlug } from '../lib/empresaTenant';
+import { getActiveEmpresaSlug } from '../lib/empresaTenant';
+import { ensureOrderTrackingToken } from '../lib/orderTrackingLink';
 import { applyStorePwaHead } from '../lib/pwaTenant';
 import { saveStorefrontPhone } from '../lib/storefrontTracking';
 import { PaymentMethod, Produto } from '../types/gema';
@@ -347,7 +348,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     const raw =
       (empresaSlug && empresaSlug.trim()) ||
       getActiveEmpresaSlug() ||
-      DEFAULT_EMPRESA_SLUG;
+      '';
     return raw.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
   }, [empresaSlug]);
 
@@ -397,11 +398,11 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   // Aplica manifest, título, ícone e cor da loja ativa também no Pedido Rápido
   useEffect(() => {
     if (embedded || typeof document === 'undefined') return;
-    if (!targetStoreSlug && !storeEmpresaId && !config.nome_exibicao) return;
+    if (!targetStoreSlug && !storeEmpresaId && !config.nome_atendente) return;
     applyStorePwaHead({
       slug: targetStoreSlug || null,
       empresaId: storeEmpresaId,
-      name: config.nome_exibicao || 'Atendimento Online',
+      name: config.nome_atendente || 'Atendimento Online',
       logoUrl: config.foto_perfil_url,
       themeColor: '#075E54',
     });
@@ -409,7 +410,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
     embedded,
     targetStoreSlug,
     storeEmpresaId,
-    config.nome_exibicao,
+    config.nome_atendente,
     config.foto_perfil_url,
   ]);
 
@@ -541,6 +542,9 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
           setSavedSessionAddresses([]);
           setSelectedSavedAddressId('');
         }
+      } else {
+        setSavedSessionAddresses([]);
+        setSelectedSavedAddressId('');
       }
 
       const res = await fetchPublicChatContext(empresaSlug, atendimentoSlug);
@@ -599,7 +603,8 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
 
       const sessaoToken = getOrCreatePublicSessionToken(
         atendimentoSlug || 'loja',
-        resetSession
+        resetSession,
+        loadedEmpresaId || targetStoreSlug || undefined
       );
 
       const liveRes = await loadOrCreatePublicConversation({
@@ -849,6 +854,22 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       }
 
       const created: PublicChatCreatedOrderResult = rpcRes.data || {};
+      let createdToken = created.tracking_token || null;
+      if (!createdToken && created.pedido_id && storeEmpresaId) {
+        const tokenRes = await ensureOrderTrackingToken(
+          {
+            id: created.pedido_id,
+            empresa_id: storeEmpresaId,
+            codigo_curto: null,
+            tracking_token: null,
+          },
+          targetStoreSlug || undefined
+        );
+        if (tokenRes.ok && tokenRes.trackingToken) {
+          createdToken = tokenRes.trackingToken;
+        }
+      }
+
       const finalProdutos =
         created.valor_produtos !== undefined ? created.valor_produtos : valorProdutos;
       const finalTaxa =
@@ -858,6 +879,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
           ? created.valor_total
           : Number((finalProdutos + finalTaxa).toFixed(2));
 
+      setConfirmedTrackingToken(createdToken);
       setConfirmedOrder({
         pedido_id: created.pedido_id || null,
         cliente_nome: params.cliente_nome,
@@ -881,7 +903,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       }
       setGuidedStep('concluido');
       if (created.pedido_id) {
-        redirectToStoreTracker(created.pedido_id, params.cliente_telefone);
+        redirectToStoreTracker(created.pedido_id, params.cliente_telefone, createdToken);
       }
       return true;
     },
@@ -1559,7 +1581,21 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       .filter(Boolean)
       .join(' - ');
 
-    const createdToken = orderRes.data.trackingToken || null;
+    let createdToken = orderRes.data.trackingToken || null;
+    if (!createdToken && orderRes.data.pedidoId && storeEmpresaId) {
+      const tokenRes = await ensureOrderTrackingToken(
+        {
+          id: orderRes.data.pedidoId,
+          empresa_id: storeEmpresaId,
+          codigo_curto: null,
+          tracking_token: null,
+        },
+        targetStoreSlug || undefined
+      );
+      if (tokenRes.ok && tokenRes.trackingToken) {
+        createdToken = tokenRes.trackingToken;
+      }
+    }
     setConfirmedTrackingToken(createdToken);
     setConfirmedOrder({
       pedido_id: orderRes.data.pedidoId || null,

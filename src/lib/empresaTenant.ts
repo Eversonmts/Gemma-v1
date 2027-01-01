@@ -1,5 +1,5 @@
 const ACTIVE_EMPRESA_SLUG_KEY = 'gema_active_empresa_slug';
-export const DEFAULT_EMPRESA_SLUG = 'sabor-caipira';
+export const DEFAULT_EMPRESA_SLUG = '';
 
 export const SAAS_BASE_DOMAIN = 'lojaky.com.br';
 
@@ -128,14 +128,13 @@ export function resolveUrlEmpresaSlug(): string | null {
 }
 
 let currentEmpresaSlug: string = (() => {
-  if (typeof window === 'undefined') return DEFAULT_EMPRESA_SLUG;
+  if (typeof window === 'undefined') return '';
   const fromUrl = resolveUrlEmpresaSlug();
   if (fromUrl) return fromUrl;
   try {
-    const stored = sanitizeSlug(window.localStorage.getItem(ACTIVE_EMPRESA_SLUG_KEY));
-    return stored || DEFAULT_EMPRESA_SLUG;
+    return sanitizeSlug(window.localStorage.getItem(ACTIVE_EMPRESA_SLUG_KEY));
   } catch {
-    return DEFAULT_EMPRESA_SLUG;
+    return '';
   }
 })();
 
@@ -158,7 +157,7 @@ export function setActiveEmpresaTenant(id: string | null, slug?: string | null) 
 
 export function resetEmpresaTenantState() {
   currentEmpresaId = null;
-  currentEmpresaSlug = resolveUrlEmpresaSlug() || DEFAULT_EMPRESA_SLUG;
+  currentEmpresaSlug = resolveUrlEmpresaSlug() || '';
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(ACTIVE_EMPRESA_SLUG_KEY);
@@ -173,7 +172,7 @@ export function getActiveEmpresaId(): string | null {
 }
 
 export function getActiveEmpresaSlug(): string {
-  return resolveUrlEmpresaSlug() || currentEmpresaSlug || DEFAULT_EMPRESA_SLUG;
+  return resolveUrlEmpresaSlug() || currentEmpresaSlug || '';
 }
 
 /**

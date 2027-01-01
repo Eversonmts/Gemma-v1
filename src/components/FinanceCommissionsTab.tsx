@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   createVendedorAnuncio,
   currentMonthISO,
@@ -190,13 +191,22 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
   const [deletingAporte, setDeletingAporte] = useState<VendedorAnuncio | null>(null);
   const [deletingAd, setDeletingAd] = useState(false);
 
+  const { empresaId } = useEmpresaAtiva();
+
   const loadRoiAndAds = useCallback(async (targetMesRef: string) => {
+    if (!empresaId) {
+      setActiveSellers([]);
+      setRoiRows([]);
+      setAportes([]);
+      setRoiLoading(false);
+      return;
+    }
     setRoiLoading(true);
     setRoiWarning(null);
     const [sellersRes, roiRes, adsRes] = await Promise.all([
-      fetchActiveSellers(),
-      fetchFinanceiroRoiVendedores(targetMesRef),
-      fetchVendedorAnuncios({ mesRef: targetMesRef }),
+      fetchActiveSellers(empresaId),
+      fetchFinanceiroRoiVendedores(targetMesRef, empresaId),
+      fetchVendedorAnuncios({ mesRef: targetMesRef, empresaId }),
     ]);
 
     if (sellersRes.ok && sellersRes.data) {
@@ -218,17 +228,25 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     }
 
     setRoiLoading(false);
-  }, []);
+  }, [empresaId]);
 
   const loadCommissions = useCallback(async () => {
+    if (!empresaId) {
+      setAllRows([]);
+      setFaixas([]);
+      setFechamentos([]);
+      setLedgerSummaries([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     await triggerGerarFechamentoSemanalAutomatico();
     const [rowsRes, faixasRes, fechamentosRes, ledgerSumRes] = await Promise.all([
-      fetchFinanceiroComissoesSemanal(),
-      fetchComissaoFaixas(),
-      fetchFechamentosSemanais(),
-      fetchResumoFinanceiroVendedor(),
+      fetchFinanceiroComissoesSemanal(undefined, empresaId),
+      fetchComissaoFaixas(empresaId),
+      fetchFechamentosSemanais({ empresaId }),
+      fetchResumoFinanceiroVendedor(undefined, empresaId),
     ]);
 
     if (!rowsRes.ok && rowsRes.error) {
@@ -246,12 +264,16 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
     setFaixas(faixasRes.data || []);
     if (fechamentosRes.ok && fechamentosRes.data) {
       setFechamentos(fechamentosRes.data);
+    } else {
+      setFechamentos([]);
     }
     if (ledgerSumRes.ok && ledgerSumRes.data) {
       setLedgerSummaries(ledgerSumRes.data);
+    } else {
+      setLedgerSummaries([]);
     }
     setLoading(false);
-  }, []);
+  }, [empresaId]);
 
   useEffect(() => {
     loadCommissions();

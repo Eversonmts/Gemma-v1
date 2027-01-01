@@ -15,6 +15,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   extractLocalISODate,
   formatActiveScheduleLabel,
@@ -174,6 +175,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, []);
 
+  const { empresaId } = useEmpresaAtiva();
   const isAdmin = currentUser?.perfil === 'admin';
   const isSeller = currentUser?.perfil === 'vendedor';
   const canSeeFinance = isAdmin && Boolean(currentUser?.ver_financeiro);
@@ -188,6 +190,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
 
   const loadData = useCallback(async () => {
+    if (!empresaId) {
+      setOrders([]);
+      setProducts([]);
+      setSaldos(EMPTY_FINANCEIRO_SALDOS);
+      setSaldosFiado([]);
+      setResumoFiado({
+        total_a_receber: 0,
+        qtd_em_aberto: 0,
+        qtd_clientes: 0,
+        rows: [],
+        source: 'vw_resumo_fiado',
+      });
+      setExtrato([]);
+      setSellerCycles([]);
+      setSellerPayments([]);
+      setCommissionFaixas([]);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     try {
       if (!isAdmin) {
@@ -212,17 +234,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         await limparDatasPedidosAtrasados();
         const [ordersRes, cyclesRes, paymentsRes, faixasRes] = await Promise.all([
           fetchPedidosCompletos({
+            empresaId,
             orderBy: 'created_desc',
             limit: 1500,
           }),
           isSeller
-            ? fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome)
+            ? fetchSellerWeeklyCommissions(currentUser.id, currentUser.nome, empresaId)
             : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
           isSeller
-            ? fetchSellerCommissionPayments(currentUser.id)
+            ? fetchSellerCommissionPayments(currentUser.id, empresaId)
             : Promise.resolve({ ok: true, data: [] as ComissaoPagamento[] }),
           isSeller
-            ? fetchComissaoFaixas()
+            ? fetchComissaoFaixas(empresaId)
             : Promise.resolve({ ok: true, data: [] as ComissaoFaixa[] }),
         ]);
 
@@ -254,27 +277,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const [ordersRes, productsRes, saldosRes, fiadoRes, resumoFiadoRes, extratoRes] =
         await Promise.all([
           fetchPedidosCompletos({
+            empresaId,
             orderBy: 'queue',
             limit: 1500,
           }),
           supabase
             .from('produtos')
             .select('id, nome, tipo_produto, produto_raiz_id, quantidade_por_kit')
+            .eq('empresa_id', empresaId)
             .eq('ativo', true),
           canSeeFinance
-            ? fetchFinanceiroSaldos()
+            ? fetchFinanceiroSaldos(empresaId)
             : Promise.resolve<FinanceApiResult<FinanceiroSaldos>>({
                 ok: true,
                 data: EMPTY_FINANCEIRO_SALDOS,
               }),
           canSeeFinance || canOpenClientsOrFiado
-            ? fetchFinanceiroSaldosFiado()
+            ? fetchFinanceiroSaldosFiado(empresaId)
             : Promise.resolve<FinanceApiResult<FinanceiroSaldoFiado[]>>({
                 ok: true,
                 data: [],
               }),
           canSeeFinance || canOpenClientsOrFiado
-            ? fetchResumoFiado()
+            ? fetchResumoFiado(empresaId)
             : Promise.resolve<FinanceApiResult<ResumoFiadoResult>>({
                 ok: true,
                 data: {
@@ -286,7 +311,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 },
               }),
           canSeeFinance
-            ? fetchFinanceiroExtrato({ limit: 1500 })
+            ? fetchFinanceiroExtrato({ limit: 1500, empresaId })
             : Promise.resolve<FinanceApiResult<FinanceiroExtratoItem[]>>({
                 ok: true,
                 data: [],
@@ -334,6 +359,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setLoading(false);
     }
   }, [
+    empresaId,
     isAdmin,
     isSeller,
     canSeeFinance,

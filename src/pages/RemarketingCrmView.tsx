@@ -20,6 +20,7 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { getActiveEmpresaId } from '../lib/empresaTenant';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   buildWhatsAppUrl,
   cleanPhoneDigits,
@@ -132,10 +133,11 @@ function getFirstName(fullName: string): string {
   return trimmed.split(/\s+/)[0];
 }
 
-function buildRemarketingMessage(lead: RemarketingLead): string {
+function buildRemarketingMessage(lead: RemarketingLead, storeName?: string | null): string {
   const nome = getFirstName(lead.nome);
   const dias = Math.max(1, Math.round(lead.diasSemCompra || 25));
-  return `Olá, ${nome}! Tudo bem? Faz cerca de ${dias} dias desde a sua última entrega da Sabor Caipira e passei para avisar que estamos com fornada/lote fresquinho disponível essa semana! Quer que eu já separe o seu kit para manter o freezer abastecido? 😊`;
+  const lojaLabel = String(storeName || '').trim() || 'nossa loja';
+  return `Olá, ${nome}! Tudo bem? Faz cerca de ${dias} dias desde a sua última entrega da ${lojaLabel} e passei para avisar que temos novidades e opções disponíveis essa semana! Quer que eu já separe o seu pedido? 😊`;
 }
 
 function mapViewRowToLead(
@@ -222,6 +224,7 @@ export const RemarketingCrmView: React.FC<RemarketingCrmViewProps> = ({
   currentUser = null,
   onOrderCreated,
 }) => {
+  const { empresa, empresaId } = useEmpresaAtiva();
   const [leads, setLeads] = useState<RemarketingLead[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -300,17 +303,23 @@ export const RemarketingCrmView: React.FC<RemarketingCrmViewProps> = ({
 
   const loadOrderResources = useCallback(async () => {
     try {
+      const activeEmpId = empresaId || getActiveEmpresaId();
+      const cfgQuery = activeEmpId
+        ? supabase
+            .from('configuracao_atendimento_ia')
+            .select('taxa_entrega_padrao')
+            .eq('empresa_id', activeEmpId)
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null } as const);
+
       const [prodRes, feesRes, cfgRes] = await Promise.all([
         supabase
           .from('produtos')
           .select('*')
           .order('nome', { ascending: true }),
         fetchTaxasEntregaBairros(),
-        supabase
-          .from('configuracao_atendimento_ia')
-          .select('taxa_entrega_padrao')
-          .limit(1)
-          .maybeSingle(),
+        cfgQuery,
       ]);
 
       if (!prodRes.error && prodRes.data) {
@@ -342,7 +351,7 @@ export const RemarketingCrmView: React.FC<RemarketingCrmViewProps> = ({
     } catch {
       // Non-blocking: quick order modal still lets user adjust fee manually
     }
-  }, []);
+  }, [empresaId]);
 
   useEffect(() => {
     void loadLeads(false);
@@ -923,7 +932,7 @@ export const RemarketingCrmView: React.FC<RemarketingCrmViewProps> = ({
       ) : (
         <div className="space-y-3">
           {filteredLeads.map((lead) => {
-            const waMsg = buildRemarketingMessage(lead);
+            const waMsg = buildRemarketingMessage(lead, empresa?.nome);
             const waUrl = buildWhatsAppUrl(lead.telefone, waMsg);
             const locationLabel = [lead.bairro, lead.cidade].filter(Boolean).join(' · ');
             const ultimaDayMonth = formatDayMonth(lead.ultimaEntregaISO);

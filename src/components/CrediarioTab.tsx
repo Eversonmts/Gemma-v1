@@ -48,7 +48,7 @@ export const CrediarioTab: React.FC<CrediarioTabProps> = ({
   onDataChanged,
 }) => {
   const { empresaId, empresa } = useEmpresaAtiva();
-  const lojaNome = empresa?.nome || 'Sabor Caipira';
+  const lojaNome = empresa?.nome || 'Nossa Loja';
 
   const [data, setData] = useState<CrediarioDashboardData>({
     clientes: [],

@@ -142,7 +142,7 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
     let resolvedCode = initialCode;
 
     void Promise.all([
-      fetchWhatsappTemplates(),
+      fetchWhatsappTemplates(summary.empresaId),
       ensureOrderTrackingToken({
         id: summary.orderId,
         empresa_id: summary.empresaId || null,
@@ -214,9 +214,12 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
   const handleSaveAsDefault = async () => {
     if (!messageText.trim() || savingDefault) return;
     setSavingDefault(true);
-    const res = await saveWhatsappTemplates({
-      msg_whatsapp_confirmacao: messageText.trim(),
-    });
+    const res = await saveWhatsappTemplates(
+      {
+        msg_whatsapp_confirmacao: messageText.trim(),
+      },
+      summary.empresaId
+    );
     setSavingDefault(false);
     if (!res.ok) {
       setTrackingError(

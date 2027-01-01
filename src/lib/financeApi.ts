@@ -237,32 +237,22 @@ export function computeFinanceiroSaldos(
   };
 }
 
-export async function fetchFinanceiroValorEstoque(): Promise<
-  FinanceApiResult<FinanceiroValorEstoque>
-> {
+export async function fetchFinanceiroValorEstoque(
+  empresaIdOverride?: string | null
+): Promise<FinanceApiResult<FinanceiroValorEstoque>> {
   try {
-    const { data, error } = await supabase
-      .from('financeiro_valor_estoque')
-      .select('valor_total_venda, total_unidades_estoque')
-      .limit(1)
-      .maybeSingle();
-
-    if (!error && data) {
-      return {
-        ok: true,
-        data: {
-          valor_total_venda: roundMoney(Number((data as any).valor_total_venda) || 0),
-          total_unidades_estoque: Math.max(
-            0,
-            Math.round(Number((data as any).total_unidades_estoque) || 0)
-          ),
-        },
-      };
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: EMPTY_FINANCEIRO_VALOR_ESTOQUE };
     }
 
+    // Regra global multi-tenant: NUNCA usar a view global `financeiro_valor_estoque`
+    // sem garantia de escopo por empresa. Calcula direto de `produtos` filtrado por
+    // `empresa_id` e considerando APENAS produtos raiz ativos (ignora kits/derivados).
     const { data: prodsData, error: prodsErr } = await supabase
       .from('produtos')
-      .select('preco_venda, estoque_atual, tipo_produto, ativo');
+      .select('id, preco_venda, estoque_atual, tipo_produto, produto_raiz_id, ativo')
+      .eq('empresa_id', activeEmpresaId);
 
     if (prodsErr) {
       return { ok: false, error: extractSupabaseError(prodsErr) };
@@ -271,12 +261,24 @@ export async function fetchFinanceiroValorEstoque(): Promise<
     let valorTotalVenda = 0;
     let totalUnidades = 0;
     for (const p of (prodsData || []) as Array<{
+      id?: string;
       preco_venda?: number | null;
       estoque_atual?: number | null;
       tipo_produto?: string | null;
+      produto_raiz_id?: string | null;
       ativo?: boolean | null;
     }>) {
-      if (p.ativo === false || p.tipo_produto === 'kit') continue;
+      if (p.ativo === false) continue;
+      const tipo = String(p.tipo_produto || '').trim().toLowerCase();
+      const hasRootRef =
+        p.produto_raiz_id !== null &&
+        p.produto_raiz_id !== undefined &&
+        String(p.produto_raiz_id).trim() !== '';
+      // Ignora completamente kits e produtos derivados (estoque virtual)
+      if (tipo === 'kit' || hasRootRef) continue;
+      // Somente produtos raiz: tipo_produto === 'raiz' ou produto_raiz_id == null
+      if (tipo !== 'raiz' && hasRootRef) continue;
+
       const units = Math.max(0, Number(p.estoque_atual) || 0);
       const price = Math.max(0, Number(p.preco_venda) || 0);
       totalUnidades += units;
@@ -298,19 +300,29 @@ export async function fetchFinanceiroValorEstoque(): Promise<
   }
 }
 
-export async function fetchResumoFiado(): Promise<
-  FinanceApiResult<ResumoFiadoResult>
-> {
+export async function fetchResumoFiado(
+  empresaIdOverride?: string | null
+): Promise<FinanceApiResult<ResumoFiadoResult>> {
   try {
-    const activeEmpresaId = getActiveEmpresaId();
-    let vwQuery = supabase
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return {
+        ok: true,
+        data: {
+          total_a_receber: 0,
+          qtd_em_aberto: 0,
+          qtd_clientes: 0,
+          rows: [],
+          source: 'vw_resumo_fiado',
+        },
+      };
+    }
+
+    const { data, error } = await supabase
       .from('vw_resumo_fiado')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .gt('saldo_devedor', 0);
-    if (activeEmpresaId) {
-      vwQuery = vwQuery.eq('empresa_id', activeEmpresaId);
-    }
-    const { data, error } = await vwQuery;
 
     if (!error && Array.isArray(data)) {
       const rows = (data as ResumoFiadoRow[]).filter(
@@ -408,17 +420,22 @@ export async function fetchResumoFiado(): Promise<
   }
 }
 
-export async function fetchVwResumoFiadoAll(): Promise<
-  FinanceApiResult<ResumoFiadoRow[]>
-> {
+export async function fetchVwResumoFiadoAll(
+  empresaIdOverride?: string | null
+): Promise<FinanceApiResult<ResumoFiadoRow[]>> {
   try {
-    const activeEmpresaId = getActiveEmpresaId();
-    let vwQuery = supabase.from('vw_resumo_fiado').select('*');
-    let clientsQuery = supabase.from('clientes').select('id, nome, telefone');
-    if (activeEmpresaId) {
-      vwQuery = vwQuery.eq('empresa_id', activeEmpresaId);
-      clientsQuery = clientsQuery.eq('empresa_id', activeEmpresaId);
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
     }
+    const vwQuery = supabase
+      .from('vw_resumo_fiado')
+      .select('*')
+      .eq('empresa_id', activeEmpresaId);
+    const clientsQuery = supabase
+      .from('clientes')
+      .select('id, nome, telefone')
+      .eq('empresa_id', activeEmpresaId);
     const [vwRes, clientsRes] = await Promise.all([vwQuery, clientsQuery]);
 
     if (vwRes.error) {
@@ -535,13 +552,18 @@ export async function updateFiadoDueDateAndNote(params: {
   const cleanObs = params.obsCobrancaFiado?.trim() || null;
 
   try {
-    const { error } = await supabase
+    const activeEmpresaId = getActiveEmpresaId();
+    let updQuery = supabase
       .from('pedidos')
       .update({
         data_vencimento_fiado: cleanDate,
         obs_cobranca_fiado: cleanObs,
       })
       .in('id', cleanIds);
+    if (activeEmpresaId) {
+      updQuery = updQuery.eq('empresa_id', activeEmpresaId);
+    }
+    const { error } = await updQuery;
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
@@ -556,36 +578,28 @@ export async function updateFiadoDueDateAndNote(params: {
   }
 }
 
-export async function fetchFinanceiroSaldos(): Promise<
-  FinanceApiResult<FinanceiroSaldos>
-> {
+export async function fetchFinanceiroSaldos(
+  empresaIdOverride?: string | null
+): Promise<FinanceApiResult<FinanceiroSaldos>> {
   try {
-    const activeEmpresaId = getActiveEmpresaId();
-    let saldosViewQuery = supabase.from('financeiro_saldos').select('*');
-    let extratoQuery = supabase
-      .from('financeiro_extrato')
-      .select('id, tipo, conta_financeira, descricao, valor, estornado_de_id');
-    let clientesQuery = supabase
-      .from('clientes')
-      .select('saldo_devedor')
-      .eq('tipo_cliente', 'revenda');
-
-    if (activeEmpresaId) {
-      saldosViewQuery = saldosViewQuery.eq('empresa_id', activeEmpresaId);
-      extratoQuery = extratoQuery.eq('empresa_id', activeEmpresaId);
-      clientesQuery = clientesQuery.eq('empresa_id', activeEmpresaId);
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: EMPTY_FINANCEIRO_SALDOS };
     }
 
-    const [saldosViewRes, resumoFiadoRes, extratoRes, clientesRes] = await Promise.all([
-      saldosViewQuery,
-      fetchResumoFiado(),
-      extratoQuery,
-      clientesQuery,
+    const [resumoFiadoRes, extratoRes, clientesRes] = await Promise.all([
+      fetchResumoFiado(activeEmpresaId),
+      supabase
+        .from('financeiro_extrato')
+        .select('id, pedido_id, tipo, conta_financeira, descricao, valor, estornado_de_id')
+        .eq('empresa_id', activeEmpresaId),
+      supabase
+        .from('clientes')
+        .select('saldo_devedor')
+        .eq('tipo_cliente', 'revenda')
+        .eq('empresa_id', activeEmpresaId),
     ]);
 
-    if (saldosViewRes.error) {
-      console.error('[FinanceApi] Erro em financeiro_saldos:', saldosViewRes.error);
-    }
     if (extratoRes.error) {
       console.error('[FinanceApi] Erro em financeiro_extrato:', extratoRes.error);
       return { ok: false, error: extractSupabaseError(extratoRes.error) };
@@ -595,31 +609,73 @@ export async function fetchFinanceiroSaldos(): Promise<
       return { ok: false, error: extractSupabaseError(clientesRes.error) };
     }
 
-    const computed = computeFinanceiroSaldos(
-      (extratoRes.data || []) as FinanceiroExtratoRow[],
-      (clientesRes.data || []) as Array<{ saldo_devedor?: number | null }>
+    const rawExtratoRows = (extratoRes.data || []) as Array<
+      FinanceiroExtratoRow & { pedido_id?: string | null }
+    >;
+
+    // Valida status real dos pedidos vinculados (mesmo empresa_id) para garantir que
+    // "Recebido Real" some apenas pedidos/lançamentos efetivamente pagos/entregues
+    // (nunca misturando pendente, remarcar, analise ou cancelado).
+    const linkedPedidoIds = Array.from(
+      new Set(
+        rawExtratoRows
+          .map((r) => (r.pedido_id ? String(r.pedido_id) : ''))
+          .filter(Boolean)
+      )
     );
+    const pedidoMetaMap = new Map<
+      string,
+      { status: string; statusPagamento: string }
+    >();
+    if (linkedPedidoIds.length > 0) {
+      const { data: pedRows, error: pedErr } = await supabase
+        .from('pedidos')
+        .select('id, status, status_pagamento')
+        .eq('empresa_id', activeEmpresaId)
+        .in('id', linkedPedidoIds);
 
-    let saldoMercadorias = computed.saldo_mercadorias;
-    let saldoEntregas = computed.saldo_entregas;
-
-    if (!saldosViewRes.error && Array.isArray(saldosViewRes.data) && saldosViewRes.data.length > 0) {
-      const rows = saldosViewRes.data as Array<Record<string, any>>;
-      const byAccount = new Map<string, Record<string, any>>();
-      for (const r of rows) {
-        if (r.conta_financeira) {
-          byAccount.set(String(r.conta_financeira).trim().toLowerCase(), r);
+      if (!pedErr && Array.isArray(pedRows)) {
+        for (const p of pedRows as Array<{
+          id: string;
+          status?: string | null;
+          status_pagamento?: string | null;
+        }>) {
+          pedidoMetaMap.set(String(p.id), {
+            status: String(p.status || '').trim().toLowerCase(),
+            statusPagamento: String(p.status_pagamento || '').trim().toLowerCase(),
+          });
         }
       }
-      const mercRow = byAccount.get('mercadorias');
-      const entRow = byAccount.get('entregas');
-      if (mercRow && mercRow.saldo_atual !== undefined && mercRow.saldo_atual !== null) {
-        saldoMercadorias = roundMoney(Number(mercRow.saldo_atual) || 0);
-      }
-      if (entRow && entRow.saldo_atual !== undefined && entRow.saldo_atual !== null) {
-        saldoEntregas = roundMoney(Number(entRow.saldo_atual) || 0);
-      }
     }
+
+    const filteredExtratoRows = rawExtratoRows.filter((row) => {
+      if (!row.pedido_id) return true;
+      const meta = pedidoMetaMap.get(String(row.pedido_id));
+      if (!meta) return true;
+      if (
+        meta.status === 'pendente' ||
+        meta.status === 'remarcar' ||
+        meta.status === 'analise' ||
+        meta.status === 'cancelado'
+      ) {
+        return false;
+      }
+      if (
+        row.tipo === 'entrada' &&
+        (meta.statusPagamento === 'pendente' ||
+          meta.statusPagamento === 'fiado' ||
+          meta.statusPagamento === 'estornado' ||
+          meta.statusPagamento === 'cancelado')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const computed = computeFinanceiroSaldos(
+      filteredExtratoRows,
+      (clientesRes.data || []) as Array<{ saldo_devedor?: number | null }>
+    );
 
     const totalAReceber =
       resumoFiadoRes.ok && resumoFiadoRes.data
@@ -630,9 +686,9 @@ export async function fetchFinanceiroSaldos(): Promise<
       ok: true,
       data: {
         ...computed,
-        saldo_mercadorias: saldoMercadorias,
-        saldo_entregas: saldoEntregas,
-        resultado_total: roundMoney(saldoMercadorias + saldoEntregas),
+        resultado_total: roundMoney(
+          computed.saldo_mercadorias + computed.saldo_entregas
+        ),
         total_a_receber: totalAReceber,
       },
     };
@@ -647,11 +703,18 @@ export async function fetchFinanceiroSaldos(): Promise<
 export async function fetchFinanceiroExtrato(options?: {
   pedidoId?: string;
   limit?: number;
+  empresaId?: string | null;
 }): Promise<FinanceApiResult<FinanceiroExtratoItem[]>> {
   try {
+    const activeEmpresaId = options?.empresaId || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     let query = supabase
       .from('financeiro_extrato')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .order('data_movimentacao', { ascending: false })
       .order('created_at', { ascending: false });
 
@@ -667,6 +730,7 @@ export async function fetchFinanceiroExtrato(options?: {
       supabase
         .from('financeiro_extrato')
         .select('estornado_de_id')
+        .eq('empresa_id', activeEmpresaId)
         .eq('tipo', 'estorno')
         .not('estornado_de_id', 'is', null),
     ]);
@@ -695,18 +759,24 @@ export async function fetchFinanceiroExtrato(options?: {
 
     const [usersRes, pedidosRes] = await Promise.all([
       userIds.length > 0
-        ? supabase.from('usuarios_equipe').select('id, nome').in('id', userIds)
+        ? supabase
+            .from('usuarios_equipe')
+            .select('id, nome')
+            .eq('empresa_id', activeEmpresaId)
+            .in('id', userIds)
         : Promise.resolve({ data: [], error: null }),
       pedidoIds.length > 0
         ? supabase
             .from('vw_pedidos_completos')
             .select('id, cliente_nome, data_entrega')
+            .eq('empresa_id', activeEmpresaId)
             .in('id', pedidoIds)
             .then(async (res) =>
               res.error
                 ? supabase
                     .from('pedidos')
                     .select('id, cliente_nome, data_entrega')
+                    .eq('empresa_id', activeEmpresaId)
                     .in('id', pedidoIds)
                 : res
             )
@@ -816,28 +886,37 @@ export function buildResellerFiadoSummary(
   };
 }
 
-export async function fetchFinanceiroSaldosFiado(): Promise<
-  FinanceApiResult<FinanceiroSaldoFiado[]>
-> {
+export async function fetchFinanceiroSaldosFiado(
+  empresaIdOverride?: string | null
+): Promise<FinanceApiResult<FinanceiroSaldoFiado[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const [clientsRes, ledgerRes, ordersRes] = await Promise.all([
       supabase
         .from('clientes')
         .select('id, nome, telefone, data_ultima_entrega, saldo_devedor')
+        .eq('empresa_id', activeEmpresaId)
         .eq('tipo_cliente', 'revenda')
         .order('saldo_devedor', { ascending: false }),
       supabase
         .from('revenda_pagamentos')
-        .select('id, created_at, cliente_id, pedido_id, tipo_lancamento, valor, data_pagamento, observacoes'),
+        .select('id, created_at, cliente_id, pedido_id, tipo_lancamento, valor, data_pagamento, observacoes')
+        .eq('empresa_id', activeEmpresaId),
       supabase
         .from('vw_pedidos_completos')
         .select('id, cliente_id, status, status_pagamento, forma_pagamento, valor_produtos, taxa_entrega, valor_total')
+        .eq('empresa_id', activeEmpresaId)
         .neq('status', 'cancelado')
         .then(async (res) =>
           res.error
             ? supabase
                 .from('pedidos')
                 .select('id, cliente_id, status, status_pagamento, forma_pagamento, valor_produtos, taxa_entrega, valor_total')
+                .eq('empresa_id', activeEmpresaId)
                 .neq('status', 'cancelado')
             : res
         ),
@@ -906,24 +985,33 @@ export async function fetchFinanceiroSaldosFiado(): Promise<
 }
 
 export async function fetchFinanceiroSaldoFiadoByCliente(
-  clienteId: string
+  clienteId: string,
+  empresaIdOverride?: string | null
 ): Promise<FinanceApiResult<FinanceiroSaldoFiado | null>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: null };
+    }
+
     const [cliRes, ledgerRes, ordersRes] = await Promise.all([
       supabase
         .from('clientes')
         .select('id, nome, telefone, data_ultima_entrega, saldo_devedor')
+        .eq('empresa_id', activeEmpresaId)
         .eq('id', clienteId)
         .limit(1)
         .maybeSingle(),
       supabase
         .from('revenda_pagamentos')
         .select('id, created_at, cliente_id, pedido_id, tipo_lancamento, valor, data_pagamento, observacoes')
+        .eq('empresa_id', activeEmpresaId)
         .eq('cliente_id', clienteId)
         .order('created_at', { ascending: false }),
       supabase
         .from('vw_pedidos_completos')
         .select('id, cliente_id, status, status_pagamento, forma_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, created_at')
+        .eq('empresa_id', activeEmpresaId)
         .eq('cliente_id', clienteId)
         .neq('status', 'cancelado')
         .then(async (res) =>
@@ -931,6 +1019,7 @@ export async function fetchFinanceiroSaldoFiadoByCliente(
             ? supabase
                 .from('pedidos')
                 .select('id, cliente_id, status, status_pagamento, forma_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, created_at')
+                .eq('empresa_id', activeEmpresaId)
                 .eq('cliente_id', clienteId)
                 .neq('status', 'cancelado')
             : res
@@ -975,12 +1064,19 @@ export async function fetchFinanceiroSaldoFiadoByCliente(
 }
 
 export async function fetchRevendaPagamentosCliente(
-  clienteId: string
+  clienteId: string,
+  empresaIdOverride?: string | null
 ): Promise<FinanceApiResult<RevendaPagamento[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const { data, error } = await supabase
       .from('revenda_pagamentos')
       .select('id, created_at, cliente_id, pedido_id, tipo_lancamento, valor, data_pagamento, observacoes')
+      .eq('empresa_id', activeEmpresaId)
       .eq('cliente_id', clienteId)
       .order('created_at', { ascending: false });
 
@@ -997,14 +1093,21 @@ export async function fetchRevendaPagamentosCliente(
 }
 
 export async function fetchPedidosFiadoCliente(
-  clienteId: string
+  clienteId: string,
+  empresaIdOverride?: string | null
 ): Promise<FinanceApiResult<Pedido[]>> {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     let { data, error } = await supabase
       .from('vw_pedidos_completos')
       .select(
         'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes'
       )
+      .eq('empresa_id', activeEmpresaId)
       .eq('cliente_id', clienteId)
       .neq('status', 'cancelado')
       .order('data_entrega', { ascending: false })
@@ -1016,6 +1119,7 @@ export async function fetchPedidosFiadoCliente(
         .select(
           'id, created_at, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, valor_produtos, taxa_entrega, valor_total, data_entrega, observacoes'
         )
+        .eq('empresa_id', activeEmpresaId)
         .eq('cliente_id', clienteId)
         .neq('status', 'cancelado')
         .order('data_entrega', { ascending: false })
@@ -1098,14 +1202,21 @@ export function buildDeliveryResultForOrder(
 export async function fetchFinanceiroResultadoEntregas(options?: {
   pedidoIds?: string[];
   limit?: number;
+  empresaId?: string | null;
 }): Promise<FinanceApiResult<FinanceiroResultadoEntrega[]>> {
   try {
+    const activeEmpresaId = options?.empresaId || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const buildPedidosQuery = (source: 'vw_pedidos_completos' | 'pedidos') => {
       let q = supabase
         .from(source)
         .select(
           'id, created_at, data_entrega, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, vendedor_id, valor_produtos, taxa_entrega'
         )
+        .eq('empresa_id', activeEmpresaId)
         .order('data_entrega', { ascending: false })
         .order('created_at', { ascending: false });
 
@@ -1121,6 +1232,7 @@ export async function fetchFinanceiroResultadoEntregas(options?: {
     let extratoQuery = supabase
       .from('financeiro_extrato')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .eq('conta_financeira', 'entregas')
       .not('pedido_id', 'is', null);
 
@@ -1160,19 +1272,28 @@ export async function fetchFinanceiroResultadoEntregas(options?: {
   }
 }
 
-export async function fetchPedidoFinanceiroInfo(pedidoId: string): Promise<
+export async function fetchPedidoFinanceiroInfo(
+  pedidoId: string,
+  empresaIdOverride?: string | null
+): Promise<
   FinanceApiResult<{
     resultado: FinanceiroResultadoEntrega | null;
     lancamentos: FinanceiroExtratoItem[];
   }>
 > {
   try {
+    const activeEmpresaId = empresaIdOverride || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: { resultado: null, lancamentos: [] } };
+    }
+
     const [pedRes, extratoRes] = await Promise.all([
       supabase
         .from('vw_pedidos_completos')
         .select(
           'id, created_at, data_entrega, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, vendedor_id, valor_produtos, taxa_entrega'
         )
+        .eq('empresa_id', activeEmpresaId)
         .eq('id', pedidoId)
         .limit(1)
         .maybeSingle()
@@ -1183,12 +1304,13 @@ export async function fetchPedidoFinanceiroInfo(pedidoId: string): Promise<
                 .select(
                   'id, created_at, data_entrega, cliente_id, cliente_nome, status, forma_pagamento, status_pagamento, vendedor_id, valor_produtos, taxa_entrega'
                 )
+                .eq('empresa_id', activeEmpresaId)
                 .eq('id', pedidoId)
                 .limit(1)
                 .maybeSingle()
             : res
         ),
-      fetchFinanceiroExtrato({ pedidoId }),
+      fetchFinanceiroExtrato({ pedidoId, empresaId: activeEmpresaId }),
     ]);
 
     if (pedRes.error) {
@@ -2567,12 +2689,16 @@ export async function estornarLancamentoFinanceiro(
   }
 
   try {
-    const { data: existingEstorno, error: checkErr } = await supabase
+    const empIdEst = getActiveEmpresaId();
+    let checkQuery = supabase
       .from('financeiro_extrato')
       .select('id')
       .eq('estornado_de_id', lancamento.id)
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (empIdEst) {
+      checkQuery = checkQuery.eq('empresa_id', empIdEst);
+    }
+    const { data: existingEstorno, error: checkErr } = await checkQuery.maybeSingle();
 
     if (checkErr) {
       return { ok: false, error: extractSupabaseError(checkErr) };
@@ -2590,7 +2716,6 @@ export async function estornarLancamentoFinanceiro(
 
     const valorEstornado = roundMoney(Math.max(0, Number(lancamento.valor) || 0));
 
-    const empIdEst = getActiveEmpresaId();
     const { data, error } = await supabase
       .from('movimentacoes_financeiras')
       .insert([
@@ -2755,12 +2880,16 @@ export async function registrarPagamentoFiado(
     : params.formaPagamentoLabel?.trim() || null;
 
   try {
-    const { data: cliData, error: cliErr } = await supabase
+    const empIdFiadoCtx = getActiveEmpresaId();
+    let cliQuery = supabase
       .from('clientes')
       .select('id, nome, saldo_devedor')
       .eq('id', params.clienteId)
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (empIdFiadoCtx) {
+      cliQuery = cliQuery.eq('empresa_id', empIdFiadoCtx);
+    }
+    const { data: cliData, error: cliErr } = await cliQuery.maybeSingle();
 
     if (cliErr) {
       return { ok: false, error: extractSupabaseError(cliErr) };
@@ -2778,6 +2907,9 @@ export async function registrarPagamentoFiado(
       .select('id, valor_total, status, status_pagamento, forma_pagamento, data_entrega, created_at')
       .eq('cliente_id', params.clienteId)
       .neq('status', 'cancelado');
+    if (empIdFiadoCtx) {
+      candidateOrdersQuery = candidateOrdersQuery.eq('empresa_id', empIdFiadoCtx);
+    }
 
     if (params.pedidoId) {
       candidateOrdersQuery = candidateOrdersQuery.eq('id', params.pedidoId);

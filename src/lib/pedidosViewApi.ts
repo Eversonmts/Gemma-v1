@@ -44,16 +44,15 @@ export async function fetchPedidosCompletos(
   } = options;
 
   const activeEmpresaId = empresaId || getActiveEmpresaId();
+  if (!activeEmpresaId) {
+    return { data: [], error: null };
+  }
 
   const applyFiltersAndOrder = (
     q: any,
-    sortCol: 'ordem_rota' | 'ordem_entrega' = 'ordem_rota',
-    includeEmpresaFilter = false
+    sortCol: 'ordem_rota' | 'ordem_entrega' = 'ordem_rota'
   ) => {
-    let query = q;
-    if (includeEmpresaFilter && activeEmpresaId) {
-      query = query.eq('empresa_id', activeEmpresaId);
-    }
+    let query = q.eq('empresa_id', activeEmpresaId);
     if (vendedorId) query = query.eq('vendedor_id', vendedorId);
     if (entregadorId) query = query.eq('entregador_id', entregadorId);
     if (excludeCanceled) query = query.neq('status', 'cancelado');
@@ -72,21 +71,8 @@ export async function fetchPedidosCompletos(
 
   let viewRes = await applyFiltersAndOrder(
     supabase.from('vw_pedidos_completos').select('*'),
-    'ordem_rota',
-    Boolean(activeEmpresaId)
+    'ordem_rota'
   );
-  if (
-    viewRes.error &&
-    activeEmpresaId &&
-    (String(viewRes.error.code || '') === '42703' ||
-      String(viewRes.error.message || '').toLowerCase().includes('empresa_id'))
-  ) {
-    viewRes = await applyFiltersAndOrder(
-      supabase.from('vw_pedidos_completos').select('*'),
-      'ordem_rota',
-      false
-    );
-  }
   if (
     viewRes.error &&
     orderBy === 'queue' &&
@@ -94,8 +80,7 @@ export async function fetchPedidosCompletos(
   ) {
     viewRes = await applyFiltersAndOrder(
       supabase.from('vw_pedidos_completos').select('*'),
-      'ordem_entrega',
-      false
+      'ordem_entrega'
     );
   }
 
@@ -145,6 +130,7 @@ export async function fetchPedidosCompletos(
             .select(
               'id, nome, telefone, endereco, numero, cidade, bairro, tipo_cliente, preco_padrao_revenda'
             )
+            .eq('empresa_id', activeEmpresaId)
             .in('id', uniqueClientIds)
         : Promise.resolve({ data: null, error: null }),
     ]);

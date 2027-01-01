@@ -374,20 +374,23 @@ export function aggregateSummaryFromEntries(
 }
 
 export async function fetchLancamentosFinanceirosVendedor(
-  vendedorId?: string | null
+  vendedorId?: string | null,
+  empresaIdOverride?: string | null
 ): Promise<SellerFinanceApiResult<SellerLedgerEntry[]>> {
   try {
+    const empId = empresaIdOverride || getActiveEmpresaId();
+    if (!empId) {
+      return { ok: true, source: 'empty', data: [] };
+    }
+
     let query = supabase
       .from('vendedor_financeiro_lancamentos')
       .select('*')
+      .eq('empresa_id', empId)
       .order('data_lancamento', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(500);
 
-    const empId = getActiveEmpresaId();
-    if (empId) {
-      query = query.eq('empresa_id', empId);
-    }
     if (vendedorId) {
       query = query.eq('vendedor_id', vendedorId);
     }
@@ -414,10 +417,19 @@ export async function fetchLancamentosFinanceirosVendedor(
 }
 
 export async function fetchResumoFinanceiroVendedor(
-  vendedorId?: string | null
+  vendedorId?: string | null,
+  empresaIdOverride?: string | null
 ): Promise<SellerFinanceApiResult<SellerFinanceSummaryRow[]>> {
   try {
-    let query = supabase.from('vw_resumo_financeiro_vendedor').select('*');
+    const empId = empresaIdOverride || getActiveEmpresaId();
+    if (!empId) {
+      return { ok: true, source: 'empty', data: [] };
+    }
+
+    let query = supabase
+      .from('vw_resumo_financeiro_vendedor')
+      .select('*')
+      .eq('empresa_id', empId);
     if (vendedorId) {
       query = query.eq('vendedor_id', vendedorId);
     }
@@ -432,8 +444,8 @@ export async function fetchResumoFinanceiroVendedor(
       };
     }
 
-    // Fallback: compute directly from vendedor_financeiro_lancamentos
-    const ledgerRes = await fetchLancamentosFinanceirosVendedor(vendedorId);
+    // Fallback: compute directly from vendedor_financeiro_lancamentos (strictly scoped)
+    const ledgerRes = await fetchLancamentosFinanceirosVendedor(vendedorId, empId);
     if (!ledgerRes.ok) {
       return {
         ok: false,
@@ -520,10 +532,15 @@ export async function excluirLancamentoFinanceiroVendedor(
   id: string
 ): Promise<SellerFinanceApiResult<void>> {
   try {
-    const { error } = await supabase
+    const empId = getActiveEmpresaId();
+    let delQuery = supabase
       .from('vendedor_financeiro_lancamentos')
       .delete()
       .eq('id', id);
+    if (empId) {
+      delQuery = delQuery.eq('empresa_id', empId);
+    }
+    const { error } = await delQuery;
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
     }

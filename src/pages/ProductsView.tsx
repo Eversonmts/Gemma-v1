@@ -1315,8 +1315,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 type="text"
                 placeholder={
                   tipoProduto === 'kit'
-                    ? 'Ex: Kit 4 Galinhas'
-                    : 'Ex: Galinha Caipira'
+                    ? 'Ex: Kit Promocional'
+                    : 'Ex: Produto Principal'
                 }
                 value={nome}
                 onChange={(e) => setNome(e.target.value)}

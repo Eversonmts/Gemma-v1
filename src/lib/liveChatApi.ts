@@ -51,10 +51,11 @@ function generateUuidFallback(): string {
 
 export function getOrCreatePublicSessionToken(
   atendimentoSlug: string,
-  forceNew = false
+  forceNew = false,
+  empresaScope?: string | null
 ): string {
   const safeSlug = String(atendimentoSlug || 'loja').trim() || 'loja';
-  const tenantScope = getEmpresaCacheScope();
+  const tenantScope = getEmpresaCacheScope(empresaScope);
   const storageKey = `gema_chat_sessao_token_${tenantScope}_${safeSlug}`;
   if (typeof window === 'undefined' || !window.sessionStorage) {
     return generateUuidFallback();

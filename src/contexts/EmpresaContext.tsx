@@ -2,7 +2,6 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { supabase } from '../lib/supabase';
 import { emitSessionExpired, isJwtExpiredError, SESSION_EXPIRED_MESSAGE } from '../lib/authSession';
 import {
-  DEFAULT_EMPRESA_SLUG,
   getActiveEmpresaSlug,
   resetEmpresaTenantState,
   resolveUrlEmpresaHostname,
@@ -48,12 +47,8 @@ const EMPTY_MODULES_FALSE: ModulosAtivos = {
   loja_virtual: false,
 };
 
-function normalizeModulosAtivos(raw: unknown, slug: string): ModulosAtivos {
-  const isSaborCaipira = slug === DEFAULT_EMPRESA_SLUG;
-  const fallbackVal = isSaborCaipira;
-  const base: ModulosAtivos = fallbackVal
-    ? { ...ALL_MODULES_TRUE }
-    : { ...EMPTY_MODULES_FALSE };
+function normalizeModulosAtivos(raw: unknown): ModulosAtivos {
+  const base: ModulosAtivos = { ...EMPTY_MODULES_FALSE };
 
   if (!raw || typeof raw !== 'object') {
     return base;
@@ -66,7 +61,7 @@ function normalizeModulosAtivos(raw: unknown, slug: string): ModulosAtivos {
     if (typeof val === 'boolean') {
       result[key] = val;
     } else if (val === null || val === undefined) {
-      result[key] = fallbackVal;
+      result[key] = false;
     } else {
       result[key] = Boolean(val);
     }
@@ -227,8 +222,8 @@ function isEmpresaSchemaMismatchError(err: any): boolean {
 }
 
 function mapPublicEmpresaRow(raw: Record<string, any>, requestedSlug: string): EmpresaAtiva {
-  const resolvedSlug = String(raw.slug || requestedSlug || DEFAULT_EMPRESA_SLUG).trim();
-  const normalizedModulos = normalizeModulosAtivos(raw.modulos_ativos, resolvedSlug);
+  const resolvedSlug = String(raw.slug || requestedSlug || '').trim();
+  const normalizedModulos = normalizeModulosAtivos(raw.modulos_ativos);
   return {
     id: String(raw.id || ''),
     nome: String(raw.nome || '').trim() || resolvedSlug,
@@ -307,32 +302,7 @@ const EmpresaContext = createContext<EmpresaContextValue>({
   resetEmpresa: () => {},
 });
 
-const EMPTY_EMPRESA_FALLBACK: EmpresaAtiva = {
-  id: '',
-  nome: 'GEMA',
-  slug: DEFAULT_EMPRESA_SLUG,
-  logo_url: null,
-  favicon_url: null,
-  cor_primaria: DEFAULT_PRIMARY,
-  cor_secundaria: DEFAULT_SECONDARY,
-  seo_titulo: null,
-  seo_descricao: null,
-  seo_imagem_url: null,
-  whatsapp_oficial: null,
-  chave_pix: null,
-  metodos_pagamento: null,
-  modulos_ativos: { ...EMPTY_MODULES_FALSE },
-  status_assinatura: 'ativa',
-  valor_mensalidade: null,
-  proximo_vencimento: null,
-  dominio_customizado: null,
-  loja_descricao: null,
-  loja_modalidade: 'regional',
-  loja_checkout_config: null,
-  loja_frete_config: null,
-  loja_aparencia_config: null,
-  loja_personalizacao_ativa: false,
-};
+
 
 function sanitizeHostFilterValue(raw?: string | null): string {
   const clean = String(raw || '').trim().toLowerCase().replace(/\.+$/, '');
@@ -411,63 +381,44 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   const loadEmpresaBySlug = useCallback(
-    async (targetSlug?: string, options?: { allowDefaultFallback?: boolean }) => {
+    async (targetSlug?: string) => {
       const explicitHostname = targetSlug ? null : resolveUrlEmpresaHostname();
       const explicitUrlSlug = resolveUrlEmpresaSlug();
       const slugToLoad = (
         targetSlug ||
         explicitUrlSlug ||
         getActiveEmpresaSlug() ||
-        DEFAULT_EMPRESA_SLUG
+        ''
       )
         .trim()
         .toLowerCase();
 
-      // Não permite fallback silencioso para Sabor Caipira quando outro tenant foi pedido explicitamente
-      const allowFallbackToDefault =
-        options?.allowDefaultFallback !== undefined
-          ? options.allowDefaultFallback
-          : !targetSlug && !explicitUrlSlug && !explicitHostname;
+      if (!slugToLoad && !explicitHostname) {
+        setEmpresa(null);
+        setModulosAtivos({ ...EMPTY_MODULES_FALSE });
+        setError(null);
+        setLoading(false);
+        return;
+      }
 
       setLoading(true);
       setError(null);
       try {
-        let { data, error: fetchErr } = await fetchPublicEmpresaFromRpcOrFallback(
+        const { data, error: fetchErr } = await fetchPublicEmpresaFromRpcOrFallback(
           slugToLoad,
           explicitHostname
         );
 
-        if (
-          !fetchErr &&
-          !data &&
-          allowFallbackToDefault &&
-          slugToLoad !== DEFAULT_EMPRESA_SLUG
-        ) {
-          const retry = await fetchPublicEmpresaFromRpcOrFallback(DEFAULT_EMPRESA_SLUG);
-          data = retry.data;
-          fetchErr = retry.error;
-        }
-
         if (fetchErr || !data) {
-          if (slugToLoad !== DEFAULT_EMPRESA_SLUG && !allowFallbackToDefault) {
-            setActiveEmpresaTenant(null, slugToLoad);
-            setEmpresa(null);
-            setModulosAtivos({ ...EMPTY_MODULES_FALSE });
-            setError(
-              fetchErr?.message || `Empresa "${slugToLoad}" não encontrada.`
-            );
-            return;
-          }
-
-          setActiveEmpresaTenant(null, DEFAULT_EMPRESA_SLUG);
-          const fallback = {
-            ...EMPTY_EMPRESA_FALLBACK,
-            modulos_ativos: { ...ALL_MODULES_TRUE },
-          };
-          setEmpresa(fallback);
-          setModulosAtivos({ ...ALL_MODULES_TRUE });
-          applyEmpresaBranding(fallback);
-          setError(fetchErr?.message || null);
+          setActiveEmpresaTenant(null, slugToLoad || undefined);
+          setEmpresa(null);
+          setModulosAtivos({ ...EMPTY_MODULES_FALSE });
+          setError(
+            fetchErr?.message ||
+              (slugToLoad
+                ? `Empresa "${slugToLoad}" não encontrada.`
+                : 'Empresa não encontrada para este endereço.')
+          );
           return;
         }
 
@@ -477,7 +428,7 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
         setModulosAtivos(nextEmpresa.modulos_ativos || { ...EMPTY_MODULES_FALSE });
         applyEmpresaBranding(nextEmpresa);
       } catch (err: any) {
-        setActiveEmpresaTenant(null, slugToLoad);
+        setActiveEmpresaTenant(null, slugToLoad || undefined);
         setEmpresa(null);
         setModulosAtivos({ ...EMPTY_MODULES_FALSE });
         setError(err?.message || 'Erro ao carregar empresa ativa');
@@ -556,7 +507,7 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
 
   const switchEmpresa = useCallback(
     async (slug: string) => {
-      await loadEmpresaBySlug(slug, { allowDefaultFallback: false });
+      await loadEmpresaBySlug(slug);
     },
     [loadEmpresaBySlug]
   );
@@ -574,7 +525,7 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
     setModulosAtivos({ ...EMPTY_MODULES_FALSE });
     setError(null);
     if (resolveUrlEmpresaHostname() || resolveUrlEmpresaSlug()) {
-      void loadEmpresaBySlug(undefined, { allowDefaultFallback: false });
+      void loadEmpresaBySlug();
     }
   }, [loadEmpresaBySlug]);
 

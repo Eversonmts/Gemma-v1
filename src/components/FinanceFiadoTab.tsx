@@ -30,6 +30,7 @@ import {
 import { getAgoraServidor, getHojeServidorISO, SERVER_TIME_TIMEZONE } from '../lib/serverTime';
 import { getPeriodRangeSP } from '../lib/sellerFinanceApi';
 import { supabase } from '../lib/supabase';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   fetchVwResumoFiadoAll,
   registrarPagamentoFiado,
@@ -418,6 +419,7 @@ export const FinanceFiadoTab: React.FC<FinanceFiadoTabProps> = ({
   onOpenResellers,
   onDataChanged,
 }) => {
+  const { empresaId } = useEmpresaAtiva();
   const [rows, setRows] = useState<ResumoFiadoRow[]>([]);
   const [rawMovements, setRawMovements] = useState<Array<Record<string, any>>>([]);
   const [resellerClients, setResellerClients] = useState<ResellerClientLite[]>([]);
@@ -472,18 +474,29 @@ export const FinanceFiadoTab: React.FC<FinanceFiadoTabProps> = ({
   const todayISO = getHojeServidorISO();
 
   const loadData = useCallback(async () => {
+    if (!empresaId) {
+      setRows([]);
+      setRawMovements([]);
+      setResellerClients([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setError(null);
     const [fiadoRes, movRes, cliRes] = await Promise.all([
-      fetchVwResumoFiadoAll(),
+      fetchVwResumoFiadoAll(empresaId),
       supabase
         .from('movimentacoes_financeiras')
         .select('*')
+        .eq('empresa_id', empresaId)
         .order('data_movimentacao', { ascending: false })
         .order('created_at', { ascending: false })
         .limit(1500),
       supabase
         .from('clientes')
         .select('id, nome, telefone, saldo_devedor, eh_revenda, tipo_cliente')
+        .eq('empresa_id', empresaId)
         .limit(1000),
     ]);
 
@@ -497,6 +510,8 @@ export const FinanceFiadoTab: React.FC<FinanceFiadoTabProps> = ({
 
     if (!movRes.error && movRes.data) {
       setRawMovements(movRes.data as Array<Record<string, any>>);
+    } else {
+      setRawMovements([]);
     }
 
     if (!cliRes.error && cliRes.data) {
@@ -517,12 +532,17 @@ export const FinanceFiadoTab: React.FC<FinanceFiadoTabProps> = ({
         }
       }
       setResellerClients(onlyResellers);
+    } else {
+      setResellerClients([]);
     }
 
     setLoading(false);
-  }, []);
+  }, [empresaId]);
 
   useEffect(() => {
+    setRows([]);
+    setRawMovements([]);
+    setResellerClients([]);
     void loadData();
   }, [loadData, refreshTrigger]);
 

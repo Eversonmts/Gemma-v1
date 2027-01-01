@@ -676,6 +676,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
 
     if (typeof window === 'undefined') return;
+    // Mantém pedido/tk na URL se a sessão ainda não hidratou, para garantir recuperação após reload
+    if (pendingPedido && pendingToken.length >= 16 && !customerAccount) {
+      return;
+    }
     try {
       const url = new URL(window.location.href);
       const changed =

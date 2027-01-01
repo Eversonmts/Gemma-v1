@@ -21,6 +21,7 @@ import {
   getOrderEffectiveDateISO,
 } from './format';
 import { supabase } from './supabase';
+import { getActiveEmpresaId } from './empresaTenant';
 import { getAgoraServidor } from './serverTime';
 
 export interface FechamentoApiResult<T> {
@@ -200,13 +201,20 @@ export async function triggerGerarFechamentoSemanalAutomatico(): Promise<void> {
 
 export async function fetchFechamentosSemanais(options?: {
   vendedorId?: string;
+  empresaId?: string | null;
 }): Promise<FechamentoApiResult<FechamentoSemanalVendedor[]>> {
   try {
+    const activeEmpresaId = options?.empresaId || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return { ok: true, data: [] };
+    }
+
     const [fechRes, usersRes] = await Promise.all([
       (() => {
         let query = supabase
           .from('fechamentos_semanais_vendedor')
           .select('*')
+          .eq('empresa_id', activeEmpresaId)
           .order('semana_fim', { ascending: false })
           .order('created_at', { ascending: false })
           .limit(60);
@@ -216,7 +224,10 @@ export async function fetchFechamentosSemanais(options?: {
         }
         return query;
       })(),
-      supabase.from('usuarios_equipe').select('id, nome'),
+      supabase
+        .from('usuarios_equipe')
+        .select('id, nome')
+        .eq('empresa_id', activeEmpresaId),
     ]);
 
     if (fechRes.error) {
@@ -305,6 +316,7 @@ export async function fetchFechamentoPedidosDetalhados(params: {
   vendedorNome?: string | null;
   inicio: string;
   fim: string;
+  empresaId?: string | null;
 }): Promise<
   FechamentoApiResult<{
     pedidos: FechamentoPedidoDetalhe[];
@@ -314,6 +326,14 @@ export async function fetchFechamentoPedidosDetalhados(params: {
   }>
 > {
   try {
+    const activeEmpresaId = params.empresaId || getActiveEmpresaId();
+    if (!activeEmpresaId) {
+      return {
+        ok: true,
+        data: { pedidos: [], qtdPedidos: 0, qtdMercadorias: 0, valorTotalCobrado: 0 },
+      };
+    }
+
     const startISO = extractLocalISODate(params.inicio);
     const endISO = extractLocalISODate(params.fim);
     if (!startISO || !endISO) {
@@ -331,6 +351,7 @@ export async function fetchFechamentoPedidosDetalhados(params: {
       const { data: uData } = await supabase
         .from('usuarios_equipe')
         .select('id, nome')
+        .eq('empresa_id', activeEmpresaId)
         .eq('id', params.vendedorId)
         .limit(1);
       if (uData && uData.length > 0) {
@@ -345,6 +366,7 @@ export async function fetchFechamentoPedidosDetalhados(params: {
     const viewRes = await supabase
       .from('vw_pedidos_completos')
       .select('*')
+      .eq('empresa_id', activeEmpresaId)
       .eq('status', 'entregue')
       .order('data_entrega', { ascending: true })
       .order('created_at', { ascending: true })
@@ -356,6 +378,7 @@ export async function fetchFechamentoPedidosDetalhados(params: {
       const pedRes = await supabase
         .from('pedidos')
         .select('*, pedido_itens(id, pedido_id, produto_nome, quantidade)')
+        .eq('empresa_id', activeEmpresaId)
         .eq('status', 'entregue')
         .order('data_entrega', { ascending: true })
         .order('created_at', { ascending: true })

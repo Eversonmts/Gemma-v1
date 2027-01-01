@@ -11,7 +11,6 @@ import {
 import { PAYMENT_METHOD_DISPLAY } from './orderMutations';
 import { supabase } from './supabase';
 import {
-  DEFAULT_EMPRESA_SLUG,
   getActiveEmpresaId,
   getActiveEmpresaSlug,
   getEmpresaCacheScope,
@@ -169,6 +168,7 @@ export interface PublicChatOrderPayload {
 
 export interface PublicChatCreatedOrderResult {
   pedido_id?: string | null;
+  tracking_token?: string | null;
   vendedor_nome?: string | null;
   valor_produtos?: number;
   taxa_entrega?: number;
@@ -472,16 +472,43 @@ function normalizeConfigRow(
   };
 }
 
-export async function fetchAdminChatConfig(): Promise<
-  PublicChatApiResult<ConfiguracaoAtendimentoIA>
-> {
+function isMissingEmpresaIdColumnError(err: any): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  const details = String(err?.details || '').toLowerCase();
+  return (
+    isMissingColumnError(err) &&
+    (msg.includes('empresa_id') || details.includes('empresa_id'))
+  );
+}
+
+export async function fetchAdminChatConfig(
+  empresaIdOverride?: string | null
+): Promise<PublicChatApiResult<ConfiguracaoAtendimentoIA>> {
+  const empresaId = String(empresaIdOverride ?? getActiveEmpresaId() ?? '').trim() || null;
+  if (!empresaId) {
+    return {
+      ok: true,
+      data: normalizeConfigRow(null),
+    };
+  }
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('configuracao_atendimento_ia')
       .select('*')
-      .eq('id', 1)
+      .eq('empresa_id', empresaId)
       .limit(1)
       .maybeSingle();
+
+    if (error && isMissingEmpresaIdColumnError(error)) {
+      const legacy = await supabase
+        .from('configuracao_atendimento_ia')
+        .select('*')
+        .eq('id', 1)
+        .limit(1)
+        .maybeSingle();
+      data = legacy.data;
+      error = legacy.error;
+    }
 
     if (error) {
       return { ok: false, error: extractSupabaseError(error) };
@@ -489,7 +516,7 @@ export async function fetchAdminChatConfig(): Promise<
 
     return {
       ok: true,
-      data: normalizeConfigRow(data as Record<string, any> | null),
+      data: normalizeConfigRow(data as Record<string, any> | null, empresaId),
     };
   } catch (err: any) {
     return {
@@ -500,34 +527,50 @@ export async function fetchAdminChatConfig(): Promise<
 }
 
 export async function saveAdminChatConfig(
-  input: Omit<ConfiguracaoAtendimentoIA, 'id'>
+  input: Omit<ConfiguracaoAtendimentoIA, 'id'>,
+  empresaIdOverride?: string | null
 ): Promise<PublicChatApiResult<ConfiguracaoAtendimentoIA>> {
+  const empresaId = String(empresaIdOverride ?? getActiveEmpresaId() ?? '').trim() || null;
+  if (!empresaId) {
+    return {
+      ok: false,
+      error: {
+        code: 'MISSING_EMPRESA_ID',
+        message: 'Empresa ativa não identificada para salvar as configurações.',
+        details: null,
+        hint: 'Selecione uma empresa válida e tente novamente.',
+      },
+    };
+  }
   try {
     const cleanSlogan = input.slogan ? input.slogan.trim() : null;
     const cleanTituloAtendimento =
       input.titulo_atendimento?.trim() || DEFAULT_CHAT_CONFIG.titulo_atendimento || 'Atendimento Oficial';
     const cleanModel = input.modelo_ia?.trim() || DEFAULT_CHAT_CONFIG.modelo_ia || 'gemini-4-hydrogen';
 
-    // Always cache extended fields locally so UI preserves them even if optional DB columns don't exist yet
-    writeExtendedConfigCache({
-      titulo_atendimento: cleanTituloAtendimento,
-      slogan: cleanSlogan,
-      modelo_ia: cleanModel,
-      ...(input.msg_whatsapp_aprovado !== undefined
-        ? {
-            msg_whatsapp_aprovado:
-              input.msg_whatsapp_aprovado.trim() ||
-              DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
-          }
-        : {}),
-      ...(input.msg_whatsapp_proxima !== undefined
-        ? {
-            msg_whatsapp_proxima:
-              input.msg_whatsapp_proxima.trim() ||
-              DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
-          }
-        : {}),
-    });
+    // Always cache extended fields locally scoped by empresa_id
+    writeExtendedConfigCache(
+      {
+        titulo_atendimento: cleanTituloAtendimento,
+        slogan: cleanSlogan,
+        modelo_ia: cleanModel,
+        ...(input.msg_whatsapp_aprovado !== undefined
+          ? {
+              msg_whatsapp_aprovado:
+                input.msg_whatsapp_aprovado.trim() ||
+                DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
+            }
+          : {}),
+        ...(input.msg_whatsapp_proxima !== undefined
+          ? {
+              msg_whatsapp_proxima:
+                input.msg_whatsapp_proxima.trim() ||
+                DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+            }
+          : {}),
+      },
+      empresaId
+    );
 
     const safeDefaultFee = Math.max(
       0,
@@ -535,7 +578,7 @@ export async function saveAdminChatConfig(
     );
 
     const corePayload = {
-      id: 1,
+      empresa_id: empresaId,
       nome_atendente: input.nome_atendente.trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
       foto_perfil_url: input.foto_perfil_url ? input.foto_perfil_url.trim() : null,
       telefone_contato: input.telefone_contato ? input.telefone_contato.trim() : null,
@@ -554,29 +597,46 @@ export async function saveAdminChatConfig(
       modelo_ia: cleanModel,
     };
 
-    let { data, error } = await supabase
+    const { data: existing, error: fetchErr } = await supabase
       .from('configuracao_atendimento_ia')
-      .upsert([extendedPayload], { onConflict: 'id' })
-      .select('*')
-      .single();
+      .select('id')
+      .eq('empresa_id', empresaId)
+      .limit(1)
+      .maybeSingle();
 
-    if (error && isMissingColumnError(error)) {
-      const retryWithPadrao = await supabase
+    if (fetchErr && !isMissingEmpresaIdColumnError(fetchErr)) {
+      return { ok: false, error: extractSupabaseError(fetchErr) };
+    }
+
+    const persist = async (payload: Record<string, any>) => {
+      if (existing?.id !== undefined && existing?.id !== null) {
+        return supabase
+          .from('configuracao_atendimento_ia')
+          .update(payload)
+          .eq('id', existing.id)
+          .eq('empresa_id', empresaId)
+          .select('*')
+          .single();
+      }
+      return supabase
         .from('configuracao_atendimento_ia')
-        .upsert([{ ...corePayload, taxa_entrega_padrao: safeDefaultFee }], {
-          onConflict: 'id',
-        })
+        .insert([payload])
         .select('*')
         .single();
+    };
+
+    let { data, error } = await persist(extendedPayload);
+
+    if (error && isMissingColumnError(error)) {
+      const retryWithPadrao = await persist({
+        ...corePayload,
+        taxa_entrega_padrao: safeDefaultFee,
+      });
       if (!retryWithPadrao.error) {
         data = retryWithPadrao.data;
         error = null;
       } else if (isMissingColumnError(retryWithPadrao.error)) {
-        const retry = await supabase
-          .from('configuracao_atendimento_ia')
-          .upsert([corePayload], { onConflict: 'id' })
-          .select('*')
-          .single();
+        const retry = await persist(corePayload);
         data = retry.data;
         error = retry.error;
       } else {
@@ -591,7 +651,7 @@ export async function saveAdminChatConfig(
 
     return {
       ok: true,
-      data: normalizeConfigRow(data as Record<string, any>),
+      data: normalizeConfigRow(data as Record<string, any>, empresaId),
     };
   } catch (err: any) {
     return {
@@ -601,17 +661,41 @@ export async function saveAdminChatConfig(
   }
 }
 
-export async function fetchWhatsappTemplates(): Promise<
-  PublicChatApiResult<WhatsAppTemplatesConfig>
-> {
+export async function fetchWhatsappTemplates(
+  empresaIdOverride?: string | null
+): Promise<PublicChatApiResult<WhatsAppTemplatesConfig>> {
+  const empresaId = String(empresaIdOverride ?? getActiveEmpresaId() ?? '').trim() || null;
+  const extCache = readExtendedConfigCache(empresaId);
+  if (!empresaId) {
+    return {
+      ok: true,
+      data: {
+        ...DEFAULT_WA_TEMPLATES,
+        msg_whatsapp_aprovado:
+          extCache.msg_whatsapp_aprovado || DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
+        msg_whatsapp_proxima:
+          extCache.msg_whatsapp_proxima || DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+      },
+    };
+  }
   try {
-    const extCache = readExtendedConfigCache();
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('configuracao_atendimento_ia')
       .select('*')
-      .eq('id', 1)
+      .eq('empresa_id', empresaId)
       .limit(1)
       .maybeSingle();
+
+    if (error && isMissingEmpresaIdColumnError(error)) {
+      const legacy = await supabase
+        .from('configuracao_atendimento_ia')
+        .select('*')
+        .eq('id', 1)
+        .limit(1)
+        .maybeSingle();
+      data = legacy.data;
+      error = legacy.error;
+    }
 
     if (error) {
       return {
@@ -658,8 +742,21 @@ export async function fetchWhatsappTemplates(): Promise<
 }
 
 export async function saveWhatsappTemplates(
-  patch: Partial<WhatsAppTemplatesConfig>
+  patch: Partial<WhatsAppTemplatesConfig>,
+  empresaIdOverride?: string | null
 ): Promise<PublicChatApiResult<WhatsAppTemplatesConfig>> {
+  const empresaId = String(empresaIdOverride ?? getActiveEmpresaId() ?? '').trim() || null;
+  if (!empresaId) {
+    return {
+      ok: false,
+      error: {
+        code: 'MISSING_EMPRESA_ID',
+        message: 'Empresa ativa não identificada para salvar os modelos de WhatsApp.',
+        details: null,
+        hint: 'Selecione uma empresa válida e tente novamente.',
+      },
+    };
+  }
   try {
     const cleanPatch: Record<string, string> = {};
     if (patch.msg_whatsapp_aprovado !== undefined) {
@@ -667,7 +764,7 @@ export async function saveWhatsappTemplates(
         patch.msg_whatsapp_aprovado.trim() ||
         DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado;
       cleanPatch.msg_whatsapp_aprovado = aprovadoVal;
-      writeExtendedConfigCache({ msg_whatsapp_aprovado: aprovadoVal });
+      writeExtendedConfigCache({ msg_whatsapp_aprovado: aprovadoVal }, empresaId);
     }
     if (patch.msg_whatsapp_confirmacao !== undefined) {
       cleanPatch.msg_whatsapp_confirmacao =
@@ -684,7 +781,7 @@ export async function saveWhatsappTemplates(
         patch.msg_whatsapp_proxima.trim() ||
         DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima;
       cleanPatch.msg_whatsapp_proxima = proximaVal;
-      writeExtendedConfigCache({ msg_whatsapp_proxima: proximaVal });
+      writeExtendedConfigCache({ msg_whatsapp_proxima: proximaVal }, empresaId);
     }
     if (patch.msg_whatsapp_entregue !== undefined) {
       cleanPatch.msg_whatsapp_entregue =
@@ -695,7 +792,7 @@ export async function saveWhatsappTemplates(
     const { data: existing, error: fetchErr } = await supabase
       .from('configuracao_atendimento_ia')
       .select('id')
-      .eq('id', 1)
+      .eq('empresa_id', empresaId)
       .limit(1)
       .maybeSingle();
 
@@ -707,7 +804,7 @@ export async function saveWhatsappTemplates(
     delete coreOnlyPatch.msg_whatsapp_proxima;
     delete coreOnlyPatch.msg_whatsapp_aprovado;
 
-    if (existing) {
+    if (existing?.id !== undefined && existing?.id !== null) {
       let data: any = null;
       let error: any = null;
 
@@ -715,7 +812,8 @@ export async function saveWhatsappTemplates(
         const res = await supabase
           .from('configuracao_atendimento_ia')
           .update(cleanPatch)
-          .eq('id', 1)
+          .eq('id', existing.id)
+          .eq('empresa_id', empresaId)
           .select('*')
           .single();
         data = res.data;
@@ -726,7 +824,8 @@ export async function saveWhatsappTemplates(
             const retry = await supabase
               .from('configuracao_atendimento_ia')
               .update(coreOnlyPatch)
-              .eq('id', 1)
+              .eq('id', existing.id)
+              .eq('empresa_id', empresaId)
               .select('*')
               .single();
             data = retry.data;
@@ -735,7 +834,8 @@ export async function saveWhatsappTemplates(
             const readRes = await supabase
               .from('configuracao_atendimento_ia')
               .select('*')
-              .eq('id', 1)
+              .eq('id', existing.id)
+              .eq('empresa_id', empresaId)
               .single();
             data = readRes.data;
             error = readRes.error;
@@ -744,7 +844,7 @@ export async function saveWhatsappTemplates(
       }
 
       if (error) return { ok: false, error: extractSupabaseError(error) };
-      const normalized = normalizeConfigRow(data as Record<string, any>);
+      const normalized = normalizeConfigRow(data as Record<string, any>, empresaId);
       return {
         ok: true,
         data: {
@@ -767,8 +867,8 @@ export async function saveWhatsappTemplates(
       };
     }
 
-    const baseUpsert = {
-      id: 1,
+    const baseInsert = {
+      empresa_id: empresaId,
       nome_atendente: DEFAULT_CHAT_CONFIG.nome_atendente,
       usar_ia_google: DEFAULT_CHAT_CONFIG.usar_ia_google,
       mensagem_boas_vindas: DEFAULT_CHAT_CONFIG.mensagem_boas_vindas,
@@ -788,27 +888,24 @@ export async function saveWhatsappTemplates(
 
     let { data, error } = await supabase
       .from('configuracao_atendimento_ia')
-      .upsert(
-        [
-          {
-            ...baseUpsert,
-            msg_whatsapp_aprovado:
-              cleanPatch.msg_whatsapp_aprovado ||
-              DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
-            msg_whatsapp_proxima:
-              cleanPatch.msg_whatsapp_proxima ||
-              DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
-          },
-        ],
-        { onConflict: 'id' }
-      )
+      .insert([
+        {
+          ...baseInsert,
+          msg_whatsapp_aprovado:
+            cleanPatch.msg_whatsapp_aprovado ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
+          msg_whatsapp_proxima:
+            cleanPatch.msg_whatsapp_proxima ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+        },
+      ])
       .select('*')
       .single();
 
     if (error && isMissingColumnError(error)) {
       const retry = await supabase
         .from('configuracao_atendimento_ia')
-        .upsert([baseUpsert], { onConflict: 'id' })
+        .insert([baseInsert])
         .select('*')
         .single();
       data = retry.data;
@@ -816,7 +913,7 @@ export async function saveWhatsappTemplates(
     }
 
     if (error) return { ok: false, error: extractSupabaseError(error) };
-    const normalized = normalizeConfigRow(data as Record<string, any>);
+    const normalized = normalizeConfigRow(data as Record<string, any>, empresaId);
     return {
       ok: true,
       data: {
@@ -1370,12 +1467,22 @@ export async function fetchPublicChatContext(
     seller: SellerChatLinkItem | null;
   }>
 > {
-  const activeSlug = String(
-    empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
-  )
+  const activeSlug = String(empresaSlug || getActiveEmpresaSlug() || '')
     .trim()
     .toLowerCase();
   let resolvedEmpresaId = getActiveEmpresaId();
+
+  if (!activeSlug) {
+    return {
+      ok: false,
+      error: {
+        code: 'MISSING_EMPRESA_SLUG',
+        message: 'Loja não identificada para abrir o atendimento.',
+        details: 'Informe o subdomínio ou o slug da empresa na URL (ex.: /pedido/<slug>).',
+        hint: 'Acesse o link oficial de pedidos da empresa.',
+      },
+    };
+  }
 
   try {
     // 1. Caminho preferencial e isolado por tenant: RPC `loja_catalogo(p_slug)` (mesma da Vitrine)
@@ -1470,29 +1577,24 @@ export async function fetchPublicChatContext(
       let cfgQuery = supabase.from('configuracao_atendimento_ia').select('*').limit(1);
       if (resolvedEmpresaId) {
         cfgQuery = cfgQuery.eq('empresa_id', resolvedEmpresaId);
-      } else {
-        cfgQuery = cfgQuery.eq('id', 1);
-      }
-      const fallbackRes = await cfgQuery.maybeSingle();
-      if (!fallbackRes.error && fallbackRes.data) {
-        configRow = fallbackRes.data as Record<string, any>;
-      } else if (configRes.error) {
-        console.error('[PublicChat] Erro ao carregar configuração:', configRes.error);
+        const fallbackRes = await cfgQuery.maybeSingle();
+        if (!fallbackRes.error && fallbackRes.data) {
+          configRow = fallbackRes.data as Record<string, any>;
+        } else if (configRes.error) {
+          console.error('[PublicChat] Erro ao carregar configuração:', configRes.error);
+        }
       }
     } else if (
-      configRow.foto_perfil_url === undefined ||
-      configRow.telefone_contato === undefined
+      resolvedEmpresaId &&
+      (configRow.foto_perfil_url === undefined ||
+        configRow.telefone_contato === undefined)
     ) {
-      let extraQuery = supabase
+      const extraRes = await supabase
         .from('configuracao_atendimento_ia')
         .select('foto_perfil_url, telefone_contato')
-        .limit(1);
-      if (resolvedEmpresaId) {
-        extraQuery = extraQuery.eq('empresa_id', resolvedEmpresaId);
-      } else {
-        extraQuery = extraQuery.eq('id', 1);
-      }
-      const extraRes = await extraQuery.maybeSingle();
+        .eq('empresa_id', resolvedEmpresaId)
+        .limit(1)
+        .maybeSingle();
       if (!extraRes.error && extraRes.data) {
         const extra = extraRes.data as Record<string, any>;
         configRow = {
@@ -1621,6 +1723,7 @@ export async function callCriarPedidoChatPublico(
     ok: true,
     data: {
       pedido_id: rpcRes.data.pedidoId || null,
+      tracking_token: rpcRes.data.trackingToken || null,
       vendedor_nome: rpcRes.data.vendedorNome || null,
       valor_produtos: rpcRes.data.valorProdutos,
       taxa_entrega: rpcRes.data.taxaEntrega,

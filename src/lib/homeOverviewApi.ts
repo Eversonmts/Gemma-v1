@@ -704,10 +704,10 @@ export async function fetchHomeOverviewData(params: {
     promises.push(
       (async () => {
         const [saldosRes, fiadoResumoRes, estoqueRes, extratoRes] = await Promise.all([
-          fetchFinanceiroSaldos(),
-          fetchResumoFiado(),
-          fetchFinanceiroValorEstoque(),
-          fetchFinanceiroExtrato({ limit: 1000 }),
+          fetchFinanceiroSaldos(empresaId),
+          fetchResumoFiado(empresaId),
+          fetchFinanceiroValorEstoque(empresaId),
+          fetchFinanceiroExtrato({ limit: 1000, empresaId }),
         ]);
 
         if (saldosRes.ok && saldosRes.data) {
@@ -778,7 +778,7 @@ export async function fetchHomeOverviewData(params: {
     // 4) Fiados abertos / vencidos / vencendo hoje
     promises.push(
       (async () => {
-        const vwRes = await fetchVwResumoFiadoAll();
+        const vwRes = await fetchVwResumoFiadoAll(empresaId);
         if (!vwRes.ok || !vwRes.data) {
           if (vwRes.error) {
             console.error('[HomeOverview] Erro ao consultar vw_resumo_fiado:', vwRes.error);

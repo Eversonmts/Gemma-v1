@@ -440,7 +440,7 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
 
 /**
  * Chama a RPC exata `rpc_rastrear_pedido_telefone(p_empresa_slug, p_telefone)`
- * sempre com slug (fallback 'sabor-caipira') e telefone normalizado (11 dígitos).
+ * sempre com slug obrigatório da empresa ativa e telefone normalizado (11 dígitos).
  */
 export async function rastrearPedidosPorTelefone(
   empresaSlug: string,

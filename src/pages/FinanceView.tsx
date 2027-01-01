@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
+import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   extractLocalISODate,
   formatBRL,
@@ -142,6 +143,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   onDataChanged,
   onOpenResellers,
 }) => {
+  const { empresaId } = useEmpresaAtiva();
+  const loadSeqRef = useRef(0);
   const isAdmin = currentUser?.perfil === 'admin';
   const canViewFinance = isAdmin || Boolean(currentUser?.ver_financeiro);
   const canOpenResellers =
@@ -265,8 +268,37 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     }
   }, []);
 
+  // Zera imediatamente todos os cards/listas ao trocar de empresa no painel
+  useEffect(() => {
+    setSaldos(EMPTY_FINANCEIRO_SALDOS);
+    setValorEstoque(EMPTY_FINANCEIRO_VALOR_ESTOQUE);
+    setExtrato([]);
+    setSaldosFiado([]);
+    setSellerWeeklyRows([]);
+    setFechamentos([]);
+    setLinkableOrders([]);
+    setFiadoBadgeCount(null);
+    setTotalResumoFiado(null);
+    setPendingOrdersSummary({ count: 0, total: 0 });
+    setSupabaseError(null);
+    setSelectedMov(null);
+    setFiadoTarget(null);
+  }, [empresaId]);
+
   const loadData = useCallback(async () => {
-    if (!canViewFinance) {
+    const seq = ++loadSeqRef.current;
+
+    if (!canViewFinance || !empresaId) {
+      setSaldos(EMPTY_FINANCEIRO_SALDOS);
+      setValorEstoque(EMPTY_FINANCEIRO_VALOR_ESTOQUE);
+      setExtrato([]);
+      setSaldosFiado([]);
+      setSellerWeeklyRows([]);
+      setFechamentos([]);
+      setLinkableOrders([]);
+      setFiadoBadgeCount(0);
+      setTotalResumoFiado(0);
+      setPendingOrdersSummary({ count: 0, total: 0 });
       setLoading(false);
       return;
     }
@@ -276,6 +308,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       if (isAdmin) {
         await triggerGerarFechamentoSemanalAutomatico();
       }
+      if (seq !== loadSeqRef.current) return;
 
       const [
         podeOpRes,
@@ -289,23 +322,26 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         fechamentosRes,
       ] = await Promise.all([
         checkFinanceiroPodeOperar(currentUser),
-        fetchFinanceiroSaldos(),
-        fetchFinanceiroValorEstoque(),
-        fetchFinanceiroExtrato({ limit: 400 }),
-        fetchFinanceiroSaldosFiado(),
-        fetchResumoFiado(),
+        fetchFinanceiroSaldos(empresaId),
+        fetchFinanceiroValorEstoque(empresaId),
+        fetchFinanceiroExtrato({ limit: 400, empresaId }),
+        fetchFinanceiroSaldosFiado(empresaId),
+        fetchResumoFiado(empresaId),
         fetchPedidosCompletos({
+          empresaId,
           excludeCanceled: true,
           orderBy: 'delivery_desc',
           limit: 1000,
         }),
         isAdmin
-          ? fetchFinanceiroComissoesSemanal()
+          ? fetchFinanceiroComissoesSemanal(undefined, empresaId)
           : Promise.resolve({ ok: true, data: [] as FinanceiroComissaoSemanal[] }),
         isAdmin
-          ? fetchFechamentosSemanais()
+          ? fetchFechamentosSemanais({ empresaId })
           : Promise.resolve({ ok: true, data: [] as FechamentoSemanalVendedor[] }),
       ]);
+
+      if (seq !== loadSeqRef.current) return;
 
       if (!saldosRes.ok && saldosRes.error) {
         setSupabaseError(saldosRes.error);
@@ -362,13 +398,20 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           count: pCount,
           total: Number(pTotal.toFixed(2)),
         });
+      } else {
+        setLinkableOrders([]);
+        setPendingOrdersSummary({ count: 0, total: 0 });
       }
     } catch (err: any) {
-      setSupabaseError(extractSupabaseError(err, 'Erro ao carregar dados financeiros.'));
+      if (seq === loadSeqRef.current) {
+        setSupabaseError(extractSupabaseError(err, 'Erro ao carregar dados financeiros.'));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [canViewFinance, isAdmin, currentUser]);
+  }, [canViewFinance, isAdmin, currentUser, empresaId]);
 
   useEffect(() => {
     loadData();
@@ -1387,6 +1430,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* TAB 3 & 4: REVENDA & SALDO PENDENTE */}
       {(activeSubTab === 'fiado' || activeSubTab === 'saldo_pendente') && (
         <FinanceFiadoTab
+          key={empresaId || 'none'}
           refreshTrigger={refreshTrigger}
           currentUser={currentUser}
           canOperate={canOperate}
@@ -1402,6 +1446,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* TAB 5: CREDIÁRIO PRÓPRIO */}
       {activeSubTab === 'crediario' && (
         <CrediarioTab
+          key={empresaId || 'none'}
           refreshTrigger={refreshTrigger}
           onDataChanged={() => {
             void loadData();
@@ -1413,6 +1458,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       {/* TAB 6 & 7: VENDEDORES & COMISSÕES (ADMIN ONLY) */}
       {isAdmin && (activeSubTab === 'vendedores' || activeSubTab === 'comissoes') && (
         <FinanceCommissionsTab
+          key={empresaId || 'none'}
           refreshTrigger={refreshTrigger}
           currentUser={currentUser}
           initialSellerId={focusSubTabSignal?.sellerId || null}

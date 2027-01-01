@@ -1,6 +1,5 @@
 import { extractSupabaseError, SupabaseErrorState } from '../components/SupabaseErrorAlert';
 import {
-  DEFAULT_EMPRESA_SLUG,
   getActiveEmpresaId,
   getActiveEmpresaSlug,
   getEmpresaCacheScope,
@@ -495,6 +494,19 @@ export async function saveStorefrontSettings(
   };
   writeLocalSettings(next, empId);
 
+  if (!empId) {
+    return {
+      ok: false,
+      data: next,
+      error: {
+        code: 'MISSING_EMPRESA_ID',
+        message: 'Empresa ativa não identificada para salvar as configurações da loja.',
+        details: null,
+        hint: 'Selecione uma empresa válida e tente novamente.',
+      },
+    };
+  }
+
   try {
     const safeTaxaPadrao = Math.max(
       0,
@@ -502,7 +514,7 @@ export async function saveStorefrontSettings(
     );
 
     const corePayload: Record<string, any> = {
-      ...(empId ? { empresa_id: empId } : { id: 1 }),
+      empresa_id: empId,
       nome_atendente: next.nome_loja.trim() || DEFAULT_STOREFRONT_SETTINGS.nome_loja,
       foto_perfil_url: next.logo_url.trim() || null,
       telefone_contato: next.whatsapp_contato.trim() || null,
@@ -519,51 +531,38 @@ export async function saveStorefrontSettings(
       regras_entrega: next.regras_entrega.trim() || null,
     };
 
-    let error: any = null;
-    if (empId) {
-      const existing = await supabase
-        .from('configuracao_atendimento_ia')
-        .select('id')
-        .eq('empresa_id', empId)
-        .limit(1)
-        .maybeSingle();
+    const existing = await supabase
+      .from('configuracao_atendimento_ia')
+      .select('id')
+      .eq('empresa_id', empId)
+      .limit(1)
+      .maybeSingle();
+
+    const persist = async (payload: Record<string, any>) => {
       if (existing.data?.id !== undefined && existing.data?.id !== null) {
-        const upd = await supabase
+        return supabase
           .from('configuracao_atendimento_ia')
-          .update(fullPayload)
-          .eq('id', existing.data.id);
-        error = upd.error;
-      } else {
-        const ins = await supabase
-          .from('configuracao_atendimento_ia')
-          .insert([fullPayload]);
-        error = ins.error;
+          .update(payload)
+          .eq('id', existing.data.id)
+          .eq('empresa_id', empId);
       }
-    } else {
-      const up = await supabase
+      return supabase
         .from('configuracao_atendimento_ia')
-        .upsert(fullPayload, { onConflict: 'id' });
-      error = up.error;
-    }
+        .insert([payload]);
+    };
+
+    let { error } = await persist(fullPayload);
 
     if (error) {
       if (isMissingColumnOrSchemaError(error)) {
-        const legacyCore = {
-          id: 1,
-          nome_atendente: corePayload.nome_atendente,
-          foto_perfil_url: corePayload.foto_perfil_url,
-          telefone_contato: corePayload.telefone_contato,
-          taxa_entrega_padrao_fallback: safeTaxaPadrao,
-        };
-        const retryWithPadrao = await supabase
-          .from('configuracao_atendimento_ia')
-          .upsert({ ...legacyCore, taxa_entrega_padrao: safeTaxaPadrao }, { onConflict: 'id' });
+        const retryWithPadrao = await persist({
+          ...corePayload,
+          taxa_entrega_padrao: safeTaxaPadrao,
+        });
         if (!retryWithPadrao.error) {
           return { ok: true, data: next };
         }
-        const retry = await supabase
-          .from('configuracao_atendimento_ia')
-          .upsert(legacyCore, { onConflict: 'id' });
+        const retry = await persist(corePayload);
         if (retry.error && !isMissingColumnOrSchemaError(retry.error)) {
           return { ok: false, error: extractSupabaseError(retry.error) };
         }
@@ -736,9 +735,15 @@ export interface LojaCatalogoRpcData {
 export async function fetchLojaCatalogoRPC(
   empresaSlug?: string | null
 ): Promise<{ ok: boolean; data?: LojaCatalogoRpcData; missingRpc?: boolean; error?: any }> {
-  const slug = String(empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG)
+  const slug = String(empresaSlug || getActiveEmpresaSlug() || '')
     .trim()
     .toLowerCase();
+  if (!slug) {
+    return {
+      ok: false,
+      error: { message: 'Slug da loja não informado.' },
+    };
+  }
 
   try {
     const { data, error } = await supabase.rpc('loja_catalogo', { p_slug: slug });
@@ -830,12 +835,27 @@ export async function fetchPublicStorefrontContext(params: {
   deliveryFees: TaxaEntregaBairro[];
   error?: SupabaseErrorState | null;
 }> {
-  const activeSlug = String(
-    params.empresaSlug || getActiveEmpresaSlug() || DEFAULT_EMPRESA_SLUG
-  )
+  const activeSlug = String(params.empresaSlug || getActiveEmpresaSlug() || '')
     .trim()
     .toLowerCase();
   const activeEmpresaId = params.empresaId ?? getActiveEmpresaId();
+
+  if (!activeSlug) {
+    return {
+      settings: { ...DEFAULT_STOREFRONT_SETTINGS },
+      seller: null,
+      allProducts: [],
+      visibleProducts: [],
+      variacoes: [],
+      deliveryFees: [],
+      error: {
+        code: 'MISSING_EMPRESA_SLUG',
+        message: 'Loja não identificada para este endereço.',
+        details: 'Nenhum subdomínio ou slug de empresa foi informado na URL.',
+        hint: 'Acesse a loja pelo link oficial com /loja/<slug> ou subdomínio da empresa.',
+      },
+    };
+  }
 
   // 1. Caminho preferencial e seguro: RPC `loja_catalogo(p_slug)`
   const rpcCat = await fetchLojaCatalogoRPC(activeSlug);

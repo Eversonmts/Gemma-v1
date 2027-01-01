@@ -33,7 +33,7 @@ export const EtiquetasPrintModal: React.FC<EtiquetasPrintModalProps> = ({
   variations,
 }) => {
   const { empresa } = useEmpresaAtiva();
-  const lojaNome = empresa?.nome || 'Sabor Caipira';
+  const lojaNome = empresa?.nome || 'Nossa Loja';
 
   const lines = useMemo<EtiquetaLineInput[]>(() => {
     return variations.map((v, idx) => ({

@@ -198,9 +198,12 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     const option =
       TEMPLATE_OPTIONS.find((o) => o.key === selectedKey) || TEMPLATE_OPTIONS[0];
     setSavingDefault(true);
-    const res = await saveWhatsappTemplates({
-      [option.dbField]: messageText.trim(),
-    });
+    const res = await saveWhatsappTemplates(
+      {
+        [option.dbField]: messageText.trim(),
+      },
+      order.empresa_id
+    );
     setSavingDefault(false);
 
     if (!res.ok || !res.data) {
