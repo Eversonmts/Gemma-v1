@@ -11,6 +11,7 @@ import {
   Copy,
   CreditCard,
   Download,
+  Globe,
   Info,
   Lock,
   LogIn,
@@ -205,6 +206,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
   // Navegação e modais
   const [activeFilter, setActiveFilter] = useState<CatalogFilter>('inicio');
+  const [activeCategory, setActiveCategory] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [infoModal, setInfoModal] = useState<InfoModalKind>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -996,19 +998,38 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     };
   }, [loading, cidade, bairro, settings.taxa_entrega_padrao, deliveryFees]);
 
+  const productCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const p of products) {
+      const cat = String((p as { categoria?: string | null }).categoria || '').trim();
+      if (!cat) continue;
+      const key = cat.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(cat);
+    }
+    return list;
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
-      if (activeFilter === 'kits' && p.tipo_produto !== 'kit') return false;
-      if (activeFilter === 'avulsos' && p.tipo_produto === 'kit') return false;
+      if (activeCategory) {
+        const cat = String((p as { categoria?: string | null }).categoria || '').trim();
+        if (cat.toLowerCase() !== activeCategory.toLowerCase()) return false;
+      } else {
+        if (activeFilter === 'kits' && p.tipo_produto !== 'kit') return false;
+        if (activeFilter === 'avulsos' && p.tipo_produto === 'kit') return false;
+      }
       if (!q) return true;
       return (
         String(p.nome || '').toLowerCase().includes(q) ||
         String(p.variacao || '').toLowerCase().includes(q) ||
-        String((p as any).categoria || '').toLowerCase().includes(q)
+        String((p as { categoria?: string | null }).categoria || '').toLowerCase().includes(q)
       );
     });
-  }, [products, activeFilter, searchQuery]);
+  }, [products, activeFilter, activeCategory, searchQuery]);
 
   const selectedItems = useMemo(() => {
     return products
@@ -1306,9 +1327,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
   };
 
+  const storeDisplayName = empresa?.nome || settings.nome_loja;
+  const storeShortDescription = (
+    settings.slogan ||
+    empresa?.seo_descricao ||
+    ''
+  ).trim();
+  const hasHeroCover = Boolean(coverImageUrl) && !bannerError;
+  const heroFallbackStyle: React.CSSProperties = {
+    backgroundImage: `radial-gradient(circle at 18% 22%, rgba(255,255,255,0.22) 0%, transparent 45%), radial-gradient(circle at 86% 78%, rgba(255,255,255,0.14) 0%, transparent 50%), linear-gradient(125deg, ${storePrimary} 0%, ${storeSecondary} 100%)`,
+  };
+  const showKitsChip = useMemo(
+    () => products.some((p) => p.tipo_produto === 'kit'),
+    [products]
+  );
+
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-[#1F2421] font-sans">
-      <div className="max-w-xl mx-auto min-h-screen bg-[#FAF8F5] flex flex-col">
+    <div
+      className="min-h-screen bg-[#F6F5F2] text-[#1C211E]"
+      style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif" }}
+    >
+      <div className="max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto min-h-screen bg-[#F6F5F2] md:bg-white/45 md:shadow-[0_0_48px_rgba(15,23,42,0.05)] flex flex-col">
         {loading ? (
           <div className="flex-1 flex flex-col items-center justify-center py-20 px-4 gap-3">
             <div className="w-8 h-8 border-2 border-[#166534] border-t-transparent rounded-full animate-spin" />
@@ -1365,19 +1404,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#5C645E]">Itens selecionados</span>
-                  <span className="font-mono font-bold text-[#1F2421]">
+                  <span className="tabular-nums font-bold text-[#1F2421]">
                     {confirmation.itensCount}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#5C645E]">Produtos</span>
-                  <span className="font-mono font-semibold text-[#1F2421]">
+                  <span className="tabular-nums font-semibold text-[#1F2421]">
                     {formatBRL(confirmation.produtos)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#5C645E]">Taxa de entrega</span>
-                  <span className="font-mono font-semibold text-[#1F2421]">
+                  <span className="tabular-nums font-semibold text-[#1F2421]">
                     {confirmation.taxaEntrega === 0
                       ? 'Grátis'
                       : formatBRL(confirmation.taxaEntrega)}
@@ -1385,7 +1424,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2 border-t border-[#EAE5DC] pt-2">
                   <span className="font-bold text-[#1F2421]">Total</span>
-                  <span className="font-mono text-base font-extrabold text-[#15803D]">
+                  <span className="tabular-nums text-base font-extrabold text-[#15803D]">
                     {formatBRL(confirmation.total)}
                   </span>
                 </div>
@@ -1437,106 +1476,234 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           </div>
         ) : (
           <>
-            {/* CABEÇALHO ULTRA-COMPACTO (1 LINHA) */}
-            <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#EAE5DC]">
-              <div className="px-3.5 h-14 flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
+            {/* HERO COMPACTO COM IDENTIDADE DA MARCA */}
+            <section className="bg-white border-b border-[#E7E2D8]">
+              {/* Banner de capa (130px mobile / 170px desktop) */}
+              <div
+                className="relative h-[130px] sm:h-[170px] w-full overflow-hidden"
+                style={hasHeroCover ? undefined : heroFallbackStyle}
+              >
+                {hasHeroCover && (
+                  <img
+                    src={coverImageUrl}
+                    alt={`Capa de ${storeDisplayName}`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setBannerError(true)}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+                {/* Textura sutil para gradiente de fallback sem foto */}
+                {!hasHeroCover && (
                   <div
-                    className="w-8 h-8 rounded-lg overflow-hidden shrink-0 flex items-center justify-center text-white border border-black/5"
+                    aria-hidden="true"
+                    className="absolute inset-0 opacity-20"
+                    style={{
+                      backgroundImage:
+                        'repeating-linear-gradient(-45deg, rgba(255,255,255,0.2) 0px, rgba(255,255,255,0.2) 1px, transparent 1px, transparent 14px)',
+                    }}
+                  />
+                )}
+                {/* Scrim suave para garantir legibilidade do chip no topo */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-black/20"
+                />
+
+                {/* Canto superior direito sobre a capa: chip translúcido do usuário ou "Entrar" */}
+                <div className="absolute top-3 right-3.5 sm:top-4 sm:right-5 z-10">
+                  {customerAccount ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsProfileMenuOpen(true)}
+                      aria-label="Abrir menu da conta"
+                      className="h-9 pl-1.5 pr-3 rounded-full bg-white/88 hover:bg-white backdrop-blur-md border border-white/70 shadow-sm text-[#1C211E] text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <span
+                        className="w-6 h-6 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center overflow-hidden shrink-0"
+                        style={{ backgroundColor: storePrimary }}
+                      >
+                        {customerAccount.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
+                          <img
+                            src={customerAccount.avatar_url}
+                            alt={customerAccount.nome || 'Cliente'}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          getCustomerInitials(customerAccount.nome)
+                        )}
+                      </span>
+                      <span className="max-w-[110px] truncate whitespace-nowrap">
+                        {(customerAccount.nome || 'Conta').split(' ')[0]}
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAuthModal('account')}
+                      className="h-9 px-3.5 rounded-full bg-white/88 hover:bg-white backdrop-blur-md border border-white/70 shadow-sm text-[#1C211E] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <LogIn className="w-3.5 h-3.5 shrink-0" style={{ color: storePrimary }} />
+                      <span>Entrar</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Base inferior da capa: Logo arredondada sobreposta + Nome + Descrição curta + Selo */}
+              <div className="px-4 sm:px-6 pb-3.5">
+                <div className="flex items-end gap-3.5">
+                  <div
+                    className="relative -mt-8 sm:-mt-10 w-16 h-16 sm:w-[76px] sm:h-[76px] rounded-2xl border-4 border-white shadow-[0_6px_20px_rgba(15,23,42,0.14)] overflow-hidden shrink-0 flex items-center justify-center text-white z-10"
                     style={{ backgroundColor: logoImageUrl && !logoError ? '#FFFFFF' : storePrimary }}
                   >
                     {logoImageUrl && !logoError ? (
                       <img
                         src={logoImageUrl}
-                        alt={settings.nome_loja}
+                        alt={storeDisplayName}
+                        referrerPolicy="no-referrer"
                         onError={() => setLogoError(true)}
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <span className="text-xs font-black tracking-tight leading-none">
+                      <span className="text-lg sm:text-xl font-extrabold tracking-tight leading-none">
                         {monogram}
                       </span>
                     )}
                   </div>
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    <h1 className="text-[15px] font-extrabold text-[#1F2421] leading-tight truncate">
-                      {empresa?.nome || settings.nome_loja}
-                    </h1>
-                    {isResellerMode && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] text-[9px] font-extrabold uppercase tracking-wide shrink-0">
-                        Revenda
-                      </span>
-                    )}
+
+                  <div className="min-w-0 flex-1 pt-2 pb-0.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h1 className="text-lg sm:text-2xl font-extrabold text-[#1C211E] tracking-tight leading-tight truncate">
+                          {storeDisplayName}
+                        </h1>
+                        {isResellerMode && (
+                          <span className="text-[11px] font-bold text-[#92400E] shrink-0">
+                            · Revenda
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-[#4B554E] shrink-0 whitespace-nowrap">
+                      {isNationalMode ? (
+                        <Globe className="w-3.5 h-3.5 shrink-0" style={{ color: storePrimary }} />
+                      ) : (
+                        <Truck className="w-3.5 h-3.5 shrink-0" style={{ color: storePrimary }} />
+                      )}
+                      <span>{isNationalMode ? 'Envio nacional' : 'Entrega regional'}</span>
+                    </span>
                   </div>
                 </div>
 
-                {customerAccount ? (
-                  <button
-                    type="button"
-                    onClick={() => setIsProfileMenuOpen(true)}
-                    aria-label="Abrir menu da conta"
-                    className="h-8 pl-1 pr-2 rounded-full border border-[#E3DDD2] bg-[#FAF8F5] hover:bg-white text-[#1F2421] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                  >
-                    <span
-                      className="w-6 h-6 rounded-full text-white text-[10px] font-black flex items-center justify-center overflow-hidden shrink-0"
-                      style={{ backgroundColor: storePrimary }}
-                    >
-                      {customerAccount.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
-                        <img
-                          src={customerAccount.avatar_url}
-                          alt={customerAccount.nome || 'Cliente'}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        getCustomerInitials(customerAccount.nome)
-                      )}
+                {storeShortDescription && (
+                  <p className="mt-1.5 text-xs sm:text-[13px] text-[#5C645E] leading-relaxed line-clamp-2 max-w-2xl">
+                    {storeShortDescription}
+                  </p>
+                )}
+
+                {seller && (
+                  <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#5B4527]">
+                    <UserCheck className="w-3.5 h-3.5 text-[#8A6A3A] shrink-0" />
+                    <span className="truncate">
+                      Atendimento: <strong className="font-bold">{seller.nome}</strong>
                     </span>
-                    <span className="max-w-[92px] truncate">
-                      {(customerAccount.nome || 'Conta').split(' ')[0]}
-                    </span>
-                    <ChevronDown className="w-3 h-3 text-[#71717A] shrink-0" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleOpenAuthModal('account')}
-                    className="h-8 px-3 rounded-full border border-[#DDD6C9] bg-white hover:bg-[#FAF8F5] text-[#1F2421] text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                  >
-                    <LogIn className="w-3.5 h-3.5" style={{ color: storePrimary }} />
-                    <span>Entrar</span>
-                  </button>
+                  </div>
                 )}
               </div>
+            </section>
 
-              {/* Barra única compacta de navegação + busca recolhível */}
-              <nav
-                aria-label="Categorias e informações da loja"
-                className="px-3.5 py-1.5 bg-[#FAF8F5] border-t border-[#F0EBE2] flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0">
-                  {(
-                    [
-                      { id: 'inicio', label: 'Início' },
-                      { id: 'kits', label: 'Kits' },
-                      ...(isResellerMode
-                        ? [{ id: 'avulsos' as CatalogFilter, label: 'Avulsos' }]
-                        : []),
-                    ] as Array<{ id: CatalogFilter; label: string }>
-                  ).map((pill) => {
-                    const active = activeFilter === pill.id;
+            {/* NAVEGAÇÃO, FILTROS E BUSCA HARMÔNICOS (sticky discreto) */}
+            <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E7E2D8]">
+              <div className="px-4 sm:px-6 py-2 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                <nav
+                  aria-label="Categorias e informações da loja"
+                  className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFilter('inicio');
+                      setActiveCategory('');
+                    }}
+                    className={`h-8 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 border whitespace-nowrap ${
+                      activeFilter === 'inicio' && !activeCategory
+                        ? 'text-white border-transparent shadow-xs'
+                        : 'bg-[#F6F5F2] text-[#3F4741] border-transparent hover:bg-[#ECEAE4]'
+                    }`}
+                    style={
+                      activeFilter === 'inicio' && !activeCategory
+                        ? { backgroundColor: storePrimary }
+                        : undefined
+                    }
+                  >
+                    Início
+                  </button>
+
+                  {showKitsChip && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFilter('kits');
+                        setActiveCategory('');
+                      }}
+                      className={`h-8 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 border whitespace-nowrap ${
+                        activeFilter === 'kits' && !activeCategory
+                          ? 'text-white border-transparent shadow-xs'
+                          : 'bg-[#F6F5F2] text-[#3F4741] border-transparent hover:bg-[#ECEAE4]'
+                      }`}
+                      style={
+                        activeFilter === 'kits' && !activeCategory
+                          ? { backgroundColor: storePrimary }
+                          : undefined
+                      }
+                    >
+                      Kits
+                    </button>
+                  )}
+
+                  {isResellerMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFilter('avulsos');
+                        setActiveCategory('');
+                      }}
+                      className={`h-8 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 border whitespace-nowrap ${
+                        activeFilter === 'avulsos' && !activeCategory
+                          ? 'text-white border-transparent shadow-xs'
+                          : 'bg-[#F6F5F2] text-[#3F4741] border-transparent hover:bg-[#ECEAE4]'
+                      }`}
+                      style={
+                        activeFilter === 'avulsos' && !activeCategory
+                          ? { backgroundColor: storePrimary }
+                          : undefined
+                      }
+                    >
+                      Avulsos
+                    </button>
+                  )}
+
+                  {productCategories.map((cat) => {
+                    const active = activeCategory.toLowerCase() === cat.toLowerCase();
                     return (
                       <button
-                        key={pill.id}
+                        key={cat}
                         type="button"
-                        onClick={() => setActiveFilter(pill.id)}
-                        className={`h-7 px-3 rounded-full text-[11px] font-bold transition-all cursor-pointer shrink-0 border ${
+                        onClick={() => {
+                          setActiveFilter('inicio');
+                          setActiveCategory(active ? '' : cat);
+                        }}
+                        className={`h-8 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 border whitespace-nowrap ${
                           active
                             ? 'text-white border-transparent shadow-xs'
-                            : 'bg-white text-[#3F4741] border-[#E3DDD2] hover:border-[#166534]/40'
+                            : 'bg-[#F6F5F2] text-[#3F4741] border-transparent hover:bg-[#ECEAE4]'
                         }`}
                         style={active ? { backgroundColor: storePrimary } : undefined}
                       >
-                        {pill.label}
+                        {cat}
                       </button>
                     );
                   })}
@@ -1544,87 +1711,46 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setInfoModal('entregas')}
-                    className="h-7 px-2.5 rounded-full text-[11px] font-semibold bg-white text-[#3F4741] border border-[#E3DDD2] hover:bg-[#F5F1EA] transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
+                    className="h-8 px-3 rounded-full text-xs font-semibold text-[#4B554E] hover:bg-[#F6F5F2] transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
                   >
-                    <Truck className="w-3 h-3" style={{ color: storePrimary }} />
+                    <Truck className="w-3.5 h-3.5 shrink-0" style={{ color: storePrimary }} />
                     <span>Entregas</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setInfoModal('informacoes')}
-                    className="h-7 px-2.5 rounded-full text-[11px] font-semibold bg-white text-[#3F4741] border border-[#E3DDD2] hover:bg-[#F5F1EA] transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
+                    className="h-8 px-3 rounded-full text-xs font-semibold text-[#4B554E] hover:bg-[#F6F5F2] transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1 whitespace-nowrap"
                   >
-                    <Info className="w-3 h-3" style={{ color: storePrimary }} />
+                    <Info className="w-3.5 h-3.5 shrink-0" style={{ color: storePrimary }} />
                     <span>Sobre</span>
                   </button>
-                </div>
+                </nav>
 
                 {aparencia.mostrar_busca && products.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label={isSearchOpen ? 'Fechar busca' : 'Buscar produto'}
-                    onClick={() => {
-                      setIsSearchOpen((prev) => {
-                        if (prev) setSearchQuery('');
-                        return !prev;
-                      });
-                    }}
-                    className={`w-7 h-7 rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                      isSearchOpen || searchQuery.trim()
-                        ? 'text-white border-transparent'
-                        : 'bg-white text-[#3F4741] border-[#E3DDD2] hover:bg-[#F5F1EA]'
-                    }`}
-                    style={
-                      isSearchOpen || searchQuery.trim()
-                        ? { backgroundColor: storePrimary }
-                        : undefined
-                    }
-                  >
-                    {isSearchOpen ? (
-                      <X className="w-3.5 h-3.5" />
-                    ) : (
-                      <Search className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                )}
-              </nav>
-
-              {(isSearchOpen || searchQuery.trim().length > 0) && aparencia.mostrar_busca && (
-                <div className="px-3.5 pb-2 bg-[#FAF8F5]">
-                  <div className="relative">
+                  <div className="relative w-full md:w-64 lg:w-72 shrink-0">
                     <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
-                      autoFocus={isSearchOpen}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Buscar produto..."
-                      className="w-full h-9 pl-8 pr-8 rounded-lg bg-white border border-[#E3DDD2] text-xs text-[#1F2421] outline-none focus:border-[#166534]"
+                      placeholder="Buscar no catálogo..."
+                      aria-label="Buscar no catálogo"
+                      className="w-full h-9 pl-8.5 pr-8 rounded-xl bg-[#F6F5F2] border border-[#E7E2D8] text-xs text-[#1C211E] placeholder:text-[#787F7A] outline-none focus:bg-white focus:border-[#166534] transition-colors"
                     />
                     {searchQuery && (
                       <button
                         type="button"
                         aria-label="Limpar busca"
                         onClick={() => setSearchQuery('')}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full text-[#71717A] hover:bg-[#F5F1EA] flex items-center justify-center cursor-pointer"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full text-[#71717A] hover:bg-[#E7E2D8] flex items-center justify-center cursor-pointer"
                       >
                         <X className="w-3 h-3" />
                       </button>
                     )}
                   </div>
-                </div>
-              )}
-
-              {/* Faixa sutil de vendedor vinculado (?v=slug) */}
-              {seller && (
-                <div className="px-3.5 py-1 bg-[#F6EFE2] border-t border-[#EAE5DC] flex items-center gap-1.5 text-[11px] font-semibold text-[#5B4527]">
-                  <UserCheck className="w-3.5 h-3.5 text-[#8A6A3A] shrink-0" />
-                  <span className="truncate">
-                    Atendimento: <strong className="font-bold">{seller.nome}</strong>
-                  </span>
-                </div>
-              )}
+                )}
+              </div>
             </header>
 
             {/* MENU / DRAWER LIMPO DO PERFIL DO CLIENTE */}
@@ -1784,28 +1910,28 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               </div>
             )}
 
-            {/* LISTA DE PRODUTOS (PRIMEIRA DOBRA DO CELULAR) */}
+            {/* LISTA DE PRODUTOS */}
             <main
-              className={`flex-1 px-3.5 py-2.5 space-y-2.5 ${
+              className={`flex-1 px-4 sm:px-6 py-3.5 space-y-3 ${
                 totalItemsCount > 0 ? 'pb-28' : 'pb-20'
               }`}
             >
-              {/* Pílula fina de 1 linha apenas quando há pedido em andamento */}
+              {/* Avisos discretos logo abaixo do Hero/Nav */}
               {activeOrdersCount > 0 && (
                 <button
                   type="button"
                   onClick={() => handleOpenTrackOrder(primaryActiveOrderId)}
-                  className="w-full h-8 px-3 rounded-full bg-emerald-50 border border-emerald-200 hover:bg-emerald-100/80 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  className="w-full h-9 px-3.5 rounded-xl bg-emerald-50/90 border border-emerald-200/80 hover:bg-emerald-100/80 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors"
                 >
-                  <span className="inline-flex items-center gap-1.5 truncate">
-                    <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Truck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span className="truncate">
                       {activeOrdersCount === 1
                         ? '1 pedido em andamento'
                         : `${activeOrdersCount} pedidos em andamento`}
                     </span>
                   </span>
-                  <span className="inline-flex items-center gap-0.5 text-emerald-800 shrink-0">
+                  <span className="inline-flex items-center gap-0.5 text-emerald-800 shrink-0 whitespace-nowrap">
                     <span>Acompanhar</span>
                     <ChevronRight className="w-3.5 h-3.5" />
                   </span>
@@ -1814,7 +1940,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
               <StorefrontPwaInstallBanner
                 compact
-                storeName={empresa?.nome || settings.nome_loja}
+                storeName={storeDisplayName}
                 empresaId={empresaId || empresa?.id || null}
                 storeKey={empresaSlug || empresa?.slug || empresaId || null}
                 logoUrl={logoImageUrl}
@@ -1824,7 +1950,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               {isNationalMode && (isShippingIntegrationPending || isPaymentIntegrationPending) && (
                 <StorefrontNationalNotice
                   mode="banner"
-                  storeName={empresa?.nome || settings.nome_loja}
+                  storeName={storeDisplayName}
                   provider={checkoutConfig.provedor}
                   whatsappHref={whatsappHref}
                   shippingPending={isShippingIntegrationPending}
@@ -1846,7 +1972,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               )}
 
               {filteredProducts.length === 0 ? (
-                <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 sm:p-10 text-center space-y-3 shadow-xs">
+                <div className="bg-white border border-[#E7E2D8] rounded-3xl p-8 sm:p-10 text-center space-y-3 shadow-xs">
                   <div
                     className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto text-white"
                     style={{ backgroundColor: storePrimary }}
@@ -1854,7 +1980,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     <Package className="w-6 h-6" />
                   </div>
                   <div className="space-y-1.5 max-w-sm mx-auto">
-                    <p className="text-base font-extrabold text-[#1F2421]">
+                    <p className="text-base font-extrabold text-[#1C211E]">
                       {products.length === 0
                         ? aparencia.mensagem_vazio_titulo
                         : 'Nenhum produto encontrado'}
@@ -1880,158 +2006,167 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   )}
                 </div>
               ) : (
-                filteredProducts.map((p) => {
-                  const qty = quantities[p.id] || 0;
-                  const maxStock = getProductAvailableStock(p, allProducts);
-                  const isKit = p.tipo_produto === 'kit';
-                  const kitQty = Math.max(1, Number(p.quantidade_por_kit) || 1);
-                  const hasPhoto = Boolean(p.imagem_url) && !productImgErrors[p.id];
-                  const description =
-                    p.variacao?.trim() ||
-                    String((p as any).descricao || '').trim() ||
-                    (isKit
-                      ? `Conjunto com ${kitQty} unidades selecionadas.`
-                      : 'Disponível para pedido online.');
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
+                  {filteredProducts.map((p) => {
+                    const qty = quantities[p.id] || 0;
+                    const maxStock = getProductAvailableStock(p, allProducts);
+                    const isKit = p.tipo_produto === 'kit';
+                    const kitQty = Math.max(1, Number(p.quantidade_por_kit) || 1);
+                    const hasPhoto = Boolean(p.imagem_url) && !productImgErrors[p.id];
+                    const categoryLabel = String(
+                      (p as { categoria?: string | null }).categoria || ''
+                    ).trim();
+                    const unitBadge = isKit ? `Kit ${kitQty}un` : categoryLabel;
+                    const description =
+                      p.variacao?.trim() ||
+                      String((p as { descricao?: string | null }).descricao || '').trim() ||
+                      (isKit
+                        ? `Conjunto com ${kitQty} unidades selecionadas.`
+                        : 'Disponível para pedido online.');
 
-                  return (
-                    <article
-                      key={p.id}
-                      role={maxStock > 0 ? 'button' : undefined}
-                      tabIndex={maxStock > 0 ? 0 : undefined}
-                      aria-label={
-                        maxStock > 0
-                          ? `Adicionar ${p.nome} ao pedido`
-                          : `${p.nome} esgotado`
-                      }
-                      onClick={() => {
-                        if (maxStock > 0 && qty < maxStock) {
-                          updateQty(p, 1);
+                    return (
+                      <article
+                        key={p.id}
+                        role={maxStock > 0 ? 'button' : undefined}
+                        tabIndex={maxStock > 0 ? 0 : undefined}
+                        aria-label={
+                          maxStock > 0
+                            ? `Adicionar ${p.nome} ao pedido`
+                            : `${p.nome} esgotado`
                         }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
+                        onClick={() => {
                           if (maxStock > 0 && qty < maxStock) {
                             updateQty(p, 1);
                           }
-                        }
-                      }}
-                      className={`bg-white rounded-2xl p-3 border transition-all flex items-stretch gap-3 shadow-[0_2px_10px_rgba(31,36,33,0.04)] ${
-                        maxStock > 0
-                          ? 'cursor-pointer hover:border-[#166534]/70 hover:shadow-[0_4px_14px_rgba(22,101,52,0.08)] active:scale-[0.99]'
-                          : 'opacity-75 cursor-not-allowed'
-                      } ${
-                        qty > 0
-                          ? 'border-[#166534] ring-1 ring-[#166534]/20'
-                          : 'border-[#EAE5DC]'
-                      }`}
-                    >
-                      {/* Foto do produto */}
-                      <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden shrink-0 bg-[#F4F4F5] flex items-center justify-center border border-[#EAE5DC]">
-                        {hasPhoto ? (
-                          <img
-                            src={p.imagem_url!}
-                            alt={p.nome}
-                            loading="lazy"
-                            onError={() =>
-                              setProductImgErrors((prev) => ({
-                                ...prev,
-                                [p.id]: true,
-                              }))
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (maxStock > 0 && qty < maxStock) {
+                              updateQty(p, 1);
                             }
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex flex-col items-center justify-center text-[#71717A] gap-1">
-                            <Package className="w-7 h-7" />
-                            <span className="text-[9px] font-bold uppercase tracking-wider">
-                              {isKit ? `Kit ${kitQty}un` : 'Produto'}
-                            </span>
+                          }
+                        }}
+                        className={`bg-white rounded-2xl p-3.5 border transition-all duration-150 flex items-stretch gap-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.04)] ${
+                          maxStock > 0
+                            ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(15,23,42,0.07)] active:scale-[0.99]'
+                            : 'opacity-75 cursor-not-allowed'
+                        } ${
+                          qty > 0
+                            ? 'border-[#166534] ring-1 ring-[#166534]/20'
+                            : 'border-[#E7E2D8]'
+                        }`}
+                      >
+                        {/* Foto do produto */}
+                        <div className="w-[100px] h-[100px] sm:w-[116px] sm:h-[116px] rounded-xl overflow-hidden shrink-0 bg-[#F3F2EE] flex items-center justify-center">
+                          {hasPhoto ? (
+                            <img
+                              src={p.imagem_url!}
+                              alt={p.nome}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setProductImgErrors((prev) => ({
+                                  ...prev,
+                                  [p.id]: true,
+                                }))
+                              }
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex flex-col items-center justify-center text-[#787F7A] gap-1 px-2 text-center">
+                              <Package className="w-7 h-7" />
+                              <span className="text-[10px] font-semibold">
+                                {isKit ? `Kit ${kitQty}un` : 'Produto'}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Informações & Stepper */}
+                        <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                          <div className="space-y-1">
+                            {/* Linha discreta de unidade/categoria e estoque */}
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#5C645E] min-w-0 truncate">
+                              {unitBadge && (
+                                <span className="truncate text-[#4B554E]">{unitBadge}</span>
+                              )}
+                              {unitBadge && <span aria-hidden="true">·</span>}
+                              <span
+                                className={
+                                  maxStock > 0
+                                    ? 'text-[#166534] shrink-0'
+                                    : 'text-rose-700 shrink-0'
+                                }
+                              >
+                                {maxStock > 0 ? 'Em Estoque' : 'Esgotado'}
+                              </span>
+                              {p.tipo_venda === 'revenda' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[#9A3412] shrink-0">Revenda</span>
+                                </>
+                              )}
+                            </div>
+
+                            <h2 className="text-[15px] sm:text-base font-bold text-[#1C211E] leading-snug line-clamp-2">
+                              {p.nome}
+                            </h2>
+
+                            <p className="text-xs text-[#5C645E] leading-snug line-clamp-2">
+                              {description}
+                            </p>
                           </div>
-                        )}
-                      </div>
 
-                      {/* Informações & Stepper */}
-                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
-                        <div className="space-y-1">
-                          <h2 className="text-[15px] font-extrabold text-[#1F2421] leading-snug line-clamp-2">
-                            {p.nome}
-                          </h2>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[17px] font-extrabold font-mono text-[#15803D] leading-none">
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[17px] sm:text-[18px] font-extrabold tabular-nums tracking-tight text-[#15803D] leading-none">
                               {formatBRL(p.preco_venda)}
                             </span>
-                            {isKit && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] text-[10px] font-bold">
-                                Kit {kitQty}un
-                              </span>
-                            )}
-                            {p.tipo_venda === 'revenda' && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#FFEDD5] text-[#9A3412] text-[10px] font-bold">
-                                Apenas Revenda
-                              </span>
-                            )}
-                          </div>
 
-                          <p className="text-xs text-[#5C645E] leading-snug line-clamp-2">
-                            {description}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                              maxStock > 0
-                                ? 'bg-[#DCFCE7] text-[#166534]'
-                                : 'bg-rose-100 text-rose-700'
-                            }`}
-                          >
-                            <span>{maxStock > 0 ? 'Em Estoque' : 'Esgotado'}</span>
-                          </span>
-
-                          {/* Stepper */}
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center bg-[#FAF8F5] border border-[#DFD8CC] rounded-full p-0.5 gap-1 shrink-0"
-                          >
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updateQty(p, -1);
-                              }}
-                              disabled={qty <= 0}
-                              aria-label={`Remover uma unidade de ${p.nome}`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-[#1F2421] hover:bg-white disabled:opacity-35 cursor-pointer transition-colors"
+                            {/* Stepper "- 0 +" confortável para toque */}
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center h-9 bg-[#F6F5F2] border border-[#E2DDD3] rounded-full p-0.5 gap-0.5 shrink-0"
                             >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="w-5 text-center font-mono text-sm font-extrabold text-[#1F2421]">
-                              {qty}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updateQty(p, 1);
-                              }}
-                              disabled={qty >= maxStock}
-                              aria-label={`Adicionar uma unidade de ${p.nome}`}
-                              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors disabled:opacity-35 ${
-                                qty > 0
-                                  ? 'bg-[#166534] text-white'
-                                  : 'text-[#166534] hover:bg-[#DCFCE7]'
-                              }`}
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateQty(p, -1);
+                                }}
+                                disabled={qty <= 0}
+                                aria-label={`Remover uma unidade de ${p.nome}`}
+                                className="w-8 h-8 rounded-full flex items-center justify-center text-[#1C211E] hover:bg-white disabled:opacity-35 cursor-pointer transition-colors"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="w-6 text-center tabular-nums text-sm font-extrabold text-[#1C211E]">
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateQty(p, 1);
+                                }}
+                                disabled={qty >= maxStock}
+                                aria-label={`Adicionar uma unidade de ${p.nome}`}
+                                className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors disabled:opacity-35 ${
+                                  qty > 0
+                                    ? 'text-white shadow-xs'
+                                    : 'text-[#1C211E] hover:bg-white'
+                                }`}
+                                style={qty > 0 ? { backgroundColor: storePrimary } : undefined}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </article>
-                  );
-                })
+                      </article>
+                    );
+                  })}
+                </div>
               )}
             </main>
 
@@ -2054,9 +2189,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             {/* Barra fixa inferior do carrinho (Clique 1 -> Clique 2) */}
             {totalItemsCount > 0 && (
               <div className="fixed inset-x-0 bottom-0 z-30">
-                <div className="max-w-xl mx-auto bg-white border-t border-[#E3DDD2] px-3.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(15,23,42,0.1)] flex items-center justify-between gap-3">
+                <div className="max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto bg-white/95 backdrop-blur-md border-t border-[#E5E0D7] px-4 sm:px-6 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(15,23,42,0.1)] flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-[#1F2421] font-mono tabular-nums truncate">
+                    <p className="text-sm sm:text-[15px] font-extrabold text-[#1C211E] tabular-nums truncate">
                       {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'itens'} · {formatBRL(subtotal)}
                     </p>
                     <p className="text-[11px] text-[#5C645E] truncate">
@@ -2192,7 +2327,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-[#5C645E]">
                             <span>Taxas por Cidade / Bairro</span>
-                            <span className="text-[#15803D] font-mono">
+                            <span className="text-[#15803D] tabular-nums">
                               Padrão: {defaultFeeFormatted}
                             </span>
                           </div>
@@ -2215,7 +2350,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                         : `${fee.cidade} (Toda a cidade)`
                                       : fee.bairro_ou_regiao}
                                   </span>
-                                  <span className="font-mono font-bold text-[#15803D] shrink-0">
+                                  <span className="tabular-nums font-bold text-[#15803D] shrink-0">
                                     {fee.valor === 0
                                       ? 'Grátis'
                                       : formatBRL(fee.valor)}
@@ -2357,43 +2492,41 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             </button>
                           </div>
 
-                          {checkoutAddresses.length > 1 && (
-                            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-[#EAE5DC]">
-                              {checkoutAddresses.map((addr) => {
-                                const isSelected = selectedCheckoutAddressId === addr.id;
-                                return (
-                                  <button
-                                    key={addr.id}
-                                    type="button"
-                                    onClick={() => {
-                                      handleSelectCheckoutAddress(addr);
-                                      setIsCheckoutAddressEditing(false);
-                                    }}
-                                    className={`h-6 px-2 rounded-lg border text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
-                                      isSelected
-                                        ? 'text-white border-transparent'
-                                        : 'bg-white border-[#DDD6C9] text-[#4A524C] hover:border-[#166534]'
-                                    }`}
-                                    style={isSelected ? { backgroundColor: storePrimary } : undefined}
-                                  >
-                                    {addr.principal
-                                      ? `Principal${addr.apelido && addr.apelido !== 'Endereço principal' ? ` · ${addr.apelido}` : ''}`
-                                      : addr.apelido || 'Secundário'}
-                                  </button>
-                                );
-                              })}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleSelectCheckoutAddress('temp');
-                                  setIsCheckoutAddressEditing(true);
-                                }}
-                                className="h-6 px-2 rounded-lg border border-dashed border-[#166534]/50 bg-white text-[10px] font-bold text-[#166534] whitespace-nowrap cursor-pointer shrink-0"
-                              >
-                                + Outro
-                              </button>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-[#EAE5DC]">
+                            {checkoutAddresses.map((addr) => {
+                              const isSelected = selectedCheckoutAddressId === addr.id;
+                              return (
+                                <button
+                                  key={addr.id}
+                                  type="button"
+                                  onClick={() => {
+                                    handleSelectCheckoutAddress(addr);
+                                    setIsCheckoutAddressEditing(false);
+                                  }}
+                                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
+                                    isSelected
+                                      ? 'text-white border-transparent'
+                                      : 'bg-white border-[#DDD6C9] text-[#4A524C] hover:border-[#166534]'
+                                  }`}
+                                  style={isSelected ? { backgroundColor: storePrimary } : undefined}
+                                >
+                                  {addr.principal
+                                    ? `Principal${addr.apelido && addr.apelido !== 'Endereço principal' ? ` · ${addr.apelido}` : ''}`
+                                    : addr.apelido || 'Secundário'}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectCheckoutAddress('temp');
+                                setIsCheckoutAddressEditing(true);
+                              }}
+                              className="h-7 px-2.5 rounded-lg border border-dashed border-[#166534]/50 bg-white text-[11px] font-bold text-[#166534] whitespace-nowrap cursor-pointer shrink-0 hover:bg-[#DCFCE7]/30 transition-colors"
+                            >
+                              + Outro endereço
+                            </button>
+                          </div>
                         </div>
                       ) : (
                         <div className="space-y-2.5 p-3 rounded-2xl bg-[#FAF8F5] border border-[#E3DDD2]">
@@ -2658,7 +2791,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                               <p className="text-xs font-bold text-[#1F2421] truncate">
                                 {produto.nome}
                               </p>
-                              <p className="text-xs font-mono font-bold text-[#15803D]">
+                              <p className="text-xs tabular-nums font-bold text-[#15803D]">
                                 {formatBRL((Number(produto.preco_venda) || 0) * quantidade)}
                               </p>
                             </div>
@@ -2672,7 +2805,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 >
                                   <Minus className="w-3 h-3" />
                                 </button>
-                                <span className="w-4 text-center font-mono text-xs font-extrabold">
+                                <span className="w-4 text-center tabular-nums text-xs font-extrabold">
                                   {quantidade}
                                 </span>
                                 <button
@@ -2700,7 +2833,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       <div className="px-3 py-2 bg-[#FAF8F5]/80 space-y-1 text-xs rounded-b-2xl">
                         <div className="flex items-center justify-between text-[#5C645E]">
                           <span>Produtos</span>
-                          <span className="font-mono font-semibold text-[#1F2421]">
+                          <span className="tabular-nums font-semibold text-[#1F2421]">
                             {formatBRL(subtotal)}
                           </span>
                         </div>
@@ -2708,13 +2841,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           <span>
                             Entrega ({calculatingFee ? 'calculando...' : taxaLabel})
                           </span>
-                          <span className="font-mono font-semibold text-[#1F2421]">
+                          <span className="tabular-nums font-semibold text-[#1F2421]">
                             {formatDeliveryFeeLabel(taxaEntrega)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between pt-1 border-t border-[#E3DDD2]">
                           <span className="font-extrabold text-[#1F2421]">Total</span>
-                          <span className="text-sm font-mono font-extrabold text-[#15803D]">
+                          <span className="text-sm tabular-nums font-extrabold text-[#15803D]">
                             {formatBRL(totalComEntrega)}
                           </span>
                         </div>

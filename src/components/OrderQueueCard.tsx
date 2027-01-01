@@ -126,18 +126,22 @@ function formatShortDayMonth(dateStr: string | null | undefined): string | null 
 }
 
 function buildAddressLine(order: Pedido): {
-  macro: string;
   street: string;
+  bairro: string;
+  cidade: string;
+  full: string;
   hasAddress: boolean;
 } {
   const parts = getOrderAddressParts(order);
   const formatted = formatOrderMacroAddress(parts);
   if (!formatted.hasAddress) {
-    return { macro: '', street: '', hasAddress: false };
+    return { street: '', bairro: '', cidade: '', full: '', hasAddress: false };
   }
   return {
-    macro: formatted.macro,
     street: formatted.street,
+    bairro: formatted.bairro,
+    cidade: formatted.cidade,
+    full: formatted.full,
     hasAddress: true,
   };
 }
@@ -456,7 +460,7 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
             </div>
           </div>
 
-          {/* Linha 2 (endereço): Cidade • Bairro — Rua, Número (1 linha compacta quando recolhido) */}
+          {/* Linha 2 (endereço limpo sem duplicidade): Rua, Número · Bairro — Cidade */}
           <div className="flex items-center gap-1 mt-1 min-w-0">
             <MapPin
               className={`w-3.5 h-3.5 shrink-0 ${
@@ -469,11 +473,15 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                   isExpanded ? 'break-words whitespace-normal' : 'truncate'
                 }`}
               >
-                {addressInfo.macro && (
-                  <span className="font-semibold text-ink/90">{addressInfo.macro}</span>
+                {addressInfo.street && (
+                  <span className="font-semibold text-ink/90">{addressInfo.street}</span>
                 )}
-                {addressInfo.macro && addressInfo.street && <span> — </span>}
-                {addressInfo.street && <span>{addressInfo.street}</span>}
+                {addressInfo.street && addressInfo.bairro && <span> · </span>}
+                {addressInfo.bairro && <span>{addressInfo.bairro}</span>}
+                {(addressInfo.street || addressInfo.bairro) && addressInfo.cidade && (
+                  <span> — </span>
+                )}
+                {addressInfo.cidade && <span>{addressInfo.cidade}</span>}
               </p>
             ) : (
               <p className="flex-1 min-w-0 text-xs leading-snug text-muted/60 italic truncate">
@@ -503,16 +511,29 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
               className="flex items-center gap-1 shrink-0"
               onClick={(e) => e.stopPropagation()}
             >
+              {canChangeStatus && (order.status === 'em_analise' || order.status === 'analise') && (
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={() => onAdvanceStatus(order, 'pendente')}
+                  title="Aprovar pedido e mover para Pendentes"
+                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>Aprovar pedido</span>
+                </button>
+              )}
+
               {canChangeStatus && order.status === 'pendente' && (
                 <button
                   type="button"
                   disabled={updating}
                   onClick={() => onAdvanceStatus(order, 'em_rota')}
-                  title="Mover para Em Rota"
-                  className="h-7 px-2 rounded-lg bg-primary-soft text-primary hover:bg-primary hover:text-white border border-primary/25 text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  title="Despachar pedido (mover para Em Rota)"
+                  className="h-7 px-2 rounded-lg bg-surface-2 text-ink/90 hover:bg-primary hover:text-white hover:border-primary border border-border text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <Truck className="w-3 h-3 shrink-0" />
-                  <span>Em Rota</span>
+                  <span>Despachar</span>
                 </button>
               )}
 
@@ -730,19 +751,36 @@ export const OrderQueueCard: React.FC<OrderQueueCardProps> = ({
                     </button>
                   )}
 
-                {/* 4. Em Rota (apenas de Pendente) */}
+                {/* 4. Despachar / Iniciar rota (apenas de Pendente) */}
                 {canChangeStatus && order.status === 'pendente' && (
                   <button
                     type="button"
                     disabled={updating}
                     onClick={() => onAdvanceStatus(order, 'em_rota')}
                     title="Mover para Em Rota"
-                    aria-label={`Mover pedido de ${order.cliente_nome} para Em Rota`}
-                    className={`${actionBtnBase} bg-primary-soft text-primary hover:bg-primary hover:text-white border-primary/25`}
+                    aria-label={`Despachar pedido de ${order.cliente_nome} para Em Rota`}
+                    className={`${actionBtnBase} bg-surface-2 text-ink hover:bg-primary hover:text-white border-border hover:border-primary`}
                   >
                     <Truck className="w-4 h-4 shrink-0" />
                     <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
-                      Em Rota
+                      Iniciar rota
+                    </span>
+                  </button>
+                )}
+
+                {/* 4b. Aprovar pedido (apenas em Em Análise) */}
+                {canChangeStatus && (order.status === 'em_analise' || order.status === 'analise') && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => onAdvanceStatus(order, 'pendente')}
+                    title="Aprovar pedido e mover para Pendentes"
+                    aria-label={`Aprovar pedido de ${order.cliente_nome}`}
+                    className={`${actionBtnBase} bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
+                      Aprovar pedido
                     </span>
                   </button>
                 )}

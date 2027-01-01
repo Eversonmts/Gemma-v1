@@ -327,16 +327,103 @@ export function getOrderAddressParts(order: OrderAddressLike | null | undefined)
   return { endereco, numero, bairro, cidade };
 }
 
-function formatStreetAndNumber(endereco: string, numero: string): string {
-  if (!endereco && !numero) return '';
-  if (endereco && !numero) return endereco;
-  if (!endereco && numero) return `Nº ${numero}`;
-  // Avoid duplicating number if user already ended street with it
-  const escapedNum = numero.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`(,\\s*|\\s+n[º°]?\\s*|\\s+)${escapedNum}$`, 'i').test(endereco)) {
-    return endereco;
+function normalizeAddrToken(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeRegExpSafe(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripTrailingUfToken(text: string): string {
+  return text.replace(/(?:\s*[-–—,]\s*|\s+)(?:ac|al|ap|am|ba|ce|df|es|go|ma|mt|ms|mg|pa|pb|pr|pe|pi|rj|rn|rs|ro|rr|sc|sp|se|to)\s*$/i, '').trim();
+}
+
+function containsTokenBoundary(haystack: string, needle: string): boolean {
+  const h = normalizeAddrToken(haystack);
+  const n = normalizeAddrToken(needle);
+  if (!h || !n) return false;
+  const re = new RegExp(`(^|[^a-z0-9])${escapeRegExpSafe(n)}(?=$|[^a-z0-9])`, 'i');
+  return re.test(h);
+}
+
+function stripRepeatedLocationPart(raw: string, part: string): string {
+  const cleanPart = part.trim();
+  if (!raw || !cleanPart) return raw;
+  const normPart = normalizeAddrToken(cleanPart);
+  if (!normPart) return raw;
+  // Build accent-insensitive regex to strip " - Cidade", ", Cidade", " / Cidade" segments
+  const escaped = cleanPart
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split('')
+    .map((ch) => {
+      if (ch === ' ') return '\\s+';
+      if (/[a-z]/i.test(ch)) {
+        const map: Record<string, string> = {
+          a: '[aáàãâä]',
+          e: '[eéèêë]',
+          i: '[iíìîï]',
+          o: '[oóòõôö]',
+          u: '[uúùûü]',
+          c: '[cç]',
+        };
+        return map[ch.toLowerCase()] || escapeRegExpSafe(ch);
+      }
+      return escapeRegExpSafe(ch);
+    })
+    .join('');
+
+  return raw
+    .replace(new RegExp(`(?:\\s*[-–—,/|]\\s*)+${escaped}(?=\\s*(?:$|[-–—,/|]))`, 'gi'), '')
+    .replace(/\s*[-–—,/|]\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function formatStreetAndNumber(
+  endereco: string,
+  numero: string,
+  bairro?: string,
+  cidade?: string
+): string {
+  let cleanRua = String(endereco || '').trim();
+  const cleanNum = String(numero || '').trim();
+  const cleanBairro = String(bairro || '').trim();
+  const cleanCidade = String(cidade || '').trim();
+
+  if (cleanRua) {
+    cleanRua = stripTrailingUfToken(cleanRua);
+    if (cleanCidade) cleanRua = stripRepeatedLocationPart(cleanRua, cleanCidade);
+    if (cleanBairro) cleanRua = stripRepeatedLocationPart(cleanRua, cleanBairro);
+    cleanRua = stripTrailingUfToken(cleanRua).replace(/\s*[-–—,/|]\s*$/, '').trim();
   }
-  return `${endereco}, ${numero}`;
+
+  if (!cleanRua && !cleanNum) return '';
+  if (cleanRua && !cleanNum) return cleanRua;
+  if (!cleanRua && cleanNum) return `Nº ${cleanNum}`;
+
+  // Avoid duplicating number anywhere inside street (e.g. "Rua X, 72 - Pinhais" + "72")
+  const escapedNum = escapeRegExpSafe(cleanNum);
+  const numPattern = new RegExp(`(,\\s*|\\s+n[º°]?\\.?\\s*|\\s+)${escapedNum}(?=$|\\s*[,\\-–—/])`, 'gi');
+  const trailingDupRe = new RegExp(`(?:\\s*[-–—,/|]\\s*)+${escapedNum}\\s*$`, 'i');
+  if (trailingDupRe.test(cleanRua)) {
+    const withoutTail = cleanRua.replace(trailingDupRe, '').trim();
+    const cleanedTail = stripTrailingUfToken(withoutTail).replace(/\s*[-–—,/|]\s*$/, '').trim();
+    if (numPattern.test(cleanedTail)) {
+      return cleanedTail;
+    }
+  }
+  numPattern.lastIndex = 0;
+  if (numPattern.test(cleanRua)) {
+    return cleanRua;
+  }
+  return `${cleanRua}, ${cleanNum}`;
 }
 
 /**
@@ -349,7 +436,7 @@ export function formatClientAddress(parts: AddressParts | null | undefined): str
   const bairro = String(parts.bairro || '').trim();
   const cidade = String(parts.cidade || '').trim();
 
-  const streetPart = formatStreetAndNumber(rua, numero);
+  const streetPart = formatStreetAndNumber(rua, numero, bairro, cidade);
   const regionPart = [bairro, cidade].filter(Boolean).join(' • ');
 
   if (streetPart && regionPart) return `${streetPart} — ${regionPart}`;
@@ -357,29 +444,53 @@ export function formatClientAddress(parts: AddressParts | null | undefined): str
 }
 
 /**
- * Formats order address with macro location first: "Cidade • Bairro" + "Rua, Número"
+ * Formats order address cleanly without duplicate number/city/state:
+ * - street: "Rua Waldemar Cador, 72"
+ * - macro: "Alto Tarumã — Pinhais"
+ * - full: "Rua Waldemar Cador, 72 · Alto Tarumã — Pinhais"
  */
 export function formatOrderMacroAddress(parts: AddressParts | null | undefined): {
   macro: string;
   street: string;
+  bairro: string;
+  cidade: string;
   full: string;
   hasAddress: boolean;
 } {
   if (!parts) {
-    return { macro: '', street: '', full: '', hasAddress: false };
+    return { macro: '', street: '', bairro: '', cidade: '', full: '', hasAddress: false };
   }
   const rua = String(parts.endereco || '').trim();
   const numero = String(parts.numero || '').trim();
-  const bairro = String(parts.bairro || '').trim();
-  const cidade = String(parts.cidade || '').trim();
+  const rawBairro = String(parts.bairro || '').trim();
+  const rawCidade = stripTrailingUfToken(String(parts.cidade || '').trim());
 
-  const macro = [cidade, bairro].filter(Boolean).join(' • ');
-  const street = formatStreetAndNumber(rua, numero);
-  const full = macro && street ? `${macro} — ${street}` : macro || street;
+  const street = formatStreetAndNumber(rua, numero, rawBairro, rawCidade);
+  const includeBairro =
+    Boolean(rawBairro) && !containsTokenBoundary(street, rawBairro);
+  const includeCidade =
+    Boolean(rawCidade) &&
+    !containsTokenBoundary(street, rawCidade) &&
+    normalizeAddrToken(rawCidade) !== normalizeAddrToken(rawBairro);
+
+  const bairro = includeBairro ? rawBairro : '';
+  const cidade = includeCidade ? rawCidade : '';
+
+  const macro = [bairro, cidade].filter(Boolean).join(' — ');
+  let full = street;
+  if (bairro && cidade) {
+    full = full ? `${full} · ${bairro} — ${cidade}` : `${bairro} — ${cidade}`;
+  } else if (bairro) {
+    full = full ? `${full} · ${bairro}` : bairro;
+  } else if (cidade) {
+    full = full ? `${full} — ${cidade}` : cidade;
+  }
 
   return {
     macro,
     street,
+    bairro,
+    cidade,
     full,
     hasAddress: Boolean(full),
   };
@@ -393,10 +504,14 @@ export function formatFullAddressForMaps(parts: AddressParts | null | undefined)
   const rua = String(parts.endereco || '').trim();
   const numero = String(parts.numero || '').trim();
   const bairro = String(parts.bairro || '').trim();
-  const cidade = String(parts.cidade || '').trim();
+  const cidade = stripTrailingUfToken(String(parts.cidade || '').trim());
 
-  const street = formatStreetAndNumber(rua, numero);
-  return [street, bairro, cidade].filter(Boolean).join(', ').trim();
+  const street = formatStreetAndNumber(rua, numero, bairro, cidade);
+  const segs: string[] = [];
+  if (street) segs.push(street);
+  if (bairro && !containsTokenBoundary(street, bairro)) segs.push(bairro);
+  if (cidade && !containsTokenBoundary(street, cidade)) segs.push(cidade);
+  return segs.join(', ').trim();
 }
 
 export function buildMapsUrl(

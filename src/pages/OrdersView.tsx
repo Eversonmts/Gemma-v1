@@ -30,6 +30,7 @@ import {
   formatBRL,
   formatFullAddressForMaps,
   formatShortDate,
+  formatOrderMacroAddress,
   getOrderAddressParts,
   getOrderEffectiveDateISO,
   getOrderQuantitySummary,
@@ -2492,7 +2493,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       ) : queueFilter === 'analise' ? (
         <div className="space-y-2.5 pb-20">
           {visibleOrders.map((order) => {
-            const fullAddr = formatFullAddressForMaps(getOrderAddressParts(order));
+            const fullAddr = formatOrderMacroAddress(getOrderAddressParts(order)).full;
             const phone = order.clientes?.telefone || '';
             const itensResumo = (order.pedido_itens || [])
               .map((it) => `${it.quantidade}x ${it.produto_nome}`)
@@ -2579,7 +2580,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
                   >
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{isUpdatingThis ? 'Aprovando...' : '✅ Aprovar Pedido'}</span>
+                    <span>{isUpdatingThis ? 'Aprovando...' : 'Aprovar pedido'}</span>
                   </button>
 
                   <button
@@ -2589,7 +2590,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     className="h-11 px-4 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-600 hover:text-white disabled:opacity-50 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <XCircle className="w-4 h-4 shrink-0" />
-                    <span>❌ Recusar / Cancelar</span>
+                    <span>Recusar / Cancelar</span>
                   </button>
                 </div>
               </div>
