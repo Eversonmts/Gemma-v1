@@ -693,12 +693,40 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                       <button
                         type="button"
                         disabled={switchingSlug === row.slug}
-                        onClick={() => void handleOpenPartnerPanel(row)}
+                        onClick={() => {
+                          if (row.origem === 'rpc' || row.isDemo) {
+                            const targetStore: DemoPartnerStore = row.demoStore || {
+                              id: row.id,
+                              slug: row.slug,
+                              nome: row.nome,
+                              descricao: row.descricao_curta,
+                              categoria: (row.categoria as any) || 'Mercado',
+                              cidades_atendidas: row.cidades_atendidas,
+                              taxa_entrega_padrao: row.taxa_entrega_padrao,
+                              prazo_estimado: row.prazo_estimado,
+                              cor_primaria: row.cor_primaria,
+                              cor_secundaria: row.cor_secundaria,
+                              whatsapp: '',
+                              ativo_no_portal: row.ativo_no_portal,
+                              isDemo: true,
+                              email_demo: `parceiro.${row.slug}@lojaky.demo`,
+                              senha_demo: 'Demo@2027',
+                              produtos: [],
+                            };
+                            startDemoPartnerSession(targetStore);
+                            onEnterDemoPartner?.(targetStore);
+                            toast.success(`Abrindo configuração de ${row.nome}.`);
+                          } else {
+                            void handleOpenPartnerPanel(row);
+                          }
+                        }}
                         className="flex-1 h-9 px-3 rounded-xl bg-[#0F172A] hover:bg-[#0052FF] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                       >
                         {switchingSlug === row.slug
                           ? 'Trocando contexto...'
-                          : 'Acessar Painel da Loja'}
+                          : row.origem === 'rpc' || row.isDemo
+                            ? 'Configurar / Operar'
+                            : 'Acessar Painel da Loja'}
                       </button>
                       <a
                         href={pathUrl}

@@ -32,6 +32,12 @@ import {
   type PortalParceiro,
   type PortalProduto,
 } from '../../lib/portalApi';
+import {
+  getStoreOpenStatus,
+  readPartnerWorkspace,
+  type PizzaBuildSelection,
+} from '../../lib/partnerConfigApi';
+import { PizzaBuilderModal } from './PizzaBuilderModal';
 
 interface ParceiroPreviewModalProps {
   parceiro: PortalParceiro | null;
@@ -57,6 +63,8 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
   const [selectedBorda, setSelectedBorda] = useState<string>('Tradicional');
   const [meioAMeioAtivo, setMeioAMeioAtivo] = useState(false);
   const [comTrocaVasilhame, setComTrocaVasilhame] = useState(true);
+  const [isPizzaBuilderOpen, setIsPizzaBuilderOpen] = useState(false);
+  const [lastBuiltPizza, setLastBuiltPizza] = useState<PizzaBuildSelection | null>(null);
 
   useEffect(() => {
     if (!parceiro) return;
@@ -224,6 +232,14 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
     }
   };
 
+  const ws = readPartnerWorkspace(parceiro.id, {
+    nome: parceiro.nome,
+    slug: parceiro.slug,
+    descricao: parceiro.descricao_curta,
+    tipo: parceiro.tipo_preview,
+  });
+  const openStatus = getStoreOpenStatus(ws.config);
+
   const coverStyle: React.CSSProperties = {
     backgroundImage: `radial-gradient(circle at 20% 25%, rgba(255,255,255,0.22) 0%, transparent 45%), linear-gradient(130deg, ${parceiro.cor_primaria} 0%, ${parceiro.cor_secundaria} 100%)`,
   };
@@ -325,6 +341,32 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
             </div>
           )}
 
+          {/* Aviso de expediente fechado */}
+          {!openStatus.aberto && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-center justify-between gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 font-extrabold">
+                <Clock className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{openStatus.label}</span>
+              </span>
+              <span className="text-[11px]">{openStatus.detalhe}</span>
+            </div>
+          )}
+
+          {/* Tempos de preparo configurados */}
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#475569]">
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E2E8F0]">
+              Entrega: ~{ws.config.tempo_preparo_entrega_min} min
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E2E8F0]">
+              Retirada: ~{ws.config.tempo_preparo_retirada_min} min
+            </span>
+            {ws.config.formas_pagamento.pix && (
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
+                Aceita Pix
+              </span>
+            )}
+          </div>
+
           {/* Barra específica do segmento */}
           {parceiro.tipo_preview === 'pizzaria' && (
             <div className="bg-white border border-orange-200 rounded-2xl p-4 space-y-3">
@@ -338,6 +380,29 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
                   <span>Tempo de forno: 12–15 min</span>
                 </span>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setIsPizzaBuilderOpen(true)}
+                className="w-full h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Flame className="w-4 h-4" />
+                <span>Montar pizza guiada (4 passos)</span>
+              </button>
+
+              {lastBuiltPizza && (
+                <div className="p-3 rounded-xl bg-orange-50 border border-orange-200 text-xs space-y-0.5">
+                  <p className="font-extrabold text-orange-950">
+                    Última pizza montada: {formatBRL(lastBuiltPizza.preco_total)}
+                  </p>
+                  <p className="text-orange-900">{lastBuiltPizza.resumo_cozinha}</p>
+                  {lastBuiltPizza.exclusoes.length > 0 && (
+                    <p className="text-[11px] text-rose-700 font-semibold">
+                      Exclusões: {lastBuiltPizza.exclusoes.join(', ')}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-bold text-[#475569] mr-1">
@@ -618,6 +683,19 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
           </a>
         </div>
       </div>
+
+      <PizzaBuilderModal
+        open={isPizzaBuilderOpen}
+        parceiroId={parceiro.id}
+        parceiroNome={parceiro.nome}
+        allowAdminCreate={false}
+        confirmLabel="Confirmar montagem"
+        onClose={() => setIsPizzaBuilderOpen(false)}
+        onConfirm={(sel) => {
+          setLastBuiltPizza(sel);
+          toast.success(`Pizza montada: ${formatBRL(sel.preco_total)}`);
+        }}
+      />
     </div>
   );
 };
