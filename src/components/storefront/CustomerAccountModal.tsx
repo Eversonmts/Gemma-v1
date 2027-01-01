@@ -28,13 +28,21 @@ import {
   CustomerAddress,
   CustomerOrder,
   deleteCustomerAddress,
+  deleteScopedSecondaryAddress,
   fetchCustomerOrders,
   getCustomerInitials,
   getPaymentMethodLabel,
   getPaymentStatusLabel,
   isWeakClientPin,
+  mergeCustomerAddresses,
+  promoteScopedAddressToPrimary,
+  readCachedStoreSession,
+  readScopedCustomerAddresses,
+  resolveCustomerAddressKey,
   saveCustomerAddress,
   saveCustomerPreferences,
+  saveScopedPrimaryAddress,
+  saveScopedSecondaryAddress,
   setPrimaryCustomerAddress,
 } from '../../lib/customerAccountApi';
 import {
@@ -122,6 +130,23 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   const [addrPrincipal, setAddrPrincipal] = useState(false);
   const [savingAddr, setSavingAddr] = useState(false);
   const [busyAddrId, setBusyAddrId] = useState<string | null>(null);
+  const [addressSyncTick, setAddressSyncTick] = useState(0);
+
+  const clienteAddressKey = useMemo(
+    () => resolveCustomerAddressKey(account.telefone, account.cliente_id || account.id),
+    [account.telefone, account.cliente_id, account.id]
+  );
+
+  const displayedAddresses = useMemo(() => {
+    const cachedSession = readCachedStoreSession(empresaSlug);
+    const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+    const sessionMatchesCustomer =
+      cachedSession &&
+      resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) ===
+        clienteAddressKey;
+    const fallbackPrimary = sessionMatchesCustomer ? cachedSession?.endereco || null : null;
+    return mergeCustomerAddresses(account.enderecos || [], fallbackPrimary, scoped);
+  }, [empresaSlug, clienteAddressKey, account.enderecos, addressSyncTick]);
 
   // Pedidos
   const [orders, setOrders] = useState<CustomerOrder[]>(() => initialOrders || []);
@@ -292,13 +317,13 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
     setAddrEstado('PR');
     setAddrReferencia('');
     setAddrObs('');
-    setAddrPrincipal(account.enderecos.length === 0);
+    setAddrPrincipal(displayedAddresses.length === 0);
     setShowAddressForm(true);
   };
 
   const openEditAddressForm = (addr: CustomerAddress) => {
     setEditingAddress(addr);
-    setAddrApelido(addr.apelido || '');
+    setAddrApelido(addr.apelido || (addr.principal ? 'Endereço principal' : ''));
     setAddrCep(addr.cep ? formatCepMask(addr.cep) : '');
     setAddrRua(addr.endereco);
     setAddrNumero(addr.numero);
@@ -320,9 +345,9 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
     }
     setSavingAddr(true);
     try {
-      const res = await saveCustomerAddress(empresaSlug, {
+      const payload = {
         id: editingAddress?.id || null,
-        apelido: addrApelido,
+        apelido: addrApelido.trim() || (addrPrincipal ? 'Endereço principal' : 'Endereço alternativo'),
         cep: addrCep,
         endereco: addrRua,
         numero: addrNumero,
@@ -333,14 +358,63 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
         ponto_referencia: addrReferencia,
         observacoes: addrObs,
         principal: addrPrincipal,
-      });
-      if (!res.ok || !res.data) {
-        toast.error(res.error || 'Não foi possível salvar o endereço.');
+      };
+
+      const isLocalOnlyId =
+        Boolean(editingAddress?.id) &&
+        (editingAddress!.id.startsWith('primary-') || editingAddress!.id.startsWith('sec-'));
+
+      // Sempre mantém o principal intacto ao criar/editar endereço secundário
+      if (!addrPrincipal) {
+        if (!isLocalOnlyId && editingAddress?.id) {
+          const res = await saveCustomerAddress(empresaSlug, payload);
+          if (res.ok && res.data) {
+            setAddressSyncTick((t) => t + 1);
+            onAccountChange(res.data);
+            setShowAddressForm(false);
+            toast.success('Endereço secundário atualizado!');
+            return;
+          }
+        }
+        saveScopedSecondaryAddress(empresaSlug, clienteAddressKey, payload);
+        const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+        const cachedSession = readCachedStoreSession(empresaSlug);
+        const merged = mergeCustomerAddresses(
+          account.enderecos || [],
+          cachedSession?.endereco || null,
+          scoped
+        );
+        setAddressSyncTick((t) => t + 1);
+        onAccountChange({ ...account, enderecos: merged });
+        setShowAddressForm(false);
+        toast.success(
+          editingAddress
+            ? 'Endereço secundário atualizado!'
+            : 'Endereço secundário salvo! Seu principal permanece intacto.'
+        );
         return;
       }
-      onAccountChange(res.data);
+
+      // Atualização/criação de endereço principal
+      if (!isLocalOnlyId) {
+        const res = await saveCustomerAddress(empresaSlug, payload);
+        if (res.ok && res.data) {
+          saveScopedPrimaryAddress(empresaSlug, clienteAddressKey, payload);
+          setAddressSyncTick((t) => t + 1);
+          onAccountChange(res.data);
+          setShowAddressForm(false);
+          toast.success(editingAddress ? 'Endereço principal atualizado!' : 'Endereço principal salvo!');
+          return;
+        }
+      }
+
+      saveScopedPrimaryAddress(empresaSlug, clienteAddressKey, payload);
+      const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+      const merged = mergeCustomerAddresses(account.enderecos || [], null, scoped);
+      setAddressSyncTick((t) => t + 1);
+      onAccountChange({ ...account, enderecos: merged });
       setShowAddressForm(false);
-      toast.success(editingAddress ? 'Endereço atualizado!' : 'Endereço adicionado!');
+      toast.success('Endereço principal atualizado!');
     } finally {
       setSavingAddr(false);
     }
@@ -349,12 +423,30 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   const handleSetPrimary = async (id: string) => {
     setBusyAddrId(id);
     try {
-      const res = await setPrimaryCustomerAddress(empresaSlug, id);
-      if (!res.ok || !res.data) {
-        toast.error(res.error || 'Não foi possível definir como principal.');
-        return;
+      const isLocalOnlyId = id.startsWith('primary-') || id.startsWith('sec-');
+      if (!isLocalOnlyId) {
+        const res = await setPrimaryCustomerAddress(empresaSlug, id);
+        if (res.ok && res.data) {
+          const promoted = res.data.enderecos.find((a) => a.id === id);
+          if (promoted) {
+            saveScopedPrimaryAddress(empresaSlug, clienteAddressKey, promoted);
+          }
+          setAddressSyncTick((t) => t + 1);
+          onAccountChange(res.data);
+          toast.success('Endereço principal atualizado!');
+          return;
+        }
       }
-      onAccountChange(res.data);
+      const currentPrimary = displayedAddresses.find((a) => a.principal) || null;
+      const nextScoped = promoteScopedAddressToPrimary(
+        empresaSlug,
+        clienteAddressKey,
+        id,
+        currentPrimary
+      );
+      const merged = mergeCustomerAddresses(account.enderecos || [], null, nextScoped);
+      setAddressSyncTick((t) => t + 1);
+      onAccountChange({ ...account, enderecos: merged });
       toast.success('Endereço principal atualizado!');
     } finally {
       setBusyAddrId(null);
@@ -364,11 +456,27 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   const handleDeleteAddress = async (id: string) => {
     setBusyAddrId(id);
     try {
+      if (id.startsWith('sec-')) {
+        deleteScopedSecondaryAddress(empresaSlug, clienteAddressKey, id);
+        const scoped = readScopedCustomerAddresses(empresaSlug, clienteAddressKey);
+        const cachedSession = readCachedStoreSession(empresaSlug);
+        const merged = mergeCustomerAddresses(
+          account.enderecos || [],
+          cachedSession?.endereco || null,
+          scoped
+        );
+        setAddressSyncTick((t) => t + 1);
+        onAccountChange({ ...account, enderecos: merged });
+        toast.success('Endereço secundário removido.');
+        return;
+      }
+
       const res = await deleteCustomerAddress(empresaSlug, id);
       if (!res.ok || !res.data) {
         toast.error(res.error || 'Não foi possível remover o endereço.');
         return;
       }
+      setAddressSyncTick((t) => t + 1);
       onAccountChange(res.data);
       toast.success('Endereço removido.');
     } finally {
@@ -711,7 +819,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                       type="text"
                       value={addrApelido}
                       onChange={(e) => setAddrApelido(e.target.value)}
-                      placeholder="Casa, Trabalho..."
+                      placeholder="Ex.: Casa da tia, Trabalho..."
                       className="w-full h-10 px-3 rounded-xl bg-[#FAF8F5] border border-[#DDD6C9] text-sm outline-none focus:bg-white focus:border-[#1F2421]"
                     />
                   </div>
@@ -848,14 +956,21 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                   />
                 </div>
 
-                <label className="flex items-center gap-2 text-xs font-bold text-[#1F2421] cursor-pointer select-none">
+                <label className="flex items-start gap-2 text-xs font-bold text-[#1F2421] cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={addrPrincipal}
                     onChange={(e) => setAddrPrincipal(e.target.checked)}
-                    className="w-4 h-4 rounded accent-[#166534]"
+                    className="w-4 h-4 mt-0.5 rounded accent-[#166534]"
                   />
-                  <span>Definir como endereço principal</span>
+                  <span>
+                    Definir como endereço principal
+                    {!addrPrincipal && displayedAddresses.length > 0 && (
+                      <span className="block text-[11px] font-normal text-[#5C645E]">
+                        Será salvo como endereço secundário, mantendo seu endereço principal intacto.
+                      </span>
+                    )}
+                  </span>
                 </label>
 
                 <div className="flex items-center gap-2 pt-1">
@@ -877,7 +992,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                   </button>
                 </div>
               </form>
-            ) : account.enderecos.length === 0 ? (
+            ) : displayedAddresses.length === 0 ? (
               <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 text-center space-y-3">
                 <MapPin className="w-7 h-7 text-[#8C938E] mx-auto" />
                 <p className="text-sm font-extrabold text-[#1F2421]">
@@ -889,9 +1004,10 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {account.enderecos.map((addr) => {
+                {displayedAddresses.map((addr) => {
                   const full = formatClientFullAddress(addr);
                   const busy = busyAddrId === addr.id;
+                  const canRemove = !addr.principal || displayedAddresses.length > 1;
                   return (
                     <article
                       key={addr.id}
@@ -903,12 +1019,16 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                         <div className="space-y-0.5 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="text-xs font-extrabold text-[#1F2421]">
-                              {addr.apelido || 'Endereço'}
+                              {addr.apelido || (addr.principal ? 'Endereço principal' : 'Endereço alternativo')}
                             </p>
-                            {addr.principal && (
+                            {addr.principal ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
                                 <Check className="w-3 h-3" />
-                                Principal
+                                Endereço principal
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF8F5] text-[#5C645E] border border-[#DDD6C9]">
+                                Secundário
                               </span>
                             )}
                           </div>
@@ -947,15 +1067,17 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                           <Pencil className="w-3 h-3" />
                           <span>Editar</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDeleteAddress(addr.id)}
-                          className="h-8 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 text-[11px] font-bold text-rose-700 inline-flex items-center gap-1 cursor-pointer hover:bg-rose-100 disabled:opacity-50"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Remover</span>
-                        </button>
+                        {canRemove && !addr.id.startsWith('primary-') && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteAddress(addr.id)}
+                            className="h-8 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 text-[11px] font-bold text-rose-700 inline-flex items-center gap-1 cursor-pointer hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remover</span>
+                          </button>
+                        )}
                       </div>
                     </article>
                   );

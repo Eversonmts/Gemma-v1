@@ -224,7 +224,14 @@ export function buildAccountSnapshotFromSession(
     pref_atualizacoes_pedido: true,
     pref_atualizacoes_pedido_em: null,
     cadastrado_em: null,
-    enderecos: session.endereco ? [session.endereco] : [],
+    enderecos: mergeCustomerAddresses(
+      session.endereco ? [session.endereco] : [],
+      session.endereco || null,
+      readScopedCustomerAddresses(
+        session.empresaSlug,
+        resolveCustomerAddressKey(session.telefone, session.clienteId)
+      )
+    ),
   };
 }
 
@@ -1101,3 +1108,325 @@ export function getCustomerInitials(name: string | null | undefined): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 }
+
+// =============================================================================
+// Endereços sincronizados (principal + secundários) isolados por loja e cliente
+// =============================================================================
+
+const SCOPED_ADDRESSES_PREFIX = 'lojacq_customer_addresses:';
+
+export interface ScopedCustomerAddressesState {
+  primaryOverride: CustomerAddress | null;
+  secondary: CustomerAddress[];
+}
+
+export function resolveCustomerAddressKey(
+  telefone?: string | null,
+  clienteId?: string | null
+): string {
+  const phone = normalizeBrazilianWhatsApp(telefone || '');
+  if (phone.length >= 10) return `tel_${phone}`;
+  const cid = String(clienteId || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (cid) return `id_${cid}`;
+  return '';
+}
+
+function getScopedAddressesStorageKey(empresaSlug: string, clienteKey: string): string {
+  return `${SCOPED_ADDRESSES_PREFIX}${normalizeSlug(empresaSlug)}:${clienteKey}`;
+}
+
+export function readScopedCustomerAddresses(
+  empresaSlug: string,
+  clienteKey: string
+): ScopedCustomerAddressesState {
+  if (typeof window === 'undefined' || !empresaSlug || !clienteKey) {
+    return { primaryOverride: null, secondary: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(
+      getScopedAddressesStorageKey(empresaSlug, clienteKey)
+    );
+    if (!raw) return { primaryOverride: null, secondary: [] };
+    const parsed = JSON.parse(raw) as Partial<ScopedCustomerAddressesState>;
+    const primaryOverride =
+      parsed?.primaryOverride && typeof parsed.primaryOverride === 'object'
+        ? {
+            ...normalizeAddress(parsed.primaryOverride),
+            id: String(parsed.primaryOverride.id || 'primary-local'),
+            apelido: parsed.primaryOverride.apelido || 'Endereço principal',
+            principal: true,
+          }
+        : null;
+    const secondary = Array.isArray(parsed?.secondary)
+      ? parsed.secondary
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            ...normalizeAddress(item),
+            id: String(item.id || `sec-${Date.now()}`),
+            principal: false,
+          }))
+          .filter((item) => Boolean(item.endereco.trim() || item.bairro.trim() || item.cidade.trim()))
+      : [];
+    return { primaryOverride, secondary };
+  } catch {
+    return { primaryOverride: null, secondary: [] };
+  }
+}
+
+function writeScopedCustomerAddresses(
+  empresaSlug: string,
+  clienteKey: string,
+  state: ScopedCustomerAddressesState
+): void {
+  if (typeof window === 'undefined' || !empresaSlug || !clienteKey) return;
+  try {
+    window.localStorage.setItem(
+      getScopedAddressesStorageKey(empresaSlug, clienteKey),
+      JSON.stringify(state)
+    );
+  } catch {
+    // ignora erro de storage
+  }
+}
+
+export function hasAddressContent(addr?: Partial<CustomerAddress> | null): boolean {
+  if (!addr) return false;
+  return Boolean(
+    String(addr.endereco || '').trim() ||
+      String(addr.bairro || '').trim() ||
+      String(addr.cidade || '').trim()
+  );
+}
+
+function addressFingerprint(addr: Partial<CustomerAddress>): string {
+  const norm = (s: unknown) =>
+    String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  return [
+    norm(addr.endereco),
+    norm(addr.numero),
+    norm(addr.bairro),
+    norm(addr.cidade),
+  ].join('|');
+}
+
+export function mergeCustomerAddresses(
+  dbAddresses: CustomerAddress[],
+  fallbackPrimary?: CustomerAddress | null,
+  scoped?: ScopedCustomerAddressesState | null
+): CustomerAddress[] {
+  const validDb = Array.isArray(dbAddresses)
+    ? dbAddresses.filter((a) => hasAddressContent(a))
+    : [];
+  const dbPrimary = validDb.find((a) => a.principal) || validDb[0] || null;
+  const dbSecondary = validDb.filter((a) => a !== dbPrimary);
+
+  let primary: CustomerAddress | null = null;
+  if (scoped?.primaryOverride && hasAddressContent(scoped.primaryOverride)) {
+    primary = {
+      ...scoped.primaryOverride,
+      id: scoped.primaryOverride.id || dbPrimary?.id || 'primary-local',
+      apelido: scoped.primaryOverride.apelido?.trim() || 'Endereço principal',
+      principal: true,
+    };
+  } else if (dbPrimary) {
+    primary = {
+      ...dbPrimary,
+      apelido: dbPrimary.apelido?.trim() || 'Endereço principal',
+      principal: true,
+    };
+  } else if (fallbackPrimary && hasAddressContent(fallbackPrimary)) {
+    primary = {
+      ...fallbackPrimary,
+      id: fallbackPrimary.id || 'primary-registered',
+      apelido: fallbackPrimary.apelido?.trim() || 'Endereço principal',
+      principal: true,
+    };
+  }
+
+  const result: CustomerAddress[] = [];
+  const seenIds = new Set<string>();
+  const seenPrints = new Set<string>();
+
+  if (primary) {
+    result.push(primary);
+    seenIds.add(primary.id);
+    seenPrints.add(addressFingerprint(primary));
+  }
+
+  for (const addr of dbSecondary) {
+    const fp = addressFingerprint(addr);
+    if (seenIds.has(addr.id) || (fp !== '|||' && seenPrints.has(fp))) continue;
+    result.push({ ...addr, principal: false });
+    seenIds.add(addr.id);
+    seenPrints.add(fp);
+  }
+
+  if (scoped?.secondary && scoped.secondary.length > 0) {
+    for (const addr of scoped.secondary) {
+      if (!hasAddressContent(addr)) continue;
+      const fp = addressFingerprint(addr);
+      if (seenIds.has(addr.id) || (fp !== '|||' && seenPrints.has(fp))) continue;
+      result.push({
+        ...addr,
+        apelido: addr.apelido?.trim() || 'Endereço alternativo',
+        principal: false,
+      });
+      seenIds.add(addr.id);
+      seenPrints.add(fp);
+    }
+  }
+
+  return result;
+}
+
+export function saveScopedPrimaryAddress(
+  empresaSlug: string,
+  clienteKey: string,
+  input: SaveCustomerAddressInput
+): CustomerAddress {
+  const current = readScopedCustomerAddresses(empresaSlug, clienteKey);
+  const nextPrimary: CustomerAddress = {
+    id: input.id?.trim() || current.primaryOverride?.id || 'primary-local',
+    apelido: input.apelido?.trim() || 'Endereço principal',
+    cep: input.cep?.trim() || null,
+    endereco: input.endereco.trim(),
+    numero: input.numero.trim(),
+    complemento: input.complemento?.trim() || null,
+    bairro: input.bairro.trim(),
+    cidade: input.cidade.trim(),
+    estado: input.estado?.trim().toUpperCase().slice(0, 2) || null,
+    ponto_referencia: input.ponto_referencia?.trim() || null,
+    observacoes: input.observacoes?.trim() || null,
+    principal: true,
+    updated_at: new Date().toISOString(),
+  };
+
+  writeScopedCustomerAddresses(empresaSlug, clienteKey, {
+    ...current,
+    primaryOverride: nextPrimary,
+  });
+
+  // Atualiza também o snapshot de endereço na sessão isolada da mesma loja (sem disparar loop)
+  const session = readStoredSession(empresaSlug);
+  if (session) {
+    const sessionKey = resolveCustomerAddressKey(session.telefone, session.clienteId);
+    if (sessionKey && sessionKey === clienteKey) {
+      writeStoredSession({ ...session, endereco: nextPrimary }, false);
+    }
+  }
+
+  return nextPrimary;
+}
+
+export function saveScopedSecondaryAddress(
+  empresaSlug: string,
+  clienteKey: string,
+  input: SaveCustomerAddressInput
+): CustomerAddress {
+  const current = readScopedCustomerAddresses(empresaSlug, clienteKey);
+  const targetId =
+    input.id?.trim() ||
+    `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const nextAddr: CustomerAddress = {
+    id: targetId,
+    apelido: input.apelido?.trim() || 'Endereço alternativo',
+    cep: input.cep?.trim() || null,
+    endereco: input.endereco.trim(),
+    numero: input.numero.trim(),
+    complemento: input.complemento?.trim() || null,
+    bairro: input.bairro.trim(),
+    cidade: input.cidade.trim(),
+    estado: input.estado?.trim().toUpperCase().slice(0, 2) || null,
+    ponto_referencia: input.ponto_referencia?.trim() || null,
+    observacoes: input.observacoes?.trim() || null,
+    principal: false,
+    updated_at: new Date().toISOString(),
+  };
+
+  const existsIdx = current.secondary.findIndex((a) => a.id === targetId);
+  const nextList = [...current.secondary];
+  if (existsIdx >= 0) {
+    nextList[existsIdx] = nextAddr;
+  } else {
+    nextList.push(nextAddr);
+  }
+
+  writeScopedCustomerAddresses(empresaSlug, clienteKey, {
+    ...current,
+    secondary: nextList,
+  });
+
+  return nextAddr;
+}
+
+export function deleteScopedSecondaryAddress(
+  empresaSlug: string,
+  clienteKey: string,
+  addressId: string
+): void {
+  const current = readScopedCustomerAddresses(empresaSlug, clienteKey);
+  const nextList = current.secondary.filter((a) => a.id !== addressId);
+  writeScopedCustomerAddresses(empresaSlug, clienteKey, {
+    ...current,
+    secondary: nextList,
+  });
+}
+
+export function promoteScopedAddressToPrimary(
+  empresaSlug: string,
+  clienteKey: string,
+  secondaryId: string,
+  currentPrimary: CustomerAddress | null
+): ScopedCustomerAddressesState {
+  const current = readScopedCustomerAddresses(empresaSlug, clienteKey);
+  const target = current.secondary.find((a) => a.id === secondaryId);
+  if (!target) return current;
+
+  const remaining = current.secondary.filter((a) => a.id !== secondaryId);
+  if (currentPrimary && hasAddressContent(currentPrimary)) {
+    const prevFp = addressFingerprint(currentPrimary);
+    const alreadyInList = remaining.some((a) => addressFingerprint(a) === prevFp);
+    if (!alreadyInList) {
+      remaining.push({
+        ...currentPrimary,
+        id: currentPrimary.id.startsWith('primary-')
+          ? `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          : currentPrimary.id,
+        apelido:
+          currentPrimary.apelido && currentPrimary.apelido !== 'Endereço principal'
+            ? currentPrimary.apelido
+            : 'Endereço anterior',
+        principal: false,
+      });
+    }
+  }
+
+  const nextPrimary: CustomerAddress = {
+    ...target,
+    apelido: target.apelido?.trim() || 'Endereço principal',
+    principal: true,
+    updated_at: new Date().toISOString(),
+  };
+
+  const nextState: ScopedCustomerAddressesState = {
+    primaryOverride: nextPrimary,
+    secondary: remaining,
+  };
+  writeScopedCustomerAddresses(empresaSlug, clienteKey, nextState);
+
+  const session = readStoredSession(empresaSlug);
+  if (session) {
+    const sessionKey = resolveCustomerAddressKey(session.telefone, session.clienteId);
+    if (sessionKey && sessionKey === clienteKey) {
+      writeStoredSession({ ...session, endereco: nextPrimary }, false);
+    }
+  }
+
+  return nextState;
+}
+

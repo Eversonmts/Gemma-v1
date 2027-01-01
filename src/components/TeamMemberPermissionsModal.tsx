@@ -8,6 +8,12 @@ import {
   readExtendedMemberMeta,
   writeExtendedMemberMeta,
 } from '../lib/permissions';
+import {
+  isSafeMediaUrl,
+  readSellerHeaderOverride,
+  slugifySellerName,
+  writeSellerHeaderOverride,
+} from '../lib/publicChatApi';
 import { TeamRole, UsuarioEquipe } from '../types/gema';
 import { ModalShell } from './ui/Modal';
 import { Button } from './ui/Button';
@@ -114,6 +120,9 @@ export const TeamMemberPermissionsModal: React.FC<TeamMemberPermissionsModalProp
   const [telefone, setTelefone] = useState('');
   const [perfil, setPerfil] = useState<TeamRole>('vendedor');
   const [ativo, setAtivo] = useState(true);
+  const [quickHeaderNome, setQuickHeaderNome] = useState('');
+  const [quickHeaderTitulo, setQuickHeaderTitulo] = useState('Atendimento Oficial');
+  const [quickHeaderAvatar, setQuickHeaderAvatar] = useState('');
 
   // Permissões (all Etapa 2 switches)
   const [perms, setPerms] = useState<PermFormState>({
@@ -151,6 +160,13 @@ export const TeamMemberPermissionsModal: React.FC<TeamMemberPermissionsModalProp
     const ext = readExtendedMemberMeta(member.id);
     const rawMember = member as unknown as Record<string, unknown>;
     setTelefone(String(rawMember.telefone ?? ext.telefone ?? ''));
+    const sellerSlugKey = String(
+      rawMember.slug_loja || rawMember.slug || slugifySellerName(member.nome || '') || ''
+    );
+    const headerOverride = readSellerHeaderOverride([member.id, sellerSlugKey]);
+    setQuickHeaderNome(headerOverride.nome_exibicao || member.nome || '');
+    setQuickHeaderTitulo(headerOverride.titulo_atendimento || 'Atendimento Oficial');
+    setQuickHeaderAvatar(headerOverride.avatar_url || '');
 
     const isAdminRole = role === 'admin';
     const pickBool = (
@@ -258,6 +274,12 @@ export const TeamMemberPermissionsModal: React.FC<TeamMemberPermissionsModalProp
       setSubTab('dados');
       return;
     }
+    const cleanQuickAvatar = quickHeaderAvatar.trim();
+    if (cleanQuickAvatar && !isSafeMediaUrl(cleanQuickAvatar)) {
+      toast.error('Use uma URL de foto válida começando com https://, http:// ou /');
+      setSubTab('dados');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -296,6 +318,22 @@ export const TeamMemberPermissionsModal: React.FC<TeamMemberPermissionsModalProp
         toast.error(msg);
         return;
       }
+
+      const rawMemberObj = member as unknown as Record<string, unknown>;
+      const sellerSlugKey = String(
+        rawMemberObj.slug_loja ||
+          rawMemberObj.slug ||
+          slugifySellerName(cleanNome) ||
+          ''
+      );
+      writeSellerHeaderOverride(
+        [member.id, sellerSlugKey],
+        {
+          nome_exibicao: quickHeaderNome.trim() || cleanNome,
+          titulo_atendimento: quickHeaderTitulo.trim() || 'Atendimento Oficial',
+          avatar_url: cleanQuickAvatar || null,
+        }
+      );
 
       // 2. All Etapa 2 extended permission columns in public.usuarios_equipe
       const extendedPayload: Record<string, unknown> = {
@@ -575,6 +613,55 @@ export const TeamMemberPermissionsModal: React.FC<TeamMemberPermissionsModalProp
                   onChange={(e) => setTelefone(e.target.value)}
                   placeholder="(41) 99999-9999"
                   className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-sm text-ink outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-surface-2/70 border border-border space-y-2.5">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-primary">
+                  Cabeçalho no Link de Pedidos Rápidos
+                </p>
+                <p className="text-[11px] text-muted">
+                  Personaliza foto, título e nome exibidos no topo quando o cliente abre o link deste atendente.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Nome exibido
+                  </label>
+                  <input
+                    type="text"
+                    value={quickHeaderNome}
+                    onChange={(e) => setQuickHeaderNome(e.target.value)}
+                    placeholder="Nome do vendedor/atendente"
+                    className="w-full h-9 px-3 rounded-xl bg-surface border border-border text-xs text-ink outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Título (ex.: Atendimento Oficial)
+                  </label>
+                  <input
+                    type="text"
+                    value={quickHeaderTitulo}
+                    onChange={(e) => setQuickHeaderTitulo(e.target.value)}
+                    placeholder="Atendimento Oficial"
+                    className="w-full h-9 px-3 rounded-xl bg-surface border border-border text-xs text-ink outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                  URL da Foto / Avatar (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={quickHeaderAvatar}
+                  onChange={(e) => setQuickHeaderAvatar(e.target.value)}
+                  placeholder="https://... (ou caminho relativo /...)"
+                  className="w-full h-9 px-3 rounded-xl bg-surface border border-border text-xs text-ink outline-none focus:border-primary"
                 />
               </div>
             </div>

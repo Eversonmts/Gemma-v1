@@ -75,14 +75,18 @@ import {
 import {
   buildAccountSnapshotFromSession,
   CustomerAccount,
+  CustomerAddress,
   CustomerOrder,
   fetchCustomerAccount,
   getCustomerInitials,
   getCustomerSession,
   hydrateStoreSessionFromToken,
   isOrderActiveStatus,
+  mergeCustomerAddresses,
   onCustomerAuthStateChange,
   readCachedStoreSession,
+  readScopedCustomerAddresses,
+  resolveCustomerAddressKey,
   signOutCustomerAccount,
 } from '../lib/customerAccountApi';
 import {
@@ -300,6 +304,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [cep, setCep] = useState('');
   const [pontoReferencia, setPontoReferencia] = useState('');
   const [observacaoCliente, setObservacaoCliente] = useState('');
+  const [selectedCheckoutAddressId, setSelectedCheckoutAddressId] = useState<string>('');
   const [formaPagamento, setFormaPagamento] = useState<InformativePayment>('pix');
 
   const [submitting, setSubmitting] = useState(false);
@@ -369,21 +374,38 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   }, [sellerSlug, isResellerMode, empresaId, empresaSlug]);
 
   const applyCustomerAccountToForm = (account: CustomerAccount) => {
-    setCustomerAccount(account);
+    const addrKey = resolveCustomerAddressKey(account.telefone, account.cliente_id || account.id);
+    const cachedSession = readCachedStoreSession(empresaSlug);
+    const scoped = readScopedCustomerAddresses(empresaSlug, addrKey);
+    const sessionMatches =
+      cachedSession &&
+      resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) === addrKey;
+    const mergedAddresses = mergeCustomerAddresses(
+      account.enderecos || [],
+      sessionMatches ? cachedSession?.endereco || null : null,
+      scoped
+    );
+    const syncedAccount: CustomerAccount = {
+      ...account,
+      enderecos: mergedAddresses,
+    };
+    setCustomerAccount(syncedAccount);
     const primaryAddress =
-      account.enderecos.find((a) => a.principal) || account.enderecos[0] || null;
+      mergedAddresses.find((a) => a.principal) || mergedAddresses[0] || null;
     const phoneDigits = normalizeBrazilianWhatsApp(account.telefone);
     setIdentifiedPhone(phoneDigits);
     setLookupPhoneInput(formatBrazilianWhatsAppMask(phoneDigits));
     if (account.nome) setNome(account.nome);
     if (phoneDigits) setTelefone(formatBrazilianWhatsAppMask(phoneDigits));
     if (primaryAddress) {
+      setSelectedCheckoutAddressId(primaryAddress.id);
       setEndereco(primaryAddress.endereco || '');
       setNumero(primaryAddress.numero || '');
       setBairro(primaryAddress.bairro || '');
       if (primaryAddress.cidade) {
         setCidade(primaryAddress.cidade);
         setEstado(primaryAddress.estado || inferUfFromCity(primaryAddress.cidade) || '');
+        setIsOtherCity(false);
       }
       if (primaryAddress.cep) setCep(formatCepMask(primaryAddress.cep));
       if (primaryAddress.ponto_referencia) {
@@ -403,6 +425,50 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       ponto_referencia: primaryAddress?.ponto_referencia || '',
       observacoes: primaryAddress?.observacoes || '',
     });
+  };
+
+  const checkoutAddresses = useMemo<CustomerAddress[]>(() => {
+    if (!customerAccount) return [];
+    const addrKey = resolveCustomerAddressKey(
+      customerAccount.telefone,
+      customerAccount.cliente_id || customerAccount.id
+    );
+    const cachedSession = readCachedStoreSession(empresaSlug);
+    const scoped = readScopedCustomerAddresses(empresaSlug, addrKey);
+    const sessionMatches =
+      cachedSession &&
+      resolveCustomerAddressKey(cachedSession.telefone, cachedSession.clienteId) === addrKey;
+    return mergeCustomerAddresses(
+      customerAccount.enderecos || [],
+      sessionMatches ? cachedSession?.endereco || null : null,
+      scoped
+    );
+  }, [customerAccount, empresaSlug]);
+
+  const handleSelectCheckoutAddress = (target: CustomerAddress | 'temp') => {
+    if (target === 'temp') {
+      setSelectedCheckoutAddressId('__temp__');
+      setEndereco('');
+      setNumero('');
+      setBairro('');
+      setCidade('');
+      setIsOtherCity(false);
+      setCep('');
+      setPontoReferencia('');
+      return;
+    }
+    setSelectedCheckoutAddressId(target.id);
+    setEndereco(target.endereco || '');
+    setNumero(target.numero || '');
+    setBairro(target.bairro || '');
+    setCidade(target.cidade || '');
+    setIsOtherCity(false);
+    setEstado(target.estado || inferUfFromCity(target.cidade) || '');
+    setCep(target.cep ? formatCepMask(target.cep) : '');
+    setPontoReferencia(target.ponto_referencia || '');
+    if (target.observacoes) {
+      setObservacaoCliente(target.observacoes);
+    }
   };
 
   // Restaura somente a sessão local da loja atual (isolada por empresaSlug).
@@ -985,15 +1051,24 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       saveStorefrontPhone(empresaSlug, savedPhone);
       setIdentifiedPhone(savedPhone);
       setLookupPhoneInput(formatBrazilianWhatsAppMask(savedPhone));
-      setIdentifiedClient({
-        nome: nome.trim(),
-        telefone: savedPhone,
-        endereco: endereco.trim(),
-        numero: numero.trim(),
-        bairro: bairro.trim(),
-        cidade: cidade.trim(),
-        estado: finalUf,
-      });
+      // Mantém o endereço principal intacto quando o pedido usou endereço secundário ou temporário
+      const usedAlternateAddress =
+        checkoutAddresses.length > 0 &&
+        (selectedCheckoutAddressId === '__temp__' ||
+          checkoutAddresses.some(
+            (a) => a.id === selectedCheckoutAddressId && !a.principal
+          ));
+      if (!usedAlternateAddress) {
+        setIdentifiedClient({
+          nome: nome.trim(),
+          telefone: savedPhone,
+          endereco: endereco.trim(),
+          numero: numero.trim(),
+          bairro: bairro.trim(),
+          cidade: cidade.trim(),
+          estado: finalUf,
+        });
+      }
 
       setConfirmation({
         pedidoId: res.data.pedidoId,
@@ -2155,6 +2230,51 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         <MapPin className="w-3.5 h-3.5 text-[#166534]" />
                         <span>2. Seus Dados para Entrega</span>
                       </h3>
+
+                      {checkoutAddresses.length > 0 && (
+                        <div className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#1F2421]">
+                              Escolha o endereço desta entrega
+                            </span>
+                            <span className="text-[10px] font-semibold text-[#5C645E]">
+                              Não altera seu principal
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {checkoutAddresses.map((addr) => {
+                              const isSelected = selectedCheckoutAddressId === addr.id;
+                              return (
+                                <button
+                                  key={addr.id}
+                                  type="button"
+                                  onClick={() => handleSelectCheckoutAddress(addr)}
+                                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-[#166534] text-white border-[#166534]'
+                                      : 'bg-white border-[#DDD6C9] text-[#1F2421] hover:border-[#166534]'
+                                  }`}
+                                >
+                                  {addr.principal
+                                    ? `Principal${addr.apelido && addr.apelido !== 'Endereço principal' ? ` · ${addr.apelido}` : ''}`
+                                    : addr.apelido || 'Endereço secundário'}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => handleSelectCheckoutAddress('temp')}
+                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
+                                selectedCheckoutAddressId === '__temp__'
+                                  ? 'bg-[#166534] text-white border-[#166534]'
+                                  : 'bg-white border-dashed border-[#166534]/50 text-[#166534] hover:bg-[#ECFDF5]'
+                              }`}
+                            >
+                              + Outro endereço (só neste pedido)
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="space-y-1">
                         <label className="block text-[11px] font-bold text-[#5C645E]">

@@ -36,6 +36,7 @@ export interface WhatsAppTemplatesConfig {
 export interface ConfiguracaoAtendimentoIA {
   id: number;
   nome_atendente: string;
+  titulo_atendimento?: string | null;
   slogan?: string | null;
   foto_perfil_url?: string | null;
   telefone_contato?: string | null;
@@ -123,6 +124,32 @@ export interface SellerChatLinkItem {
   nome: string;
   slug: string;
   telefone?: string | null;
+  avatar_url?: string | null;
+  titulo_atendimento?: string | null;
+  nome_exibicao?: string | null;
+}
+
+export interface QuickOrderSellerHeaderOverride {
+  nome_exibicao?: string | null;
+  titulo_atendimento?: string | null;
+  avatar_url?: string | null;
+}
+
+export function isSafeMediaUrl(url?: string | null): boolean {
+  const clean = String(url || '').trim();
+  if (!clean) return false;
+  if (clean.startsWith('/') && !clean.startsWith('//')) return true;
+  try {
+    const parsed = new URL(clean);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeMediaUrl(url?: string | null): string | null {
+  const clean = String(url || '').trim();
+  return isSafeMediaUrl(clean) ? clean : null;
 }
 
 export interface PublicChatOrderPayload {
@@ -205,6 +232,7 @@ Obrigado pela preferência! Qualquer dúvida estamos à disposição.`,
 export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
   id: 1,
   nome_atendente: 'Atendimento Oficial',
+  titulo_atendimento: 'Atendimento Oficial',
   slogan: 'Pedidos rápidos, entrega ágil e atendimento direto',
   foto_perfil_url: null,
   telefone_contato: null,
@@ -225,10 +253,82 @@ export const DEFAULT_CHAT_CONFIG: ConfiguracaoAtendimentoIA = {
 const EXT_CHAT_CONFIG_STORAGE_KEY = 'gema_chat_config_ext_v2';
 
 interface ExtendedChatConfigCache {
+  titulo_atendimento?: string | null;
   slogan?: string | null;
   modelo_ia?: string | null;
   msg_whatsapp_proxima?: string;
   msg_whatsapp_aprovado?: string;
+}
+
+const SELLER_HEADER_OVERRIDE_PREFIX = 'lojacq_quickorder_seller_header:';
+
+function normalizeSellerOverrideKey(key?: string | null): string {
+  return String(key || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]/g, '');
+}
+
+function getScopedSellerHeaderStorageKey(
+  sellerKey: string,
+  empresaScope?: string | null
+): string {
+  return `${SELLER_HEADER_OVERRIDE_PREFIX}${getEmpresaCacheScope(empresaScope)}:${normalizeSellerOverrideKey(sellerKey)}`;
+}
+
+export function readSellerHeaderOverride(
+  sellerKeys: Array<string | null | undefined>,
+  empresaScope?: string | null
+): QuickOrderSellerHeaderOverride {
+  if (typeof window === 'undefined') return {};
+  for (const rawKey of sellerKeys) {
+    const cleanKey = normalizeSellerOverrideKey(rawKey);
+    if (!cleanKey) continue;
+    try {
+      const raw = window.localStorage.getItem(
+        getScopedSellerHeaderStorageKey(cleanKey, empresaScope)
+      );
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as QuickOrderSellerHeaderOverride;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          nome_exibicao: parsed.nome_exibicao?.trim() || null,
+          titulo_atendimento: parsed.titulo_atendimento?.trim() || null,
+          avatar_url: sanitizeMediaUrl(parsed.avatar_url),
+        };
+      }
+    } catch {
+      // ignora erro de leitura
+    }
+  }
+  return {};
+}
+
+export function writeSellerHeaderOverride(
+  sellerKeys: Array<string | null | undefined>,
+  override: QuickOrderSellerHeaderOverride,
+  empresaScope?: string | null
+): void {
+  if (typeof window === 'undefined') return;
+  const payload: QuickOrderSellerHeaderOverride = {
+    nome_exibicao: override.nome_exibicao?.trim() || null,
+    titulo_atendimento: override.titulo_atendimento?.trim() || null,
+    avatar_url: sanitizeMediaUrl(override.avatar_url),
+  };
+  for (const rawKey of sellerKeys) {
+    const cleanKey = normalizeSellerOverrideKey(rawKey);
+    if (!cleanKey) continue;
+    try {
+      window.localStorage.setItem(
+        getScopedSellerHeaderStorageKey(cleanKey, empresaScope),
+        JSON.stringify(payload)
+      );
+    } catch {
+      // ignora erro de storage
+    }
+  }
 }
 
 function getScopedChatConfigKey(empresaScope?: string | null): string {
@@ -286,11 +386,16 @@ export function slugifySellerName(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-function normalizeConfigRow(raw: Record<string, any> | null | undefined): ConfiguracaoAtendimentoIA {
-  const extCache = readExtendedConfigCache();
+function normalizeConfigRow(
+  raw: Record<string, any> | null | undefined,
+  empresaScope?: string | null
+): ConfiguracaoAtendimentoIA {
+  const extCache = readExtendedConfigCache(empresaScope);
   if (!raw) {
     return {
       ...DEFAULT_CHAT_CONFIG,
+      titulo_atendimento:
+        extCache.titulo_atendimento ?? DEFAULT_CHAT_CONFIG.titulo_atendimento,
       slogan: extCache.slogan ?? DEFAULT_CHAT_CONFIG.slogan,
       modelo_ia: extCache.modelo_ia ?? DEFAULT_CHAT_CONFIG.modelo_ia,
       msg_whatsapp_aprovado:
@@ -303,6 +408,13 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
     String(
       raw.telefone_contato || raw.whatsapp_loja || raw.telefone_loja || raw.whatsapp || ''
     ).trim() || null;
+  const rawTituloAtendimento =
+    raw.titulo_atendimento !== undefined && String(raw.titulo_atendimento || '').trim()
+      ? String(raw.titulo_atendimento).trim()
+      : extCache.titulo_atendimento !== undefined &&
+          String(extCache.titulo_atendimento || '').trim()
+        ? String(extCache.titulo_atendimento).trim()
+        : DEFAULT_CHAT_CONFIG.titulo_atendimento;
   const rawSlogan =
     raw.slogan !== undefined
       ? String(raw.slogan || '').trim() || null
@@ -323,9 +435,11 @@ function normalizeConfigRow(raw: Record<string, any> | null | undefined): Config
     id: Number(raw.id ?? 1) || 1,
     nome_atendente:
       String(raw.nome_atendente || '').trim() || DEFAULT_CHAT_CONFIG.nome_atendente,
+    titulo_atendimento: rawTituloAtendimento,
     slogan: rawSlogan,
-    foto_perfil_url:
-      String(raw.foto_perfil_url || raw.avatar_url || raw.logo_url || '').trim() || null,
+    foto_perfil_url: sanitizeMediaUrl(
+      String(raw.foto_perfil_url || raw.avatar_url || raw.logo_url || '').trim() || null
+    ),
     telefone_contato: phone,
     usar_ia_google: Boolean(raw.usar_ia_google),
     modelo_ia: rawModel,
@@ -390,10 +504,13 @@ export async function saveAdminChatConfig(
 ): Promise<PublicChatApiResult<ConfiguracaoAtendimentoIA>> {
   try {
     const cleanSlogan = input.slogan ? input.slogan.trim() : null;
+    const cleanTituloAtendimento =
+      input.titulo_atendimento?.trim() || DEFAULT_CHAT_CONFIG.titulo_atendimento || 'Atendimento Oficial';
     const cleanModel = input.modelo_ia?.trim() || DEFAULT_CHAT_CONFIG.modelo_ia || 'gemini-4-hydrogen';
 
     // Always cache extended fields locally so UI preserves them even if optional DB columns don't exist yet
     writeExtendedConfigCache({
+      titulo_atendimento: cleanTituloAtendimento,
       slogan: cleanSlogan,
       modelo_ia: cleanModel,
       ...(input.msg_whatsapp_aprovado !== undefined
@@ -1066,11 +1183,24 @@ export async function fetchSellersForChatLinks(): Promise<
         const explicitSlug = String(
           row.slug || row.slug_atendimento || row.codigo_vendedor || ''
         ).trim();
-        const fallbackSlug = slugifySellerName(String(row.nome || '')) || String(row.id);
+        const id = String(row.id);
+        const fallbackSlug = slugifySellerName(String(row.nome || '')) || id;
+        const slug = explicitSlug || fallbackSlug;
+        const override = readSellerHeaderOverride([id, slug]);
         return {
-          id: String(row.id),
+          id,
           nome: String(row.nome || 'Vendedor'),
-          slug: explicitSlug || fallbackSlug,
+          slug,
+          telefone: row.telefone ? String(row.telefone).trim() || null : null,
+          avatar_url: sanitizeMediaUrl(
+            override.avatar_url || row.avatar_url || row.foto_perfil_url || null
+          ),
+          titulo_atendimento:
+            override.titulo_atendimento ||
+            (row.titulo_atendimento ? String(row.titulo_atendimento).trim() : null),
+          nome_exibicao:
+            override.nome_exibicao ||
+            (row.nome_exibicao ? String(row.nome_exibicao).trim() : null),
         };
       }
     );
@@ -1194,7 +1324,8 @@ async function fetchDirectProdutosForStore(empresaId: string | null): Promise<{
 
 function matchSellerFromList(
   rawVendedores: any[],
-  atendimentoSlug?: string | null
+  atendimentoSlug?: string | null,
+  empresaScope?: string | null
 ): SellerChatLinkItem | null {
   const target = slugifySellerName(String(atendimentoSlug || '').trim());
   if (!target || target === 'loja') return null;
@@ -1203,12 +1334,23 @@ function matchSellerFromList(
     const byName = slugifySellerName(String(v?.nome || ''));
     const id = String(v?.id || '');
     if (explicit === target || byName === target || id === target) {
+      const slug = explicit || byName || id;
       const rawPhone = v?.telefone ?? v?.whatsapp ?? v?.celular ?? null;
+      const override = readSellerHeaderOverride([id, slug, target], empresaScope);
       return {
         id,
         nome: String(v?.nome || 'Vendedor'),
-        slug: explicit || byName || id,
+        slug,
         telefone: rawPhone ? String(rawPhone).trim() || null : null,
+        avatar_url: sanitizeMediaUrl(
+          override.avatar_url || v?.avatar_url || v?.foto_perfil_url || null
+        ),
+        titulo_atendimento:
+          override.titulo_atendimento ||
+          (v?.titulo_atendimento ? String(v.titulo_atendimento).trim() : null),
+        nome_exibicao:
+          override.nome_exibicao ||
+          (v?.nome_exibicao ? String(v.nome_exibicao).trim() : null),
       };
     }
   }
@@ -1257,23 +1399,30 @@ export async function fetchPublicChatContext(
       }
 
       const catalogo = mapProdutosToCatalogoChat(allProducts);
-      const seller = matchSellerFromList(rawVendedores, atendimentoSlug);
+      const seller = matchSellerFromList(
+        rawVendedores,
+        atendimentoSlug,
+        resolvedEmpresaId || activeSlug
+      );
 
       const taxas: TaxaEntregaBairro[] = sortTaxasEntrega(
         rawTaxas.map((t: any) => normalizeTaxaRow(t)).filter((t) => t.ativo !== false)
       );
 
-      const mergedConfig = normalizeConfigRow({
-        ...cfgRow,
-        nome_atendente:
-          cfgRow.nome_atendente ||
-          cfgRow.nome_loja ||
-          empRow.nome ||
-          DEFAULT_CHAT_CONFIG.nome_atendente,
-        foto_perfil_url: cfgRow.foto_perfil_url || cfgRow.logo_url || empRow.logo_url || null,
-        telefone_contato:
-          cfgRow.telefone_contato || cfgRow.whatsapp_contato || empRow.whatsapp_oficial || null,
-      });
+      const mergedConfig = normalizeConfigRow(
+        {
+          ...cfgRow,
+          nome_atendente:
+            cfgRow.nome_atendente ||
+            cfgRow.nome_loja ||
+            empRow.nome ||
+            DEFAULT_CHAT_CONFIG.nome_atendente,
+          foto_perfil_url: cfgRow.foto_perfil_url || cfgRow.logo_url || empRow.logo_url || null,
+          telefone_contato:
+            cfgRow.telefone_contato || cfgRow.whatsapp_contato || empRow.whatsapp_oficial || null,
+        },
+        resolvedEmpresaId || activeSlug
+      );
 
       return {
         ok: true,
@@ -1374,7 +1523,11 @@ export async function fetchPublicChatContext(
       }
       const sellerRes = await sellerQuery;
       if (!sellerRes.error && Array.isArray(sellerRes.data)) {
-        seller = matchSellerFromList(sellerRes.data, atendimentoSlug);
+        seller = matchSellerFromList(
+          sellerRes.data,
+          atendimentoSlug,
+          resolvedEmpresaId || activeSlug
+        );
       }
     }
 
@@ -1397,7 +1550,7 @@ export async function fetchPublicChatContext(
       ok: true,
       data: {
         empresaId: resolvedEmpresaId,
-        config: normalizeConfigRow(configRow),
+        config: normalizeConfigRow(configRow, resolvedEmpresaId || activeSlug),
         catalogo,
         allProducts,
         taxas,

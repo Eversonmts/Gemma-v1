@@ -40,6 +40,7 @@ import {
   fetchSellersForChatLinks,
   fetchServerGeminiStatus,
   fetchTaxasEntregaBairros,
+  isSafeMediaUrl,
   saveAdminChatConfig,
   saveTaxaEntregaBairro,
   saveWhatsappTemplates,
@@ -47,6 +48,7 @@ import {
   sortTaxasEntrega,
   TaxaEntregaBairro,
   WhatsAppTemplateKey,
+  writeSellerHeaderOverride,
 } from '../lib/publicChatApi';
 import {
   fetchStorefrontSettings,
@@ -217,8 +219,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Store & AI config (configuracao_atendimento_ia id = 1)
   const [nomeAtendente, setNomeAtendente] = useState(DEFAULT_CHAT_CONFIG.nome_atendente);
+  const [tituloAtendimento, setTituloAtendimento] = useState(
+    DEFAULT_CHAT_CONFIG.titulo_atendimento || 'Atendimento Oficial'
+  );
   const [slogan, setSlogan] = useState(DEFAULT_CHAT_CONFIG.slogan || '');
   const [fotoPerfilUrl, setFotoPerfilUrl] = useState('');
+  const [editingSellerHeaderId, setEditingSellerHeaderId] = useState<string | null>(null);
+  const [sellerHeaderNome, setSellerHeaderNome] = useState('');
+  const [sellerHeaderTitulo, setSellerHeaderTitulo] = useState('');
+  const [sellerHeaderAvatar, setSellerHeaderAvatar] = useState('');
   const [bannerUrl, setBannerUrl] = useState('');
   const [regrasEntrega, setRegrasEntrega] = useState('');
   const [chavePix, setChavePix] = useState('');
@@ -371,6 +380,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const applyConfigToForm = useCallback((cfg: ConfiguracaoAtendimentoIA) => {
     setNomeAtendente(cfg.nome_atendente);
+    setTituloAtendimento(cfg.titulo_atendimento || 'Atendimento Oficial');
     setSlogan(cfg.slogan || '');
     setFotoPerfilUrl(cfg.foto_perfil_url || '');
     setTelefoneContato(cfg.telefone_contato || '');
@@ -470,6 +480,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const tasks: Array<Promise<any>> = [
       saveAdminChatConfig({
         nome_atendente: nomeAtendente,
+        titulo_atendimento: tituloAtendimento.trim() || 'Atendimento Oficial',
         slogan: slogan.trim() || null,
         foto_perfil_url: nextLogoUrl,
         telefone_contato: telefoneContato.trim() || null,
@@ -1030,17 +1041,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
-                  Slogan / Descrição Curta da Loja
-                </label>
-                <input
-                  type="text"
-                  value={slogan}
-                  onChange={(e) => setSlogan(e.target.value)}
-                  placeholder="Ex.: Atendimento direto e entrega rápida"
-                  className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Título do Cabeçalho (Pedidos Rápidos)
+                  </label>
+                  <input
+                    type="text"
+                    value={tituloAtendimento}
+                    onChange={(e) => setTituloAtendimento(e.target.value)}
+                    placeholder="Ex.: Atendimento Oficial"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-muted">
+                    Slogan / Descrição Curta da Loja
+                  </label>
+                  <input
+                    type="text"
+                    value={slogan}
+                    onChange={(e) => setSlogan(e.target.value)}
+                    placeholder="Ex.: Atendimento direto e entrega rápida"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-2 border border-border text-base sm:text-sm text-ink outline-none focus:border-primary"
+                  />
+                </div>
               </div>
 
               {/* Regras / Taxa de Entrega & Chave Pix */}
@@ -1615,13 +1641,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <div className="flex items-center gap-1.5 min-w-0">
                             <UserCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                             <span className="text-xs font-bold text-ink truncate">
-                              {seller.nome}
+                              {seller.nome_exibicao || seller.nome}
                             </span>
                             <span className="text-[10px] font-mono text-muted truncate">
                               ({seller.slug})
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingSellerHeaderId === seller.id) {
+                                  setEditingSellerHeaderId(null);
+                                  return;
+                                }
+                                setEditingSellerHeaderId(seller.id);
+                                setSellerHeaderNome(seller.nome_exibicao || seller.nome);
+                                setSellerHeaderTitulo(
+                                  seller.titulo_atendimento ||
+                                    tituloAtendimento ||
+                                    'Atendimento Oficial'
+                                );
+                                setSellerHeaderAvatar(seller.avatar_url || '');
+                              }}
+                              className="text-[11px] font-bold text-muted hover:text-ink cursor-pointer"
+                            >
+                              Cabeçalho
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1643,6 +1689,84 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </a>
                           </div>
                         </div>
+
+                        {editingSellerHeaderId === seller.id && (
+                          <div className="p-2.5 rounded-lg bg-surface border border-primary/25 space-y-2">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-primary">
+                              Cabeçalho de {seller.nome} no link de Pedidos Rápidos
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <input
+                                type="text"
+                                value={sellerHeaderNome}
+                                onChange={(e) => setSellerHeaderNome(e.target.value)}
+                                placeholder="Nome do atendente/vendedor"
+                                className="h-8 px-2.5 rounded-lg bg-surface-2 border border-border text-xs text-ink outline-none focus:border-primary"
+                              />
+                              <input
+                                type="text"
+                                value={sellerHeaderTitulo}
+                                onChange={(e) => setSellerHeaderTitulo(e.target.value)}
+                                placeholder="Título (ex.: Atendimento Oficial)"
+                                className="h-8 px-2.5 rounded-lg bg-surface-2 border border-border text-xs text-ink outline-none focus:border-primary"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              value={sellerHeaderAvatar}
+                              onChange={(e) => setSellerHeaderAvatar(e.target.value)}
+                              placeholder="URL da foto/avatar (https://... ou /...)"
+                              className="w-full h-8 px-2.5 rounded-lg bg-surface-2 border border-border text-xs text-ink outline-none focus:border-primary"
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingSellerHeaderId(null)}
+                                className="h-7 px-2.5 rounded-lg border border-border text-[11px] font-semibold text-muted cursor-pointer"
+                              >
+                                Fechar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const cleanAvatar = sellerHeaderAvatar.trim();
+                                  if (cleanAvatar && !isSafeMediaUrl(cleanAvatar)) {
+                                    toast.error('Use uma URL de foto válida começando com https://, http:// ou /');
+                                    return;
+                                  }
+                                  writeSellerHeaderOverride(
+                                    [seller.id, seller.slug],
+                                    {
+                                      nome_exibicao: sellerHeaderNome.trim() || seller.nome,
+                                      titulo_atendimento:
+                                        sellerHeaderTitulo.trim() || 'Atendimento Oficial',
+                                      avatar_url: cleanAvatar || null,
+                                    },
+                                    activeEmpresa?.id || activeEmpresa?.slug || null
+                                  );
+                                  setSellers((prev) =>
+                                    prev.map((s) =>
+                                      s.id === seller.id
+                                        ? {
+                                            ...s,
+                                            nome_exibicao: sellerHeaderNome.trim() || s.nome,
+                                            titulo_atendimento:
+                                              sellerHeaderTitulo.trim() || 'Atendimento Oficial',
+                                            avatar_url: cleanAvatar || null,
+                                          }
+                                        : s
+                                    )
+                                  );
+                                  setEditingSellerHeaderId(null);
+                                  toast.success(`Cabeçalho de ${seller.nome} salvo!`);
+                                }}
+                                className="h-7 px-3 rounded-lg bg-primary text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Salvar cabeçalho
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         <div className="flex items-center gap-1.5">
                           <input
