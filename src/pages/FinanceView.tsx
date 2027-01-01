@@ -19,7 +19,8 @@ import {
   Wallet,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { supabase } from '../lib/supabase';
+import { ensureAuthenticatedSession, supabase } from '../lib/supabase';
+import { isSuperAdminUser } from '../lib/permissions';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   extractLocalISODate,
@@ -145,11 +146,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 }) => {
   const { empresaId } = useEmpresaAtiva();
   const loadSeqRef = useRef(0);
-  const isAdmin = currentUser?.perfil === 'admin';
-  const canViewFinance = isAdmin || Boolean(currentUser?.ver_financeiro);
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+  const isAdmin = currentUser?.perfil === 'admin' || isSuperAdmin;
+  const canViewFinance = isSuperAdmin || isAdmin || Boolean(currentUser?.ver_financeiro);
   const canOpenResellers =
-    isAdmin &&
-    Boolean(currentUser?.gerenciar_fiado_revenda || currentUser?.ver_todos_clientes);
+    isSuperAdmin ||
+    (isAdmin &&
+      Boolean(currentUser?.gerenciar_fiado_revenda || currentUser?.ver_todos_clientes));
 
   const [canOperateRPC, setCanOperateRPC] = useState(false);
   const [saldos, setSaldos] = useState<FinanceiroSaldos>(EMPTY_FINANCEIRO_SALDOS);
@@ -254,7 +257,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [classifyingId, setClassifyingId] = useState<string | null>(null);
 
   const canOperate =
-    canOperateRPC && (isAdmin || Boolean(currentUser?.lancar_despesas));
+    isSuperAdmin || (canOperateRPC && (isAdmin || Boolean(currentUser?.lancar_despesas)));
 
   const navigateToSection = useCallback((tab: FinanceSubTab, shouldScroll = false) => {
     setActiveSubTab(tab);
@@ -305,6 +308,23 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     setLoading(true);
     try {
+      const validSession = await ensureAuthenticatedSession({ notifyOnExpire: true });
+      if (seq !== loadSeqRef.current) return;
+      if (!validSession) {
+        setSaldos(EMPTY_FINANCEIRO_SALDOS);
+        setValorEstoque(EMPTY_FINANCEIRO_VALOR_ESTOQUE);
+        setExtrato([]);
+        setSaldosFiado([]);
+        setSellerWeeklyRows([]);
+        setFechamentos([]);
+        setLinkableOrders([]);
+        setFiadoBadgeCount(0);
+        setTotalResumoFiado(0);
+        setPendingOrdersSummary({ count: 0, total: 0 });
+        setLoading(false);
+        return;
+      }
+
       if (isAdmin) {
         await triggerGerarFechamentoSemanalAutomatico();
       }

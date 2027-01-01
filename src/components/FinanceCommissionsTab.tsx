@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { ensureAuthenticatedSession } from '../lib/supabase';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   createVendedorAnuncio,
@@ -201,6 +202,14 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
       setRoiLoading(false);
       return;
     }
+    const validSession = await ensureAuthenticatedSession({ notifyOnExpire: true });
+    if (!validSession) {
+      setActiveSellers([]);
+      setRoiRows([]);
+      setAportes([]);
+      setRoiLoading(false);
+      return;
+    }
     setRoiLoading(true);
     setRoiWarning(null);
     const [sellersRes, roiRes, adsRes] = await Promise.all([
@@ -232,6 +241,15 @@ export const FinanceCommissionsTab: React.FC<FinanceCommissionsTabProps> = ({
 
   const loadCommissions = useCallback(async () => {
     if (!empresaId) {
+      setAllRows([]);
+      setFaixas([]);
+      setFechamentos([]);
+      setLedgerSummaries([]);
+      setLoading(false);
+      return;
+    }
+    const validSession = await ensureAuthenticatedSession({ notifyOnExpire: true });
+    if (!validSession) {
       setAllRows([]);
       setFaixas([]);
       setFechamentos([]);

@@ -47,7 +47,7 @@ import {
   resolveUrlEmpresaSlug,
 } from './lib/empresaTenant';
 import { isSuperAdminUser } from './lib/permissions';
-import { ensureFreshSession, isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
+import { ensureAuthenticatedSession, ensureFreshSession, isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase';
 import {
   isJwtExpiredError,
   onSessionExpired,
@@ -261,7 +261,55 @@ function clearAuthParamsFromAddressBar() {
   }
 }
 
+function isPublicAppPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '').toLowerCase();
+  return (
+    normalized === '/loja' ||
+    normalized.startsWith('/loja/') ||
+    normalized === '/lojavirtual' ||
+    normalized.startsWith('/lojavirtual/') ||
+    normalized === '/pedido' ||
+    normalized.startsWith('/pedido/') ||
+    normalized === '/login' ||
+    normalized === '/redefinir-senha'
+  );
+}
+
+function redirectToLoginUrl() {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!isPublicAppPath(window.location.pathname)) {
+      window.history.replaceState({}, '', '/login');
+    }
+  } catch {
+    // ignore history errors
+  }
+}
+
 function getAllowedTabs(user: UsuarioEquipe): AppTab[] {
+  if (isSuperAdminUser(user)) {
+    return [
+      'inicio',
+      'pdv',
+      'painel',
+      'pedidos',
+      'clientes',
+      'remarketing',
+      'produtos',
+      'financeiro',
+      'loja_virtual',
+      'loja_online',
+      'agente_ia',
+      'links_vendedores',
+      'equipe',
+      'vendedores_dashboard',
+      'configuracoes',
+      'assinatura',
+      'saas',
+      'historico',
+    ];
+  }
+
   if (user.perfil === 'entregador') {
     return ['inicio', 'pedidos'];
   }
@@ -346,6 +394,8 @@ export default function App() {
     id: isTenantSubdomain ? activeEmpresa?.id || null : null,
     nome: isTenantSubdomain ? activeEmpresa?.nome || null : null,
   };
+  const activeEmpresaIdRef = useRef<string | null>(activeEmpresaId || null);
+  activeEmpresaIdRef.current = activeEmpresaId || null;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('gema_sidebar_collapsed') === '1';
@@ -563,8 +613,23 @@ export default function App() {
   const fetchAndValidateSessionProfile = useCallback(
     async (session: Session | null): Promise<UsuarioEquipe | null> => {
       const authUserId = session?.user?.id;
-      if (!authUserId) {
-        if (mountedRef.current) clearModalsAndSessionUser();
+      const role = String(session?.user?.role || '').toLowerCase();
+      if (!authUserId || !session?.access_token || (role && role !== 'authenticated')) {
+        if (mountedRef.current) {
+          clearModalsAndSessionUser();
+          redirectToLoginUrl();
+        }
+        return null;
+      }
+
+      const fresh = await ensureFreshSession({ notifyOnExpire: false });
+      if (!fresh.ok || !fresh.session?.access_token || !fresh.session?.user?.id) {
+        await supabase.auth.signOut().catch(() => {});
+        if (!mountedRef.current) return null;
+        clearModalsAndSessionUser();
+        setAuthErrorMsg(SESSION_EXPIRED_MESSAGE);
+        setAuthSupabaseError(null);
+        redirectToLoginUrl();
         return null;
       }
 
@@ -586,6 +651,7 @@ export default function App() {
           setAuthSupabaseError(
             result.error ? extractSupabaseError(result.error, msg) : null
           );
+          redirectToLoginUrl();
           return null;
         }
 
@@ -602,18 +668,19 @@ export default function App() {
           setAuthErrorMsg(
             `Esta conta não pertence à empresa "${subdomainEmpresa.nome || 'selecionada'}". Acesse pelo endereço da sua própria loja.`
           );
+          redirectToLoginUrl();
           return null;
         }
 
         setAuthErrorMsg(null);
         setAuthSupabaseError(null);
         setCurrentUser(result.profile);
-        if (
-          !isTenantSubdomain &&
-          result.profile.empresa_id &&
-          !isSuperAdminUser(result.profile)
-        ) {
-          void switchEmpresaById(result.profile.empresa_id);
+        if (!isTenantSubdomain && result.profile.empresa_id) {
+          if (!isSuperAdminUser(result.profile)) {
+            void switchEmpresaById(result.profile.empresa_id);
+          } else if (!activeEmpresaIdRef.current) {
+            void switchEmpresaById(result.profile.empresa_id);
+          }
         }
         return result.profile;
       } catch (err: any) {
@@ -627,6 +694,7 @@ export default function App() {
           : `Login autenticado, mas falha ao carregar perfil na equipe: ${rawErrMsg}`;
         setAuthErrorMsg(msg);
         setAuthSupabaseError(extractSupabaseError(err, msg));
+        redirectToLoginUrl();
         return null;
       }
     },
@@ -763,7 +831,18 @@ export default function App() {
             );
           }
         } else if (data.session) {
-          await syncSessionProfile(data.session);
+          const validSession = await ensureAuthenticatedSession({
+            notifyOnExpire: false,
+          });
+          if (!validSession) {
+            await supabase.auth.signOut().catch(() => {});
+            if (!mountedRef.current) return;
+            clearModalsAndSessionUser();
+            setAuthErrorMsg(SESSION_EXPIRED_MESSAGE);
+            redirectToLoginUrl();
+          } else {
+            await syncSessionProfile(validSession);
+          }
         } else if (
           INITIAL_RECOVERY_URL_INFO.hasCodeParam ||
           INITIAL_RECOVERY_URL_INFO.isRecoveryPath
@@ -776,6 +855,7 @@ export default function App() {
           setRecoveryMode('link_error');
         } else {
           clearModalsAndSessionUser();
+          redirectToLoginUrl();
         }
       } catch (err: any) {
         if (!mountedRef.current) return;
@@ -935,6 +1015,7 @@ export default function App() {
     }
     clearModalsAndSessionUser();
     resetEmpresa();
+    redirectToLoginUrl();
   };
 
   // Sync browser notification permission & unlock audio on first user gesture
@@ -2057,10 +2138,10 @@ export default function App() {
     );
   }
 
-  const isAdmin = currentUser.perfil === 'admin';
   const isSuperAdmin = isSuperAdminUser(currentUser);
-  const isSeller = currentUser.perfil === 'vendedor';
-  const isDriver = currentUser.perfil === 'entregador';
+  const isAdmin = currentUser.perfil === 'admin' || isSuperAdmin;
+  const isSeller = !isSuperAdmin && currentUser.perfil === 'vendedor';
+  const isDriver = !isSuperAdmin && currentUser.perfil === 'entregador';
   const canCreateOrders = !isDriver && (Boolean(currentUser.criar_pedidos) || isSeller);
   const canSeePdv = allowedTabs.includes('pdv');
   const canSeeDashboard = allowedTabs.includes('painel');

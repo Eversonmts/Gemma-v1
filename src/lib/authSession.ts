@@ -80,6 +80,29 @@ export function isSessionExpiringSoon(
   return expiresAtSeconds - nowSeconds <= bufferSeconds;
 }
 
+export function isPermissionDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  const obj = typeof err === 'object' ? (err as Record<string, any>) : null;
+  const code = String(obj?.code || '').toUpperCase();
+  const status = Number(obj?.status || obj?.statusCode || 0);
+  const rawMessage =
+    typeof err === 'string'
+      ? err
+      : String(obj?.message || obj?.error_description || obj?.details || '');
+  const msg = rawMessage.toLowerCase();
+
+  if (code === '42501') return true;
+  if (
+    msg.includes('permission denied for table') ||
+    msg.includes('permission denied for relation') ||
+    msg.includes('permission denied for schema') ||
+    (status === 403 && msg.includes('permission denied'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function getJwtExpirationErrorText(err: unknown): string {
   if (isJwtExpiredError(err)) return SESSION_EXPIRED_MESSAGE;
   if (typeof err === 'object' && err && 'message' in err) {

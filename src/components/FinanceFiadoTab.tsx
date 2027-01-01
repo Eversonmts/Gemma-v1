@@ -29,7 +29,7 @@ import {
 } from '../lib/format';
 import { getAgoraServidor, getHojeServidorISO, SERVER_TIME_TIMEZONE } from '../lib/serverTime';
 import { getPeriodRangeSP } from '../lib/sellerFinanceApi';
-import { supabase } from '../lib/supabase';
+import { ensureAuthenticatedSession, supabase } from '../lib/supabase';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   fetchVwResumoFiadoAll,
@@ -475,6 +475,16 @@ export const FinanceFiadoTab: React.FC<FinanceFiadoTabProps> = ({
 
   const loadData = useCallback(async () => {
     if (!empresaId) {
+      setRows([]);
+      setRawMovements([]);
+      setResellerClients([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    const validSession = await ensureAuthenticatedSession({ notifyOnExpire: true });
+    if (!validSession) {
       setRows([]);
       setRawMovements([]);
       setResellerClients([]);

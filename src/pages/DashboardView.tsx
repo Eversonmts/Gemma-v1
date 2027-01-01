@@ -14,7 +14,8 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { ensureAuthenticatedSession, supabase } from '../lib/supabase';
+import { isSuperAdminUser } from '../lib/permissions';
 import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import {
   extractLocalISODate,
@@ -176,18 +177,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, []);
 
   const { empresaId } = useEmpresaAtiva();
-  const isAdmin = currentUser?.perfil === 'admin';
-  const isSeller = currentUser?.perfil === 'vendedor';
-  const canSeeFinance = isAdmin && Boolean(currentUser?.ver_financeiro);
-  const canCreateOrder = !currentUser || isSeller || Boolean(currentUser.criar_pedidos);
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+  const isAdmin = currentUser?.perfil === 'admin' || isSuperAdmin;
+  const isSeller = !isSuperAdmin && currentUser?.perfil === 'vendedor';
+  const canSeeFinance = isSuperAdmin || (isAdmin && Boolean(currentUser?.ver_financeiro));
+  const canCreateOrder = !currentUser || isSuperAdmin || isSeller || Boolean(currentUser.criar_pedidos);
   const canOpenClientsOrFiado =
-    isAdmin &&
-    Boolean(
-      currentUser?.gerenciar_fiado_revenda ||
-        currentUser?.ver_todos_clientes ||
-        currentUser?.cadastrar_clientes ||
-        currentUser?.editar_clientes
-    );
+    isSuperAdmin ||
+    (isAdmin &&
+      Boolean(
+        currentUser?.gerenciar_fiado_revenda ||
+          currentUser?.ver_todos_clientes ||
+          currentUser?.cadastrar_clientes ||
+          currentUser?.editar_clientes
+      ));
 
   const loadData = useCallback(async () => {
     if (!empresaId) {
@@ -212,6 +215,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     setLoading(true);
     try {
+      const validSession = await ensureAuthenticatedSession({ notifyOnExpire: true });
+      if (!validSession) {
+        setOrders([]);
+        setProducts([]);
+        setSaldos(EMPTY_FINANCEIRO_SALDOS);
+        setSaldosFiado([]);
+        setResumoFiado({
+          total_a_receber: 0,
+          qtd_em_aberto: 0,
+          qtd_clientes: 0,
+          rows: [],
+          source: 'vw_resumo_fiado',
+        });
+        setExtrato([]);
+        setLoading(false);
+        return;
+      }
       if (!isAdmin) {
         if (!currentUser?.id) {
           setOrders([]);

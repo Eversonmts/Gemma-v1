@@ -31,6 +31,7 @@ import {
   runHomeCommand,
 } from '../lib/homeOverviewApi';
 import { formatarDataBR, formatBRL, getHojeLocalISO } from '../lib/format';
+import { ensureAuthenticatedSession } from '../lib/supabase';
 import { UsuarioEquipe } from '../types/gema';
 
 const COMMAND_SHORTCUTS = [
@@ -249,6 +250,12 @@ export const NeutralHomeView: React.FC<NeutralHomeViewProps> = ({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
+      const validSession = await ensureAuthenticatedSession({ notifyOnExpire: true });
+      if (!validSession) {
+        setData(null);
+        setLoading(false);
+        return;
+      }
       const res = await fetchHomeOverviewData({
         empresaId,
         currentUser,
@@ -283,6 +290,8 @@ export const NeutralHomeView: React.FC<NeutralHomeViewProps> = ({
       setCommandInput(query);
       let snapshot = data;
       if (!snapshot) {
+        const session = await ensureAuthenticatedSession({ notifyOnExpire: true });
+        if (!session) return;
         snapshot = await fetchHomeOverviewData({
           empresaId,
           currentUser,

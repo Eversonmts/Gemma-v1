@@ -2,6 +2,7 @@ import { createClient, Session, SupabaseClient } from '@supabase/supabase-js';
 import {
   emitSessionExpired,
   isJwtExpiredError,
+  isPermissionDeniedError,
   isSessionExpiringSoon,
   resetSessionExpiredDebounce,
   SESSION_EXPIRED_MESSAGE,
@@ -196,7 +197,18 @@ export async function ensureFreshSession(options?: {
         };
       }
 
-      if (!currentSession) {
+      if (!currentSession || !currentSession.access_token || !currentSession.user?.id) {
+        if (notify) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        }
+        return { ok: false, expired: true, session: null };
+      }
+
+      const sessionRole = String(currentSession.user?.role || '').toLowerCase();
+      if (sessionRole && sessionRole !== 'authenticated') {
+        if (notify) {
+          emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+        }
         return { ok: false, expired: true, session: null };
       }
 
@@ -206,7 +218,14 @@ export async function ensureFreshSession(options?: {
       }
 
       const { data: refreshData, error: refreshErr } = await supabase.auth.refreshSession();
-      if (refreshErr || !refreshData?.session?.access_token) {
+      const refreshedSession = refreshData?.session ?? null;
+      const refreshedRole = String(refreshedSession?.user?.role || '').toLowerCase();
+      if (
+        refreshErr ||
+        !refreshedSession?.access_token ||
+        !refreshedSession?.user?.id ||
+        (refreshedRole && refreshedRole !== 'authenticated')
+      ) {
         if (notify) {
           emitSessionExpired(SESSION_EXPIRED_MESSAGE);
         }
@@ -219,7 +238,7 @@ export async function ensureFreshSession(options?: {
       }
 
       resetSessionExpiredDebounce();
-      return { ok: true, expired: false, session: refreshData.session };
+      return { ok: true, expired: false, session: refreshedSession };
     } catch (err) {
       const expired = isJwtExpiredError(err);
       if (expired && notify) {
@@ -233,6 +252,26 @@ export async function ensureFreshSession(options?: {
 
   inFlightRefreshPromise = task;
   return task;
+}
+
+/**
+ * Confirma via supabase.auth.getSession() (+ refresh se estiver expirando) que existe
+ * uma sessão `authenticated` válida antes de disparar queries em tabelas protegidas.
+ */
+export async function ensureAuthenticatedSession(options?: {
+  notifyOnExpire?: boolean;
+}): Promise<Session | null> {
+  const result = await ensureFreshSession({
+    notifyOnExpire: options?.notifyOnExpire ?? true,
+  });
+  if (!result.ok || !result.session?.access_token || !result.session?.user?.id) {
+    return null;
+  }
+  const role = String(result.session.user.role || '').toLowerCase();
+  if (role && role !== 'authenticated') {
+    return null;
+  }
+  return result.session;
 }
 
 function resolveRequestUrl(input: RequestInfo | URL): string {
@@ -336,12 +375,48 @@ const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
     getHeaderValue(init?.headers, 'authorization') ||
     (input instanceof Request ? input.headers.get('authorization') || '' : '');
   const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (!bearer || bearer === supabaseAnonKey) {
+  const isAnonCall = !bearer || bearer === supabaseAnonKey;
+
+  let bodyText = '';
+  try {
+    bodyText = await response.clone().text();
+  } catch {
+    bodyText = '';
+  }
+
+  let isPermDenied = isPermissionDeniedError({ status: response.status, message: bodyText });
+  if (!isPermDenied && bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText);
+      isPermDenied = isPermissionDeniedError({ ...parsed, status: response.status });
+    } catch {
+      // ignora texto não JSON
+    }
+  }
+
+  // Se uma tabela protegida retornou "permission denied" em chamada anon ou sem sessão válida,
+  // redireciona imediatamente ao login via emitSessionExpired (somente fora de rotas públicas).
+  if (isAnonCall) {
+    if (isPermDenied && typeof window !== 'undefined') {
+      const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      const isPublicRoute =
+        p === '/loja' ||
+        p.startsWith('/loja/') ||
+        p === '/lojavirtual' ||
+        p.startsWith('/lojavirtual/') ||
+        p === '/pedido' ||
+        p.startsWith('/pedido/') ||
+        p === '/login' ||
+        p === '/redefinir-senha';
+      if (!isPublicRoute) {
+        emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+      }
+    }
     return response;
   }
 
   const isExpired = await isResponseJwtExpired(response);
-  if (!isExpired) {
+  if (!isExpired && !isPermDenied) {
     return response;
   }
 
@@ -349,6 +424,11 @@ const fetchWithJwtRecovery: typeof fetch = async (input, init) => {
   const refreshResult = await ensureFreshSession({ forceRefresh: true, notifyOnExpire: false });
   if (!refreshResult.ok || !refreshResult.session?.access_token) {
     emitSessionExpired(SESSION_EXPIRED_MESSAGE);
+    return response;
+  }
+
+  // Se permission denied em chamada com JWT válido e o token não mudou, não entra em loop de retry
+  if (isPermDenied && !isExpired && refreshResult.session.access_token === bearer) {
     return response;
   }
 
