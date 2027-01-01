@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { normalizeBrazilianPhone } from '../lib/format';
 import type { SupabaseErrorState } from '../components/SupabaseErrorAlert';
 
 function slugifyMemberName(value: string): string {
@@ -207,7 +208,9 @@ export async function criarPedidoUnificado(
     p_empresa_id: input.p_empresa_id ? String(input.p_empresa_id).trim() : null,
     p_canal_origem: input.p_canal_origem,
     p_cliente_nome: String(input.p_cliente_nome || '').trim(),
-    p_cliente_telefone: String(input.p_cliente_telefone || '').trim(),
+    p_cliente_telefone:
+      normalizeBrazilianPhone(input.p_cliente_telefone) ||
+      String(input.p_cliente_telefone || '').trim(),
     p_endereco: String(input.p_endereco || '').trim(),
     p_bairro:
       input.p_bairro && String(input.p_bairro).trim()

@@ -10,6 +10,10 @@ export interface CustomerSessionInfo {
   empresaId: string | null;
   clienteId: string;
   telefone: string;
+  nome?: string | null;
+  trackingPedidoId?: string | null;
+  trackingToken?: string | null;
+  source?: 'phone' | 'tracking_token';
   expiresAt: string;
 }
 
@@ -105,12 +109,14 @@ export interface CustomerApiResult<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  rawError?: any;
   missingMigration?: boolean;
   locked?: boolean;
   retryAfterSeconds?: number;
 }
 
-const SESSION_STORAGE_PREFIX = 'lojaki_customer_session_v1:';
+const SESSION_STORAGE_PREFIX = 'lojacq_store_session:';
+const LEGACY_SESSION_STORAGE_PREFIX = 'lojaki_customer_session_v1:';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias, isolada por empresaSlug
 
 type SessionListener = (session: CustomerSessionInfo | null) => void;
@@ -124,6 +130,10 @@ function getSessionKey(empresaSlug: string): string {
   return `${SESSION_STORAGE_PREFIX}${normalizeSlug(empresaSlug)}`;
 }
 
+function getLegacySessionKey(empresaSlug: string): string {
+  return `${LEGACY_SESSION_STORAGE_PREFIX}${normalizeSlug(empresaSlug)}`;
+}
+
 function emitSessionChange(session: CustomerSessionInfo | null): void {
   for (const listener of sessionListeners) {
     try {
@@ -134,33 +144,31 @@ function emitSessionChange(session: CustomerSessionInfo | null): void {
   }
 }
 
-function readStoredSession(empresaSlug: string): CustomerSessionInfo | null {
-  if (typeof window === 'undefined') return null;
-  const slug = normalizeSlug(empresaSlug);
-  if (!slug) return null;
+function parseSessionPayload(raw: string, slug: string): CustomerSessionInfo | null {
   try {
-    const raw = window.localStorage.getItem(getSessionKey(slug));
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CustomerSessionInfo>;
+    const hasTokenAuth = Boolean(parsed?.trackingPedidoId && parsed?.trackingToken);
     if (
       !parsed ||
       normalizeSlug(parsed.empresaSlug) !== slug ||
-      !parsed.clienteId ||
-      !parsed.telefone ||
+      (!parsed.clienteId && !hasTokenAuth) ||
+      (!parsed.telefone && !hasTokenAuth) ||
       !parsed.expiresAt
     ) {
-      window.localStorage.removeItem(getSessionKey(slug));
       return null;
     }
     if (Date.parse(parsed.expiresAt) <= Date.now()) {
-      window.localStorage.removeItem(getSessionKey(slug));
       return null;
     }
     return {
       empresaSlug: slug,
       empresaId: parsed.empresaId ? String(parsed.empresaId) : null,
-      clienteId: String(parsed.clienteId),
-      telefone: normalizeBrazilianWhatsApp(parsed.telefone),
+      clienteId: parsed.clienteId ? String(parsed.clienteId) : '',
+      telefone: normalizeBrazilianWhatsApp(parsed.telefone || ''),
+      nome: parsed.nome ? String(parsed.nome) : null,
+      trackingPedidoId: parsed.trackingPedidoId ? String(parsed.trackingPedidoId) : null,
+      trackingToken: parsed.trackingToken ? String(parsed.trackingToken) : null,
+      source: parsed.source === 'tracking_token' ? 'tracking_token' : 'phone',
       expiresAt: String(parsed.expiresAt),
     };
   } catch {
@@ -168,7 +176,39 @@ function readStoredSession(empresaSlug: string): CustomerSessionInfo | null {
   }
 }
 
-function writeStoredSession(session: CustomerSessionInfo): void {
+function readStoredSession(empresaSlug: string): CustomerSessionInfo | null {
+  if (typeof window === 'undefined') return null;
+  const slug = normalizeSlug(empresaSlug);
+  if (!slug) return null;
+  try {
+    const primaryKey = getSessionKey(slug);
+    const rawPrimary = window.localStorage.getItem(primaryKey);
+    if (rawPrimary) {
+      const parsed = parseSessionPayload(rawPrimary, slug);
+      if (parsed) return parsed;
+      window.localStorage.removeItem(primaryKey);
+    }
+
+    // Compatibilidade de leitura única com chave antiga da MESMA loja
+    const legacyKey = getLegacySessionKey(slug);
+    const rawLegacy = window.localStorage.getItem(legacyKey);
+    if (rawLegacy) {
+      const parsedLegacy = parseSessionPayload(rawLegacy, slug);
+      if (parsedLegacy) {
+        window.localStorage.setItem(primaryKey, JSON.stringify(parsedLegacy));
+        window.localStorage.removeItem(legacyKey);
+        return parsedLegacy;
+      }
+      window.localStorage.removeItem(legacyKey);
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session: CustomerSessionInfo, notify = true): void {
   const slug = normalizeSlug(session.empresaSlug);
   if (!slug) return;
   const normalized: CustomerSessionInfo = {
@@ -179,11 +219,12 @@ function writeStoredSession(session: CustomerSessionInfo): void {
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(getSessionKey(slug), JSON.stringify(normalized));
+      window.localStorage.removeItem(getLegacySessionKey(slug));
     } catch {
       // ignora erro de storage
     }
   }
-  emitSessionChange(normalized);
+  if (notify) emitSessionChange(normalized);
 }
 
 function clearStoredSession(empresaSlug?: string | null, notify = true): void {
@@ -191,11 +232,16 @@ function clearStoredSession(empresaSlug?: string | null, notify = true): void {
     try {
       if (empresaSlug) {
         window.localStorage.removeItem(getSessionKey(empresaSlug));
+        window.localStorage.removeItem(getLegacySessionKey(empresaSlug));
       } else {
         const keysToRemove: string[] = [];
         for (let i = 0; i < window.localStorage.length; i += 1) {
           const k = window.localStorage.key(i);
-          if (k && k.startsWith(SESSION_STORAGE_PREFIX)) {
+          if (
+            k &&
+            (k.startsWith(SESSION_STORAGE_PREFIX) ||
+              k.startsWith(LEGACY_SESSION_STORAGE_PREFIX))
+          ) {
             keysToRemove.push(k);
           }
         }
@@ -333,26 +379,146 @@ function mapRpcError<T>(err: any, fallback: string): CustomerApiResult<T> {
     return {
       ok: false,
       missingMigration: true,
+      rawError: err,
       error:
         'O login rápido por telefone ainda não foi ativado no banco de dados. Execute o arquivo supabase_migracao_loja_login_telefone.sql no SQL Editor do Supabase.',
     };
   }
   return {
     ok: false,
+    rawError: err,
     error: String(err?.message || '').trim() || fallback,
   };
 }
 
-function saveSessionFromAccount(empresaSlug: string, account: CustomerAccount): void {
+function saveSessionFromAccount(
+  empresaSlug: string,
+  account: CustomerAccount,
+  extra?: {
+    trackingPedidoId?: string | null;
+    trackingToken?: string | null;
+    source?: 'phone' | 'tracking_token';
+    notify?: boolean;
+  }
+): void {
   const clienteId = account.cliente_id || account.id;
-  if (!clienteId || !account.telefone) return;
-  writeStoredSession({
-    empresaSlug: normalizeSlug(empresaSlug),
-    empresaId: account.empresa_id || null,
-    clienteId,
-    telefone: account.telefone,
-    expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
-  });
+  const hasTokenAuth = Boolean(extra?.trackingPedidoId && extra?.trackingToken);
+  if ((!clienteId || !account.telefone) && !hasTokenAuth) return;
+  writeStoredSession(
+    {
+      empresaSlug: normalizeSlug(empresaSlug),
+      empresaId: account.empresa_id || null,
+      clienteId: clienteId || '',
+      telefone: account.telefone || '',
+      nome: account.nome || null,
+      trackingPedidoId: extra?.trackingPedidoId || null,
+      trackingToken: extra?.trackingToken || null,
+      source: extra?.source || 'phone',
+      expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+    },
+    extra?.notify !== false
+  );
+}
+
+export interface HydratedTokenSessionResult {
+  account: CustomerAccount;
+  orders: CustomerOrder[];
+}
+
+/**
+ * Hidrata a sessão isolada da loja (`lojacq_store_session:<slug>`) a partir de um token
+ * individual de rastreio via `public.rpc_sessao_cliente_por_token`.
+ * NUNCA realiza SELECT direto em clientes, pedidos ou pedido_itens para anon.
+ */
+export async function hydrateStoreSessionFromToken(
+  empresaSlug: string,
+  pedidoId: string,
+  token: string,
+  expectedEmpresaId?: string | null,
+  options?: { notify?: boolean }
+): Promise<
+  CustomerApiResult<HydratedTokenSessionResult> & {
+    invalidReason?: 'TOKEN_INVALIDO' | 'TOKEN_EXPIRADO' | null;
+  }
+> {
+  const slug = normalizeSlug(empresaSlug);
+  const cleanPedidoId = String(pedidoId || '').trim();
+  const cleanToken = String(token || '').trim();
+
+  if (!slug || !cleanPedidoId || cleanToken.length < 16) {
+    return {
+      ok: false,
+      invalidReason: 'TOKEN_INVALIDO',
+      error: 'Link de acompanhamento inválido.',
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('rpc_sessao_cliente_por_token', {
+      p_empresa_slug: slug,
+      p_pedido_id: cleanPedidoId,
+      p_token: cleanToken,
+    });
+
+    if (error) {
+      return mapRpcError(error, 'Não foi possível validar sua sessão pelo link do pedido.');
+    }
+
+    const payload = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
+    if (!payload.ok || !payload.account) {
+      const motivo = String(payload.motivo || '').toUpperCase();
+      return {
+        ok: false,
+        invalidReason: motivo === 'TOKEN_EXPIRADO' ? 'TOKEN_EXPIRADO' : 'TOKEN_INVALIDO',
+        error:
+          motivo === 'TOKEN_EXPIRADO'
+            ? 'Este link de acompanhamento expirou.'
+            : 'Link de acompanhamento inválido.',
+      };
+    }
+
+    // Isolamento estrito por empresa_id e slug
+    const returnedEmpresaId = String(payload.empresa_id || payload.account?.empresa_id || '').trim();
+    if (
+      expectedEmpresaId &&
+      returnedEmpresaId &&
+      returnedEmpresaId !== String(expectedEmpresaId).trim()
+    ) {
+      return {
+        ok: false,
+        invalidReason: 'TOKEN_INVALIDO',
+        error: 'Este link não pertence à loja atual.',
+      };
+    }
+
+    const account = normalizeAccount(payload.account);
+    if (!account) {
+      return {
+        ok: false,
+        invalidReason: 'TOKEN_INVALIDO',
+        error: 'Resposta inválida ao hidratar a sessão da loja.',
+      };
+    }
+
+    const orders = Array.isArray(payload.pedidos)
+      ? payload.pedidos.map(normalizeOrder).filter((o): o is CustomerOrder => Boolean(o))
+      : [];
+
+    saveSessionFromAccount(slug, account, {
+      trackingPedidoId: cleanPedidoId,
+      trackingToken: cleanToken,
+      source: 'tracking_token',
+      notify: options?.notify !== false,
+    });
+
+    return {
+      ok: true,
+      data: { account, orders },
+      invalidReason: null,
+    };
+  } catch (err: any) {
+    return mapRpcError(err, 'Falha de conexão ao restaurar sua sessão da loja.');
+  }
 }
 
 export async function getCustomerSession(
@@ -506,6 +672,29 @@ export async function fetchCustomerAccount(
   const session = readStoredSession(slug);
   if (!slug || !session) {
     return { ok: false, error: 'Entre com seu telefone para acessar sua conta.' };
+  }
+
+  // Sessão hidratada via token individual: revalida exclusivamente via rpc_sessao_cliente_por_token
+  if (session.trackingPedidoId && session.trackingToken) {
+    const tokenRes = await hydrateStoreSessionFromToken(
+      slug,
+      session.trackingPedidoId,
+      session.trackingToken,
+      session.empresaId,
+      { notify: false }
+    );
+    if (tokenRes.ok && tokenRes.data?.account) {
+      return { ok: true, data: tokenRes.data.account };
+    }
+    if (tokenRes.invalidReason) {
+      clearStoredSession(slug, true);
+    }
+    return {
+      ok: false,
+      error: tokenRes.error || 'Não foi possível validar sua sessão.',
+      rawError: tokenRes.rawError,
+      missingMigration: tokenRes.missingMigration,
+    };
   }
 
   try {
@@ -686,6 +875,26 @@ export async function fetchCustomerOrders(
   const session = readStoredSession(slug);
   if (!slug || !session) {
     return { ok: false, error: 'Sessão encerrada. Entre novamente com seu telefone.' };
+  }
+
+  // Sessão hidratada via token individual: carrega histórico via rpc_sessao_cliente_por_token
+  if (session.trackingPedidoId && session.trackingToken) {
+    const tokenRes = await hydrateStoreSessionFromToken(
+      slug,
+      session.trackingPedidoId,
+      session.trackingToken,
+      session.empresaId,
+      { notify: false }
+    );
+    if (tokenRes.ok && tokenRes.data) {
+      return { ok: true, data: tokenRes.data.orders };
+    }
+    return {
+      ok: false,
+      error: tokenRes.error || 'Não foi possível carregar seus pedidos.',
+      rawError: tokenRes.rawError,
+      missingMigration: tokenRes.missingMigration,
+    };
   }
 
   try {

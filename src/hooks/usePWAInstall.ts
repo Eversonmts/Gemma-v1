@@ -91,6 +91,10 @@ export async function triggerGlobalPWAInstall(): Promise<InstallPromptResult> {
   }
 }
 
+export async function triggerInstallPrompt(): Promise<InstallPromptResult> {
+  return triggerGlobalPWAInstall();
+}
+
 export function hasCapturedInstallPrompt(): boolean {
   return Boolean(globalDeferredPrompt);
 }
@@ -122,11 +126,11 @@ export function usePWAInstall() {
   }, []);
 
   const triggerInstall = async (): Promise<InstallPromptResult> => {
-    return triggerGlobalPWAInstall();
+    return triggerInstallPrompt();
   };
 
   const install = async (): Promise<boolean> => {
-    const result = await triggerGlobalPWAInstall();
+    const result = await triggerInstallPrompt();
     return result === 'accepted';
   };
 
@@ -140,5 +144,6 @@ export function usePWAInstall() {
     isDesktop: !isIOS && !isAndroid,
     install,
     triggerInstall,
+    triggerInstallPrompt: triggerInstall,
   };
 }

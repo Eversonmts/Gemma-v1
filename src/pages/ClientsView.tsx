@@ -20,8 +20,11 @@ import {
   buildWhatsAppUrl,
   cleanPhoneDigits,
   COMMON_CITIES,
+  formatBrazilianPhoneMask,
   formatBRL,
   formatClientAddress,
+  formatNormalizedBrazilianPhone,
+  normalizeBrazilianPhone,
   phonesMatch,
 } from '../lib/format';
 import { parseEnderecoBrasileiro } from '../lib/addressParser';
@@ -332,7 +335,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setDuplicateClient(null);
     setDuplicateBlockedRevenda(false);
     setTipoCliente(isRevenda ? 'revenda' : 'final');
-    setTelefone(c.telefone || '');
+    setTelefone(formatNormalizedBrazilianPhone(c.telefone || ''));
     setNome(c.nome);
     setEndereco(c.endereco || '');
     setNumero(c.numero || '');
@@ -374,7 +377,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       return;
     }
     if (parsed.nome) setNome(parsed.nome);
-    if (parsed.telefone) setTelefone(parsed.telefone);
+    if (parsed.telefone) setTelefone(formatNormalizedBrazilianPhone(parsed.telefone));
     if (parsed.endereco) setEndereco(parsed.endereco);
     if (parsed.numero) setNumero(parsed.numero);
     if (parsed.cidade) setCidade(parsed.cidade);
@@ -475,7 +478,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
 
       const payload: Record<string, any> = {
         nome: nome.trim(),
-        telefone: telefone.trim() || null,
+        telefone: normalizeBrazilianPhone(telefone) || telefone.trim() || null,
         endereco: endereco.trim() || null,
         numero: numero.trim() || null,
         cidade: cidade.trim() || null,
@@ -1167,9 +1170,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               </label>
               <input
                 type="tel"
+                inputMode="tel"
                 placeholder="(41) 99999-9999"
                 value={telefone}
-                onChange={(e) => setTelefone(e.target.value)}
+                onChange={(e) => setTelefone(formatBrazilianPhoneMask(e.target.value))}
+                onBlur={() => setTelefone((prev) => formatNormalizedBrazilianPhone(prev))}
                 className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"
               />
             </div>

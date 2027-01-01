@@ -47,6 +47,11 @@ import {
 import { cleanPhoneDigits, COMMON_CITIES, formatarDataBR, formatBRL } from '../../lib/format';
 import { formatCepMask } from '../../lib/storefrontConfig';
 import { useBodyScrollLock } from '../../lib/scrollLock';
+import {
+  extractSupabaseError,
+  SupabaseErrorAlert,
+  SupabaseErrorState,
+} from '../SupabaseErrorAlert';
 
 export type CustomerAccountTab = 'perfil' | 'enderecos' | 'pedidos' | 'preferencias';
 type OrderFilter = 'todos' | 'em_andamento' | 'entregues' | 'cancelados';
@@ -63,6 +68,7 @@ interface CustomerAccountModalProps {
   onAccountChange: (account: CustomerAccount) => void;
   onSignOut: () => void;
   onOpenTracker?: () => void;
+  initialOrders?: CustomerOrder[] | null;
 }
 
 const TABS: Array<{ id: CustomerAccountTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -84,6 +90,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   onAccountChange,
   onSignOut,
   onOpenTracker,
+  initialOrders = null,
 }) => {
   const [activeTab, setActiveTab] = useState<CustomerAccountTab>(initialTab);
 
@@ -117,9 +124,9 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
   const [busyAddrId, setBusyAddrId] = useState<string | null>(null);
 
   // Pedidos
-  const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [orders, setOrders] = useState<CustomerOrder[]>(() => initialOrders || []);
   const [loadingOrders, setLoadingOrders] = useState(false);
-  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [ordersError, setOrdersError] = useState<SupabaseErrorState | null>(null);
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('todos');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
 
@@ -146,6 +153,12 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
     setPrefAtualizacoes(account.pref_atualizacoes_pedido);
   }, [account]);
 
+  useEffect(() => {
+    if (Array.isArray(initialOrders) && initialOrders.length > 0) {
+      setOrders(initialOrders);
+    }
+  }, [initialOrders]);
+
   const loadOrders = useCallback(async () => {
     if (!open || account.status_vinculo !== 'vinculado') return;
     setLoadingOrders(true);
@@ -153,7 +166,16 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
     try {
       const res = await fetchCustomerOrders(empresaSlug);
       if (!res.ok) {
-        setOrdersError(res.error || 'Não foi possível carregar seus pedidos.');
+        setOrdersError(
+          res.rawError
+            ? extractSupabaseError(res.rawError)
+            : {
+                code: null,
+                message: res.error || 'Não foi possível carregar seus pedidos.',
+                details: null,
+                hint: null,
+              }
+        );
         return;
       }
       setOrders(res.data || []);
@@ -1008,9 +1030,10 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                 </p>
               </div>
             ) : ordersError ? (
-              <div className="p-4 rounded-2xl border border-rose-200 bg-rose-50 text-rose-800 text-xs font-semibold">
-                {ordersError}
-              </div>
+              <SupabaseErrorAlert
+                error={ordersError}
+                onDismiss={() => setOrdersError(null)}
+              />
             ) : filteredOrders.length === 0 ? (
               <div className="bg-white border border-[#EAE5DC] rounded-3xl p-8 text-center space-y-2">
                 <Package className="w-7 h-7 text-[#8C938E] mx-auto" />

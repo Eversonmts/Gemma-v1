@@ -49,16 +49,107 @@ export function buildStoreManifestHref(storeKey?: string | null): string {
     : '/manifest.webmanifest';
 }
 
-export function ensureStoreManifestLink(storeKey?: string | null): string {
+export function buildStoreManifestObject(input: StorePwaHeadInput): Record<string, any> | null {
+  const cleanKey = String(input.slug || input.empresaId || '').trim().toLowerCase();
+  if (!cleanKey) return null;
+  const safeName = String(input.name || '').trim() || 'Loja Virtual';
+  const shortName =
+    safeName.length <= 15
+      ? safeName
+      : safeName.split(/\s+/).slice(0, 2).join(' ').slice(0, 15).trim();
+  const safeColor =
+    input.themeColor && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(input.themeColor.trim())
+      ? input.themeColor.trim()
+      : '#1F513F';
+  const safeLogo = isSafeAbsoluteOrRelativeUrl(input.logoUrl);
+  const storeScope = `/loja/${encodeURIComponent(cleanKey)}/`;
+  const startUrl = `/loja/${encodeURIComponent(cleanKey)}/?source=pwa`;
+
+  const icons = safeLogo
+    ? [
+        { src: safeLogo, sizes: '192x192', purpose: 'any' },
+        { src: safeLogo, sizes: '512x512', purpose: 'any' },
+        {
+          src: '/pwa-maskable-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ]
+    : [
+        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        {
+          src: '/pwa-maskable-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ];
+
+  return {
+    id: storeScope,
+    name: safeName,
+    short_name: shortName || safeName,
+    description: `Catálogo online e pedidos de ${safeName}.`,
+    start_url: startUrl,
+    scope: storeScope,
+    display: 'standalone',
+    orientation: 'portrait-primary',
+    theme_color: safeColor,
+    background_color: '#FAF8F5',
+    lang: 'pt-BR',
+    icons,
+  };
+}
+
+let activeBlobManifestUrl: string | null = null;
+
+export function applyStoreManifestBlobFallback(input: StorePwaHeadInput): string {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return '';
+  const manifestObj = buildStoreManifestObject(input);
+  if (!manifestObj) return '';
+  if (activeBlobManifestUrl) {
+    try {
+      URL.revokeObjectURL(activeBlobManifestUrl);
+    } catch {
+      // ignora erro de revoke
+    }
+    activeBlobManifestUrl = null;
+  }
+  const blob = new Blob([JSON.stringify(manifestObj)], {
+    type: 'application/manifest+json',
+  });
+  const blobUrl = URL.createObjectURL(blob);
+  activeBlobManifestUrl = blobUrl;
+  upsertLink('manifest', blobUrl);
+  return blobUrl;
+}
+
+export function ensureStoreManifestLink(
+  storeKey?: string | null,
+  fallbackMeta?: StorePwaHeadInput
+): string {
   if (typeof document === 'undefined') return '';
   const href = buildStoreManifestHref(storeKey);
   upsertLink('manifest', href);
+  if (fallbackMeta && storeKey && typeof fetch === 'function') {
+    void fetch(href, { method: 'GET', cache: 'no-store' })
+      .then((res) => {
+        if (!res.ok) {
+          applyStoreManifestBlobFallback(fallbackMeta);
+        }
+      })
+      .catch(() => {
+        applyStoreManifestBlobFallback(fallbackMeta);
+      });
+  }
   return href;
 }
 
 /**
  * Atualiza dinamicamente manifest, ícone Apple, título e cor do navegador
- * para que cada loja funcione como um PWA independente.
+ * para que cada loja funcione como um PWA independente vinculado a /loja/<slug>/.
  */
 export function applyStorePwaHead(input: StorePwaHeadInput): void {
   if (typeof document === 'undefined') return;

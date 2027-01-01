@@ -60,7 +60,11 @@ import {
 } from '../lib/storefrontTracking';
 import { applyStorePwaHead } from '../lib/pwaTenant';
 import { StorefrontOrderTracker } from '../components/StorefrontOrderTracker';
-import { SupabaseErrorAlert, SupabaseErrorState } from '../components/SupabaseErrorAlert';
+import {
+  extractSupabaseError,
+  SupabaseErrorAlert,
+  SupabaseErrorState,
+} from '../components/SupabaseErrorAlert';
 import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
 import { StorefrontPwaInstallBanner } from '../components/storefront/StorefrontPwaInstallBanner';
 import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
@@ -70,9 +74,11 @@ import {
 } from '../components/storefront/CustomerAccountModal';
 import {
   CustomerAccount,
+  CustomerOrder,
   fetchCustomerAccount,
   getCustomerInitials,
   getCustomerSession,
+  hydrateStoreSessionFromToken,
   onCustomerAuthStateChange,
   signOutCustomerAccount,
 } from '../lib/customerAccountApi';
@@ -148,6 +154,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     phone: string;
   } | null>(null);
   const [customerAccount, setCustomerAccount] = useState<CustomerAccount | null>(null);
+  const [tokenHydratedOrders, setTokenHydratedOrders] = useState<CustomerOrder[] | null>(
+    null
+  );
+  const [storeSessionError, setStoreSessionError] = useState<SupabaseErrorState | null>(
+    null
+  );
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalPurpose, setAuthModalPurpose] = useState<'account' | 'track'>('account');
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
@@ -390,6 +402,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     let active = true;
     // Ao trocar de loja, limpa imediatamente qualquer conta/dado da loja anterior.
     setCustomerAccount(null);
+    setTokenHydratedOrders(null);
+    setStoreSessionError(null);
     setIdentifiedClient(null);
     setIdentifiedPhone('');
     setLookupPhoneInput('');
@@ -398,10 +412,22 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
     const loadAuthenticatedCustomer = async () => {
       if (!empresaSlug) return;
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search || '');
+        if (params.get('pedido')?.trim() && params.get('tk')?.trim()) {
+          return;
+        }
+      }
       const session = await getCustomerSession(empresaSlug);
       if (!active || !session) return;
       const res = await fetchCustomerAccount(empresaSlug);
-      if (!active || !res.ok || !res.data) return;
+      if (!active) return;
+      if (!res.ok || !res.data) {
+        if (res.rawError) {
+          setStoreSessionError(extractSupabaseError(res.rawError));
+        }
+        return;
+      }
       applyCustomerAccountToForm(res.data);
     };
     void loadAuthenticatedCustomer();
@@ -410,6 +436,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       if (!active) return;
       if (!session || session.empresaSlug !== empresaSlug.trim().toLowerCase()) {
         setCustomerAccount(null);
+        setTokenHydratedOrders(null);
         return;
       }
       if (empresaSlug) {
@@ -530,10 +557,34 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     handleOpenAuthModal('track');
   };
 
+  const handleTokenSessionValidated = React.useCallback(
+    (pedidoId: string, token: string) => {
+      if (!empresaSlug || !pedidoId || !token) return;
+      void hydrateStoreSessionFromToken(empresaSlug, pedidoId, token, empresaId, {
+        notify: false,
+      }).then((res) => {
+        if (!res.ok || !res.data) {
+          if (res.rawError) {
+            setStoreSessionError(extractSupabaseError(res.rawError));
+          }
+          return;
+        }
+        setStoreSessionError(null);
+        applyCustomerAccountToForm(res.data.account);
+        setTokenHydratedOrders(res.data.orders);
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [empresaSlug, empresaId]
+  );
+
   const handleCustomerSignOut = async () => {
     await signOutCustomerAccount(empresaSlug);
-    clearSavedStorefrontPhone(empresaId || empresaSlug);
+    if (empresaSlug) clearSavedStorefrontPhone(empresaSlug);
+    if (empresaId && empresaId !== empresaSlug) clearSavedStorefrontPhone(empresaId);
     setCustomerAccount(null);
+    setTokenHydratedOrders(null);
+    setStoreSessionError(null);
     setIdentifiedClient(null);
     setIdentifiedPhone('');
     setLookupPhoneInput('');
@@ -1373,6 +1424,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     className="w-full h-10 pl-9 pr-3 rounded-xl bg-white border border-[#E3DDD2] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
                   />
                 </div>
+              )}
+
+              {storeSessionError && (
+                <SupabaseErrorAlert
+                  error={storeSessionError}
+                  onDismiss={() => setStoreSessionError(null)}
+                />
               )}
 
               {loadError && (
@@ -2274,6 +2332,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         highlightedOrderId={recentOrderBanner?.pedidoId || confirmation?.pedidoId || null}
         trackingToken={trackingTokenParam}
         whatsappHref={whatsappHref}
+        onTokenSessionValidated={handleTokenSessionValidated}
         onClientUpdated={(updated) => {
           if (trackingTokenParam) return;
           setIdentifiedClient(updated);
@@ -2326,6 +2385,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           primaryColor={storePrimary}
           secondaryColor={storeSecondary}
           account={customerAccount}
+          initialOrders={tokenHydratedOrders}
           onAccountChange={(updated) => applyCustomerAccountToForm(updated)}
           onSignOut={() => void handleCustomerSignOut()}
           onOpenTracker={

@@ -176,17 +176,65 @@ export function cleanPhoneDigits(phone: string | null | undefined): string {
   return phone.replace(/\D/g, '');
 }
 
+/**
+ * Normalização global de telefone brasileiro (Lojacq):
+ * - Remove todos os caracteres não numéricos
+ * - Se começar com "55" e tiver 12 ou 13 dígitos, remove o prefixo "55"
+ * - Mantém DDD (2 dígitos) + número
+ * - Se após o DDD houver 8 dígitos (total 10), adiciona automaticamente o "9" na frente
+ */
+export function normalizeBrazilianPhone(raw: string | null | undefined): string {
+  let digits = cleanPhoneDigits(raw);
+  if (!digits) return '';
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 10) {
+    digits = `${digits.slice(0, 2)}9${digits.slice(2)}`;
+  }
+  if (digits.length > 11) {
+    digits = digits.slice(0, 11);
+  }
+  return digits;
+}
+
+/**
+ * Máscara visual progressiva (41) 99914-5829.
+ * Remove DDI 55 se colado com 12/13 dígitos, sem injetar o "9" no meio da digitação.
+ */
+export function formatBrazilianPhoneMask(raw: string | null | undefined): string {
+  let digits = cleanPhoneDigits(raw);
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
+}
+
+/**
+ * Normaliza (remove 55, adiciona 9 quando necessário) e formata como (41) 99914-5829.
+ */
+export function formatNormalizedBrazilianPhone(raw: string | null | undefined): string {
+  const normalized = normalizeBrazilianPhone(raw);
+  if (!normalized) return '';
+  return formatBrazilianPhoneMask(normalized);
+}
+
 export function phonesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
-  const da = cleanPhoneDigits(a);
-  const db = cleanPhoneDigits(b);
+  const da = normalizeBrazilianPhone(a);
+  const db = normalizeBrazilianPhone(b);
   if (!da || !db) return false;
-  if (da === db) return true;
-  const strip55 = (s: string) => (s.startsWith('55') && s.length >= 12 ? s.slice(2) : s);
-  return strip55(da) === strip55(db);
+  return da === db;
 }
 
 export function buildWhatsAppUrl(phone: string | null | undefined, message?: string): string | null {
-  const digits = cleanPhoneDigits(phone);
+  const digits = normalizeBrazilianPhone(phone);
   if (!digits) return null;
   const full = digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
   const query = message ? `?text=${encodeURIComponent(message)}` : '';
@@ -194,7 +242,7 @@ export function buildWhatsAppUrl(phone: string | null | undefined, message?: str
 }
 
 export function buildSmsUrl(phone: string | null | undefined, message?: string): string | null {
-  const digits = cleanPhoneDigits(phone);
+  const digits = normalizeBrazilianPhone(phone);
   if (!digits) return null;
   const query = message ? `?body=${encodeURIComponent(message)}` : '';
   return `sms:${digits}${query}`;

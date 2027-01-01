@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   CheckCircle2,
   Clock,
   MapPin,
@@ -15,7 +16,14 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
-import { COMMON_CITIES, formatarDataBR, formatBRL } from '../lib/format';
+import {
+  COMMON_CITIES,
+  extractLocalISODate,
+  formatarDataBR,
+  formatBRL,
+  getHojeLocalISO,
+  shiftISO,
+} from '../lib/format';
 import { useBodyScrollLock } from '../lib/scrollLock';
 import { lookupCustomerOrder } from '../lib/orderLookupApi';
 import {
@@ -86,6 +94,7 @@ interface StorefrontOrderTrackerProps {
   trackingToken?: string | null;
   whatsappHref?: string | null;
   onClientUpdated?: (client: IdentifiedStorefrontClient) => void;
+  onTokenSessionValidated?: (pedidoId: string, token: string) => void;
 }
 
 const PROGRESS_STEPS = ['Em Análise', 'Pendente', 'Em Rota', 'Entregue'] as const;
@@ -103,6 +112,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   trackingToken = null,
   whatsappHref = null,
   onClientUpdated,
+  onTokenSessionValidated,
 }) => {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
   const [clientData, setClientData] = useState<IdentifiedStorefrontClient | null>(
@@ -205,6 +215,9 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           if (tokenRes.order.servidor_agora) {
             setServidorAgora(tokenRes.order.servidor_agora);
           }
+          if (!isBackground) {
+            onTokenSessionValidated?.(tokenRes.order.pedido_id || highlightedOrderId, cleanToken);
+          }
           return;
         }
 
@@ -304,6 +317,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       highlightedOrderId,
       clientData?.nome,
       clienteNome,
+      onTokenSessionValidated,
     ]
   );
 
@@ -735,25 +749,37 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                 '';
               const itemsSubtotalSum = order.itens.reduce((sum, it) => {
                 const sub =
-                  it.subtotal != null
+                  it.subtotal != null && it.subtotal > 0
                     ? it.subtotal
-                    : it.preco_unitario != null
+                    : it.preco_unitario != null && it.preco_unitario > 0
                       ? it.preco_unitario * it.quantidade
-                      : null;
-                return sub != null ? sum + sub : sum;
+                      : 0;
+                return sum + sub;
               }, 0);
-              const hasPricedItems = order.itens.some(
-                (it) => it.subtotal != null || it.preco_unitario != null
+              const positiveItemsSum = Number(itemsSubtotalSum.toFixed(2));
+              const derivedProductsFromTotal = Math.max(
+                0,
+                Number(((order.valor_total || 0) - (order.taxa_entrega || 0)).toFixed(2))
               );
+              const rpcSubtotal = Number(order.subtotal_produtos ?? order.valor_produtos ?? 0);
               const subtotalProdutos =
-                order.valor_produtos != null && Number.isFinite(order.valor_produtos)
-                  ? order.valor_produtos
-                  : hasPricedItems
-                    ? Number(itemsSubtotalSum.toFixed(2))
-                    : Math.max(
-                        0,
-                        Number((order.valor_total - order.taxa_entrega).toFixed(2))
-                      );
+                Number.isFinite(rpcSubtotal) && rpcSubtotal > 0
+                  ? Number(rpcSubtotal.toFixed(2))
+                  : positiveItemsSum > 0
+                    ? positiveItemsSum
+                    : derivedProductsFromTotal;
+
+              // Data agendada explícita vs previsão padrão (+2 dias corridos a partir de created_at)
+              const scheduledDateRaw =
+                order.data_entrega_prevista ||
+                order.data_entrega ||
+                order.agendamento ||
+                null;
+              const scheduledDateISO = extractLocalISODate(scheduledDateRaw);
+              const orderCreatedISO =
+                extractLocalISODate(order.created_at || order.criado_em) ||
+                getHojeLocalISO();
+              const estimatedDeliveryISO = shiftISO(orderCreatedISO, 2);
 
               const isHighlighted = matchesOrderRef(order, highlightedOrderId);
 
@@ -795,6 +821,24 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       {statusMeta.label}
                     </span>
                   </div>
+
+                  {/* Previsão de entrega / Data agendada */}
+                  {!isCancelled && (
+                    <div
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold ${
+                        scheduledDateISO
+                          ? 'bg-[#DCFCE7]/60 border-[#86EFAC] text-[#166534]'
+                          : 'bg-[#F4EEF8] border-[#DFD2EA] text-[#3B184B]'
+                      }`}
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {scheduledDateISO
+                          ? `Data agendada: ${formatarDataBR(scheduledDateISO)}`
+                          : `Previsão de entrega: até ${formatarDataBR(estimatedDeliveryISO)}`}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Barra simples de progresso */}
                   {!isCancelled && (
@@ -937,11 +981,17 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                     {order.itens.length > 0 ? (
                       <ul className="divide-y divide-[#EAE5DC]/70">
                         {order.itens.map((item, idx) => {
-                          const itemSubtotal =
-                            item.subtotal != null
+                          const rawItemSubtotal =
+                            item.subtotal != null && item.subtotal > 0
                               ? item.subtotal
-                              : item.preco_unitario != null
+                              : item.preco_unitario != null && item.preco_unitario > 0
                                 ? item.preco_unitario * item.quantidade
+                                : null;
+                          const itemSubtotal =
+                            rawItemSubtotal != null && rawItemSubtotal > 0
+                              ? rawItemSubtotal
+                              : order.itens.length === 1 && subtotalProdutos > 0
+                                ? subtotalProdutos
                                 : null;
                           return (
                             <li
@@ -954,7 +1004,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                                 </strong>{' '}
                                 {item.nome}
                               </span>
-                              {itemSubtotal !== null && (
+                              {itemSubtotal !== null && itemSubtotal > 0 && (
                                 <span className="font-mono font-semibold text-[#1F2421] shrink-0">
                                   — {formatBRL(itemSubtotal)}
                                 </span>

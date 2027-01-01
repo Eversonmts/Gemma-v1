@@ -676,13 +676,19 @@ async function startServer() {
             src: rawLogoUrl,
             sizes: '192x192',
             ...(inferIconType(rawLogoUrl) ? { type: inferIconType(rawLogoUrl) } : {}),
-            purpose: 'any maskable',
+            purpose: 'any',
           },
           {
             src: rawLogoUrl,
             sizes: '512x512',
             ...(inferIconType(rawLogoUrl) ? { type: inferIconType(rawLogoUrl) } : {}),
-            purpose: 'any maskable',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
           },
         ]
       : [
@@ -706,14 +712,16 @@ async function startServer() {
           },
         ];
 
-    const startId = `/?loja=${encodeURIComponent(manifestKey)}`;
+    const storeRouteSegment = resolvedSlug || String(empresa.id).trim();
+    const storeScope = `/loja/${encodeURIComponent(storeRouteSegment)}/`;
+    const storeStartUrl = `/loja/${encodeURIComponent(storeRouteSegment)}/?source=pwa`;
     const manifest = {
-      id: startId,
+      id: storeScope,
       name: storeName,
       short_name: shortName || storeName,
       description,
-      start_url: `${origin}/?source=pwa&loja=${encodeURIComponent(manifestKey)}`,
-      scope: '/',
+      start_url: storeStartUrl,
+      scope: storeScope,
       display: 'standalone',
       orientation: 'portrait-primary',
       theme_color: themeColor,

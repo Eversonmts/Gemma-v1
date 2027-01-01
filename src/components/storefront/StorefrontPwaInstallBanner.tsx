@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, PlusSquare, Share, Smartphone, X } from 'lucide-react';
 import {
   hasCapturedInstallPrompt,
-  triggerGlobalPWAInstall,
+  triggerInstallPrompt,
   usePWAInstall,
 } from '../../hooks/usePWAInstall';
 import { revalidateServiceWorker } from '../../lib/notifications';
@@ -19,7 +19,7 @@ interface StorefrontPwaInstallBannerProps {
 export const StorefrontPwaInstallBanner: React.FC<
   StorefrontPwaInstallBannerProps
 > = ({ storeName, storeKey, logoUrl, primaryColor, className = '' }) => {
-  const { isInstalled, isIosSafari, triggerInstall } = usePWAInstall();
+  const { isInstalled, isIosSafari, triggerInstallPrompt: runPrompt } = usePWAInstall();
   const [showIosModal, setShowIosModal] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -45,32 +45,37 @@ export const StorefrontPwaInstallBanner: React.FC<
   const handleInstallClick = async () => {
     setInlineNotice(null);
 
-    // 1. Fluxo principal: prompt nativo capturado via beforeinstallprompt (ZERO tutorial)
+    // 1. Fluxo principal: prompt nativo capturado via beforeinstallprompt
     if (hasCapturedInstallPrompt()) {
-      await triggerInstall();
+      await runPrompt();
       return;
     }
 
-    // 2. iOS / Safari: navegador bloqueia instalação programática -> guia curto do Safari
+    // 2. iOS / Safari: navegador não expõe beforeinstallprompt -> exibe orientação curta após tentativa
     if (isIosSafari) {
       setShowIosModal(true);
       return;
     }
 
-    // 3. Android / Desktop sem prompt ainda: revalida SW e manifest da loja silenciosamente
+    // 3. Android / Desktop sem prompt ainda: revalida SW e manifest da loja (com fallback blob)
     setChecking(true);
     try {
       if (storeKey) {
-        ensureStoreManifestLink(storeKey);
+        ensureStoreManifestLink(storeKey, {
+          slug: storeKey,
+          name: cleanName,
+          logoUrl: safeLogo || null,
+          themeColor: safeColor,
+        });
       }
       await revalidateServiceWorker();
       await new Promise((resolve) => setTimeout(resolve, 180));
       if (hasCapturedInstallPrompt()) {
-        await triggerGlobalPWAInstall();
+        await triggerInstallPrompt();
         return;
       }
       setInlineNotice(
-        'O navegador ainda não liberou o aviso automático de instalação. Você pode instalar pelo menu do navegador.'
+        'Para instalar agora, abra o menu do navegador e toque em "Instalar aplicativo" ou "Adicionar à tela inicial".'
       );
     } finally {
       setChecking(false);

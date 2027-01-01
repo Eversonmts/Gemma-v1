@@ -1,5 +1,9 @@
 import { supabase } from './supabase';
-import { cleanPhoneDigits, phonesMatch } from './format';
+import {
+  cleanPhoneDigits,
+  formatBrazilianPhoneMask,
+  normalizeBrazilianPhone,
+} from './format';
 import { getEmpresaCacheScope } from './empresaTenant';
 
 const STORAGE_PREFIX = 'gema_storefront_phone_';
@@ -110,45 +114,12 @@ export function inferUfFromCity(cidade: string | null | undefined): string {
   return '';
 }
 
-/**
- * Normaliza WhatsApp brasileiro para formato limpo de 11 dígitos.
- * - Remove tudo que não é número
- * - Remove DDI 55 quando colado com 12 ou 13 dígitos
- * - Se tiver 10 dígitos (DDD + 8), insere automaticamente o '9' após o DDD
- */
 export function normalizeBrazilianWhatsApp(raw: string | null | undefined): string {
-  let digits = cleanPhoneDigits(raw);
-  if (!digits) return '';
-  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
-    digits = digits.slice(2);
-  }
-  if (digits.length === 10) {
-    digits = `${digits.slice(0, 2)}9${digits.slice(2)}`;
-  }
-  if (digits.length > 11) {
-    digits = digits.slice(0, 11);
-  }
-  return digits;
+  return normalizeBrazilianPhone(raw);
 }
 
-/**
- * Máscara visual progressiva (41) 99999-9999.
- * Não injeta o 9 no meio da digitação para não atrapalhar o usuário;
- * use normalizeBrazilianWhatsApp no blur/submit.
- */
 export function formatBrazilianWhatsAppMask(raw: string | null | undefined): string {
-  let digits = cleanPhoneDigits(raw);
-  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
-    digits = digits.slice(2);
-  }
-  digits = digits.slice(0, 11);
-  if (digits.length === 0) return '';
-  if (digits.length <= 2) return `(${digits}`;
-  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
-  if (digits.length <= 10) {
-    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
-  }
-  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
+  return formatBrazilianPhoneMask(raw);
 }
 
 function getStorageKey(empresaScope: string): string {
@@ -274,8 +245,11 @@ export interface TrackedOrder {
   criado_em: string | null;
   created_at?: string | null;
   data_entrega?: string | null;
+  data_entrega_prevista?: string | null;
+  agendamento?: string | null;
   taxa_entrega: number;
   valor_produtos?: number | null;
+  subtotal_produtos?: number | null;
   valor_total: number;
   itens_resumo: string | null;
   quantidade_total: number | null;
@@ -414,8 +388,12 @@ function normalizeTrackedOrderRow(row: any): TrackedOrder {
     criado_em: row?.criado_em ?? row?.created_at ?? null,
     created_at: row?.criado_em ?? row?.created_at ?? null,
     data_entrega: row?.data_entrega ?? null,
+    data_entrega_prevista:
+      row?.data_entrega_prevista ?? row?.data_agendada ?? row?.agendamento_data ?? null,
+    agendamento: row?.agendamento ? String(row.agendamento).trim() : null,
     taxa_entrega: Math.max(0, Number(row?.taxa_entrega ?? 0) || 0),
     valor_produtos: toFiniteNumber(row?.valor_produtos),
+    subtotal_produtos: toFiniteNumber(row?.subtotal_produtos ?? row?.valor_produtos),
     valor_total: Math.max(0, Number(row?.valor_total ?? row?.total ?? 0) || 0),
     itens_resumo: itensResumo,
     quantidade_total:

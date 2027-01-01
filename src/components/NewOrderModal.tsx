@@ -28,12 +28,15 @@ import {
   COMMON_CITIES,
   extractLocalISODate,
   formatarDataBR,
+  formatBrazilianPhoneMask,
   formatBRL,
   formatClientAddress,
+  formatNormalizedBrazilianPhone,
   formatShortDate,
   getHojeLocalISO,
   getOntemLocalISO,
   getOrderEffectiveDateISO,
+  normalizeBrazilianPhone,
   phonesMatch,
   resolveRootProductSpec,
 } from '../lib/format';
@@ -771,7 +774,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
       const payload = {
         nome: newCliNome.trim(),
-        telefone: newCliTelefone.trim() || null,
+        telefone: normalizeBrazilianPhone(newCliTelefone) || newCliTelefone.trim() || null,
         endereco: newCliEndereco.trim() || null,
         numero: newCliNumero.trim() || null,
         cidade: newCliCidade.trim() || null,
@@ -1408,7 +1411,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             Number(String(newCliTaxaEntrega || taxaEntrega).replace(',', '.')) || 0;
           const newClientPayload = {
             nome: newCliNome.trim(),
-            telefone: newCliTelefone.trim() || null,
+            telefone: normalizeBrazilianPhone(newCliTelefone) || newCliTelefone.trim() || null,
             endereco: newCliEndereco.trim() || null,
             numero: newCliNumero.trim() || null,
             cidade: newCliCidade.trim() || null,
@@ -2465,7 +2468,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                               const digits = cleanPhoneDigits(raw);
                               handleSwitchClientMode('novo');
                               if (digits.length >= 2 && !/[a-zA-ZÀ-ÿ]/.test(raw)) {
-                                setNewCliTelefone(digits);
+                                setNewCliTelefone(formatNormalizedBrazilianPhone(digits));
                               } else if (raw) {
                                 setNewCliNome(raw);
                               }
@@ -2589,9 +2592,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </label>
                 <input
                   type="tel"
+                  inputMode="tel"
                   placeholder="(41) 99999-9999"
                   value={newCliTelefone}
-                  onChange={(e) => setNewCliTelefone(e.target.value)}
+                  onChange={(e) => setNewCliTelefone(formatBrazilianPhoneMask(e.target.value))}
+                  onBlur={() => setNewCliTelefone((prev) => formatNormalizedBrazilianPhone(prev))}
                   className="w-full min-h-[42px] px-3.5 py-2 bg-surface border border-border rounded-xl text-sm text-ink outline-none focus:border-primary"
                 />
               </div>

@@ -180,7 +180,14 @@ BEGIN
     'status', COALESCE(p.status, 'analise'),
     'criado_em', p.created_at,
     'data_entrega', p.data_entrega,
-    'valor_produtos', COALESCE(p.valor_produtos, 0),
+    'data_entrega_prevista', COALESCE(
+      NULLIF(TRIM(COALESCE(pj.data->>'data_entrega_prevista', '')), ''),
+      NULLIF(TRIM(COALESCE(pj.data->>'data_agendada', '')), ''),
+      p.data_entrega::text
+    ),
+    'agendamento', NULLIF(TRIM(COALESCE(pj.data->>'agendamento', '')), ''),
+    'valor_produtos', totals.subtotal_produtos,
+    'subtotal_produtos', totals.subtotal_produtos,
     'taxa_entrega', COALESCE(p.taxa_entrega, 0),
     'valor_total', COALESCE(p.valor_total, 0),
     'forma_pagamento', COALESCE(p.forma_pagamento, 'nao_informado'),
@@ -228,7 +235,7 @@ BEGIN
           jsonb_build_object(
             'produto_nome', pi.produto_nome,
             'quantidade', pi.quantidade,
-            'preco_unitario', pi.preco_unitario_venda,
+            'preco_unitario', COALESCE(NULLIF(pi.preco_unitario_venda, 0), 0),
             'subtotal', ROUND((COALESCE(pi.preco_unitario_venda, 0) * COALESCE(pi.quantidade, 1))::numeric, 2)
           )
           ORDER BY pi.produto_nome
@@ -246,6 +253,18 @@ BEGIN
    AND c.empresa_id = p.empresa_id
   CROSS JOIN LATERAL (SELECT to_jsonb(p) AS data) pj
   CROSS JOIN LATERAL (SELECT COALESCE(to_jsonb(c), '{}'::jsonb) AS data) cj
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(
+      NULLIF(p.valor_produtos, 0),
+      NULLIF((
+        SELECT ROUND(SUM(COALESCE(pi.preco_unitario_venda, 0) * COALESCE(pi.quantidade, 1))::numeric, 2)
+        FROM public.pedido_itens pi
+        WHERE pi.pedido_id = p.id
+      ), 0),
+      GREATEST(0, ROUND((COALESCE(p.valor_total, 0) - COALESCE(p.taxa_entrega, 0))::numeric, 2)),
+      0
+    ) AS subtotal_produtos
+  ) totals
   CROSS JOIN LATERAL (
     SELECT
       COALESCE(
