@@ -23,6 +23,10 @@ interface WhatsAppTemplateModalProps {
   order: Pedido | null;
   initialTemplateKey: WhatsAppTemplateKey;
   templates: WhatsAppTemplatesConfig;
+  skipTrackingToken?: boolean;
+  partnerStoreName?: string;
+  partnerDeliveryCode?: string | null;
+  partnerItemsSummary?: string | null;
   onClose: () => void;
   onTemplatesUpdated?: (next: WhatsAppTemplatesConfig) => void;
 }
@@ -86,6 +90,10 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
   order,
   initialTemplateKey,
   templates,
+  skipTrackingToken = false,
+  partnerStoreName,
+  partnerDeliveryCode = null,
+  partnerItemsSummary = null,
   onClose,
   onTemplatesUpdated,
 }) => {
@@ -112,10 +120,39 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setTrackingError(null);
     setCopiedLink(false);
 
-    const shortCode = deriveOrderShortCode(order);
+    const shortCode = partnerDeliveryCode || deriveOrderShortCode(order);
     setTrackingCode(shortCode);
 
+    const buildPartnerRendered = (tplStr: string) => {
+      const rendered = renderOrderWhatsAppMessage(tplStr, order, {
+        codigoCurto: shortCode,
+        trackingUrl: null,
+      })
+        .replace(/\{\{link_acompanhamento\}\}/gi, '')
+        .trim();
+      const extraLines: string[] = [];
+      if (partnerStoreName && !rendered.toLowerCase().includes(partnerStoreName.toLowerCase())) {
+        extraLines.push(`*${partnerStoreName}*`);
+      }
+      if (partnerItemsSummary && !rendered.includes(partnerItemsSummary)) {
+        extraLines.push(`Itens: ${partnerItemsSummary}`);
+      }
+      if (partnerDeliveryCode && !rendered.includes(partnerDeliveryCode)) {
+        extraLines.push(`Código de entrega: *#${partnerDeliveryCode}*`);
+      }
+      return extraLines.length > 0 ? `${extraLines.join('\n')}\n\n${rendered}` : rendered;
+    };
+
     const tpl = getTemplateString(templates, initialTemplateKey);
+    if (skipTrackingToken) {
+      setTrackingUrl(null);
+      setTrackingLoading(false);
+      setMessageText(buildPartnerRendered(tpl));
+      return () => {
+        active = false;
+      };
+    }
+
     setMessageText(
       renderOrderWhatsAppMessage(tpl, order, {
         codigoCurto: shortCode,
@@ -148,7 +185,7 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     return () => {
       active = false;
     };
-  }, [open, order?.id, initialTemplateKey, templates]);
+  }, [open, order?.id, initialTemplateKey, templates, skipTrackingToken, partnerStoreName, partnerDeliveryCode, partnerItemsSummary]);
 
   if (!open || !order) return null;
 
@@ -156,6 +193,26 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setSelectedKey(key);
     setSavedDefaultOk(false);
     const tpl = getTemplateString(templates, key);
+    if (skipTrackingToken) {
+      const rendered = renderOrderWhatsAppMessage(tpl, order, {
+        codigoCurto: trackingCode || partnerDeliveryCode || deriveOrderShortCode(order),
+        trackingUrl: null,
+      })
+        .replace(/\{\{link_acompanhamento\}\}/gi, '')
+        .trim();
+      const extraLines: string[] = [];
+      if (partnerStoreName && !rendered.toLowerCase().includes(partnerStoreName.toLowerCase())) {
+        extraLines.push(`*${partnerStoreName}*`);
+      }
+      if (partnerItemsSummary && !rendered.includes(partnerItemsSummary)) {
+        extraLines.push(`Itens: ${partnerItemsSummary}`);
+      }
+      if (partnerDeliveryCode && !rendered.includes(partnerDeliveryCode)) {
+        extraLines.push(`Código de entrega: *#${partnerDeliveryCode}*`);
+      }
+      setMessageText(extraLines.length > 0 ? `${extraLines.join('\n')}\n\n${rendered}` : rendered);
+      return;
+    }
     setMessageText(
       renderOrderWhatsAppMessage(tpl, order, {
         codigoCurto: trackingCode || deriveOrderShortCode(order),
@@ -226,17 +283,17 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
 
   // Resolve quaisquer variáveis inseridas manualmente na pré-visualização antes de gerar URL do WhatsApp/SMS
   const resolvedMessage = renderOrderWhatsAppMessage(messageText, order, {
-    codigoCurto: trackingCode || deriveOrderShortCode(order),
+    codigoCurto: trackingCode || partnerDeliveryCode || deriveOrderShortCode(order),
     trackingUrl,
   });
   const hasUnresolvedTrackingPlaceholder =
-    resolvedMessage.includes('{{link_acompanhamento}}');
+    !skipTrackingToken && resolvedMessage.includes('{{link_acompanhamento}}');
   const waUrl = hasUnresolvedTrackingPlaceholder
     ? null
-    : buildWhatsAppUrl(phoneInput, resolvedMessage);
+    : buildWhatsAppUrl(phoneInput, resolvedMessage.replace(/\{\{link_acompanhamento\}\}/gi, '').trim());
   const smsUrl = hasUnresolvedTrackingPlaceholder
     ? null
-    : buildSmsUrl(phoneInput, resolvedMessage);
+    : buildSmsUrl(phoneInput, resolvedMessage.replace(/\{\{link_acompanhamento\}\}/gi, '').trim());
 
   return (
     <ModalShell
@@ -273,42 +330,44 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
           })}
         </div>
 
-        {/* Tracking link status */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-2 border border-border text-[11px]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Link2 className="w-3.5 h-3.5 text-primary shrink-0" />
-            {trackingLoading ? (
-              <span className="text-muted">Gerando link individual do pedido...</span>
-            ) : trackingUrl ? (
-              <span className="font-mono text-ink truncate" title={trackingUrl}>
-                {trackingUrl}
-              </span>
-            ) : (
-              <span className="text-amber-700 dark:text-amber-300 font-semibold">
-                Link individual indisponível (verifique o erro abaixo)
-              </span>
+        {/* Tracking link status (oculto no modo parceiro isolado) */}
+        {!skipTrackingToken && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-2 border border-border text-[11px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Link2 className="w-3.5 h-3.5 text-primary shrink-0" />
+              {trackingLoading ? (
+                <span className="text-muted">Gerando link individual do pedido...</span>
+              ) : trackingUrl ? (
+                <span className="font-mono text-ink truncate" title={trackingUrl}>
+                  {trackingUrl}
+                </span>
+              ) : (
+                <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                  Link individual indisponível (verifique o erro abaixo)
+                </span>
+              )}
+            </div>
+            {trackingUrl && (
+              <button
+                type="button"
+                onClick={() => void handleCopyTrackingLink()}
+                className="h-7 px-2.5 rounded-lg bg-surface border border-border hover:border-primary/40 text-ink font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-600" />
+                    <span className="text-emerald-600">Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3 text-primary" />
+                    <span>Copiar link</span>
+                  </>
+                )}
+              </button>
             )}
           </div>
-          {trackingUrl && (
-            <button
-              type="button"
-              onClick={() => void handleCopyTrackingLink()}
-              className="h-7 px-2.5 rounded-lg bg-surface border border-border hover:border-primary/40 text-ink font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              {copiedLink ? (
-                <>
-                  <Check className="w-3 h-3 text-emerald-600" />
-                  <span className="text-emerald-600">Copiado</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3 h-3 text-primary" />
-                  <span>Copiar link</span>
-                </>
-              )}
-            </button>
-          )}
-        </div>
+        )}
 
         <SupabaseErrorAlert
           error={trackingError}
@@ -431,28 +490,34 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
           )}
 
           <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={savingDefault || !messageText.trim()}
-              onClick={() => void handleSaveAsDefault()}
-              className="h-8 px-2.5 rounded-lg text-[11px] font-semibold text-muted hover:text-primary hover:bg-primary-soft/60 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {savedDefaultOk ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  <span className="text-emerald-600 font-bold">Salvo como padrão!</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-3.5 h-3.5" />
-                  <span>
-                    {savingDefault
-                      ? 'Salvando padrão...'
-                      : '💾 Salvar como novo padrão'}
-                  </span>
-                </>
-              )}
-            </button>
+            {!skipTrackingToken ? (
+              <button
+                type="button"
+                disabled={savingDefault || !messageText.trim()}
+                onClick={() => void handleSaveAsDefault()}
+                className="h-8 px-2.5 rounded-lg text-[11px] font-semibold text-muted hover:text-primary hover:bg-primary-soft/60 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {savedDefaultOk ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="text-emerald-600 font-bold">Salvo como padrão!</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {savingDefault
+                        ? 'Salvando padrão...'
+                        : '💾 Salvar como novo padrão'}
+                    </span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <span className="text-[11px] text-muted">
+                Mensagem isolada desta loja
+              </span>
+            )}
 
             <button
               type="button"

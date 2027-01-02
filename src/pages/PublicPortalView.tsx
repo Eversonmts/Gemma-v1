@@ -51,6 +51,14 @@ import {
 } from '../lib/portalApi';
 import { readPartnerWorkspace } from '../lib/partnerConfigApi';
 import { ParceiroPreviewModal } from '../components/portal/ParceiroPreviewModal';
+import {
+  clearGlobalCustomerSession,
+  formatGlobalAddressSummary,
+  portalIdentificarClientePorTelefone,
+  readGlobalCustomerSession,
+  subscribeGlobalCustomerSession,
+  type GlobalCustomerSession,
+} from '../lib/globalCustomerSso';
 
 interface ActivePortalUser {
   clienteId: string;
@@ -125,8 +133,20 @@ export const PublicPortalView: React.FC = () => {
   // Preview Modal
   const [previewParceiro, setPreviewParceiro] = useState<PortalParceiro | null>(null);
 
-  // Usuário ativo exclusivamente real (base Lojaky)
+  // Usuário ativo exclusivamente real (sessão global única Lojaky)
   const [baseUser, setBaseUser] = useState<ActivePortalUser | null>(() => {
+    const globalSess = readGlobalCustomerSession();
+    if (globalSess) {
+      return {
+        clienteId: globalSess.cliente_id || globalSess.id,
+        nome: globalSess.nome || 'Cliente Lojaky',
+        email: '',
+        telefone: globalSess.telefone,
+        enderecoResumo:
+          globalSess.endereco_resumo ||
+          formatGlobalAddressSummary(globalSess.endereco_salvo),
+      };
+    }
     const existingSession = findAnyExistingLojakyCustomerSession();
     if (existingSession?.clienteId) {
       return {
@@ -158,11 +178,32 @@ export const PublicPortalView: React.FC = () => {
 
   useEffect(() => {
     applyGlobalLojakyIdentity('Lojaky — Portal Local da sua Região');
-    const unsub = subscribePortalDemoState(() => {
+    const unsubDemo = subscribePortalDemoState(() => {
       setStateVersion((v) => v + 1);
       setSelectedCity(getSelectedPortalCity());
     });
-    return unsub;
+    const mapGlobalToUser = (sess: GlobalCustomerSession): ActivePortalUser => ({
+      clienteId: sess.cliente_id || sess.id,
+      nome: sess.nome || 'Cliente Lojaky',
+      email: '',
+      telefone: sess.telefone,
+      enderecoResumo:
+        sess.endereco_resumo || formatGlobalAddressSummary(sess.endereco_salvo),
+    });
+    const unsubGlobal = subscribeGlobalCustomerSession((sess) => {
+      if (sess) {
+        const mapped = mapGlobalToUser(sess);
+        saveBaseUser(mapped);
+        setBaseUser(mapped);
+      } else {
+        saveBaseUser(null);
+        setBaseUser(null);
+      }
+    });
+    return () => {
+      unsubDemo();
+      unsubGlobal();
+    };
   }, []);
 
   useEffect(() => {
@@ -410,33 +451,63 @@ export const PublicPortalView: React.FC = () => {
     setPhoneLoading(true);
     try {
       const found = await lookupLojakyCustomerByPhone(phoneLookup);
-      if (!found.found || !found.clienteId) {
+      const ssoRes = await portalIdentificarClientePorTelefone({
+        telefone: found.found && found.telefone ? found.telefone : phoneLookup,
+        nome: found.found ? found.nome || null : null,
+        endereco_salvo: found.found
+          ? {
+              cidade: found.cidade || undefined,
+              rua: found.enderecoResumo || undefined,
+            }
+          : null,
+      });
+
+      const resolvedSess = ssoRes.session;
+      if (!found.found && (!ssoRes.ok || !resolvedSess)) {
         setLoginError(
-          'Telefone não localizado na base Lojaky. Confira o DDD e tente novamente.'
+          ssoRes.error ||
+            'Telefone não localizado na base Lojaky. Confira o DDD e tente novamente.'
         );
         return;
       }
+
       const user: ActivePortalUser = {
-        clienteId: found.clienteId,
-        nome: found.nome || 'Cliente Lojaky',
+        clienteId:
+          found.clienteId ||
+          resolvedSess?.cliente_id ||
+          resolvedSess?.id ||
+          `cli-${phoneLookup.replace(/\D/g, '')}`,
+        nome:
+          (found.found && found.nome) ||
+          resolvedSess?.nome ||
+          'Cliente Lojaky',
         email: '',
-        telefone: found.telefone || phoneLookup,
-        enderecoResumo: found.enderecoResumo || null,
+        telefone:
+          (found.found && found.telefone) ||
+          resolvedSess?.telefone ||
+          phoneLookup,
+        enderecoResumo:
+          (found.found && found.enderecoResumo) ||
+          resolvedSess?.endereco_resumo ||
+          formatGlobalAddressSummary(resolvedSess?.endereco_salvo || null) ||
+          null,
       };
       clearDemoCustomerSession();
       saveBaseUser(user);
       setBaseUser(user);
       setPhoneLookup('');
       setIsAccountModalOpen(false);
+      const targetCity =
+        found.cidade || resolvedSess?.endereco_salvo?.cidade || null;
       if (
-        found.cidade &&
-        PORTAL_CITIES.some((c) => c.toLowerCase() === found.cidade!.toLowerCase())
+        targetCity &&
+        PORTAL_CITIES.some((c) => c.toLowerCase() === targetCity.toLowerCase())
       ) {
         handleCityChange(
-          PORTAL_CITIES.find((c) => c.toLowerCase() === found.cidade!.toLowerCase())!
+          PORTAL_CITIES.find((c) => c.toLowerCase() === targetCity.toLowerCase())!
         );
       }
-      toast.success(`Bem-vindo(a) de volta, ${user.nome}!`);
+      toast.success(`Bem-vindo(a), ${user.nome}!`);
     } finally {
       setPhoneLoading(false);
     }
@@ -471,6 +542,7 @@ export const PublicPortalView: React.FC = () => {
 
   const handleSignOutCustomer = () => {
     clearDemoCustomerSession();
+    clearGlobalCustomerSession();
     saveBaseUser(null);
     setBaseUser(null);
     setIsAccountModalOpen(false);

@@ -24,6 +24,7 @@ import {
 import { COMMON_CITIES } from '../../lib/format';
 import { formatCepMask } from '../../lib/storefrontConfig';
 import { useBodyScrollLock } from '../../lib/scrollLock';
+import { portalIdentificarClientePorTelefone } from '../../lib/globalCustomerSso';
 
 interface CustomerPhoneAuthModalProps {
   open: boolean;
@@ -111,6 +112,28 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
 
       if (res.data.found) {
         const account = res.data.account;
+        const primaryAddr =
+          (account.enderecos || []).find((a) => a.principal) ||
+          (account.enderecos || [])[0] ||
+          null;
+        void portalIdentificarClientePorTelefone({
+          telefone: normalizedPhone,
+          nome: account.nome || null,
+          endereco_salvo: primaryAddr
+            ? {
+                rua: primaryAddr.endereco || undefined,
+                endereco: primaryAddr.endereco || undefined,
+                numero: primaryAddr.numero || undefined,
+                complemento: primaryAddr.complemento || undefined,
+                bairro: primaryAddr.bairro || undefined,
+                cidade: primaryAddr.cidade || undefined,
+                estado: primaryAddr.estado || undefined,
+                cep: primaryAddr.cep || undefined,
+                ponto_referencia: primaryAddr.ponto_referencia || undefined,
+                observacoes: primaryAddr.observacoes || undefined,
+              }
+            : null,
+        });
         toast.success(`Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`);
         onAuthenticated(account, normalizedPhone);
         onClose();
@@ -172,6 +195,26 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
       }
 
       const { account, alreadyRegistered } = res.data;
+      const primaryAddr =
+        (account.enderecos || []).find((a) => a.principal) ||
+        (account.enderecos || [])[0] ||
+        null;
+      void portalIdentificarClientePorTelefone({
+        telefone: normalizedPhone,
+        nome: account.nome || fullName.trim() || null,
+        endereco_salvo: {
+          rua: primaryAddr?.endereco || endereco.trim() || undefined,
+          endereco: primaryAddr?.endereco || endereco.trim() || undefined,
+          numero: primaryAddr?.numero || numero.trim() || 'S/N',
+          complemento: primaryAddr?.complemento || complemento.trim() || undefined,
+          bairro: primaryAddr?.bairro || bairro.trim() || undefined,
+          cidade: primaryAddr?.cidade || cidade.trim() || undefined,
+          estado: primaryAddr?.estado || finalUf || undefined,
+          cep: primaryAddr?.cep || cep.trim() || undefined,
+          ponto_referencia: primaryAddr?.ponto_referencia || pontoReferencia.trim() || undefined,
+          observacoes: primaryAddr?.observacoes || undefined,
+        },
+      });
       toast.success(
         alreadyRegistered
           ? `Conta encontrada! Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`

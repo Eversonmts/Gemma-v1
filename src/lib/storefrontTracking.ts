@@ -851,7 +851,7 @@ export function getTrackedOrderStatusMeta(status: string): {
     case 'na_cozinha':
     case 'preparando':
       return {
-        label: 'Na cozinha',
+        label: 'Em produção',
         badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
         stepIndex: 1,
       };

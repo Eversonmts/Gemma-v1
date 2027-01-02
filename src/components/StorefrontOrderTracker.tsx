@@ -30,6 +30,8 @@ import {
   demoOrderToTrackedOrder,
   getDemoOrders,
 } from '../lib/portalDemoData';
+import { portalListarPedidosParceiroReal } from '../lib/portalApi';
+import { portalIdentificarClientePorTelefone } from '../lib/globalCustomerSso';
 import { useBodyScrollLock } from '../lib/scrollLock';
 import { lookupCustomerOrder } from '../lib/orderLookupApi';
 import {
@@ -93,12 +95,65 @@ function isActiveTrackingStatus(status?: string | null): boolean {
   return (
     s === 'em_analise' ||
     s === 'analise' ||
+    s === 'em_producao' ||
+    s === 'na_cozinha' ||
+    s === 'preparando' ||
+    s === 'pronto' ||
     s === 'pendente' ||
     s === 'em_rota' ||
     s === 'proxima' ||
     s === 'remarcar' ||
     s === 'reagendar'
   );
+}
+
+function mapPartnerPedidoRowToTracked(
+  row: any,
+  fallbackStoreId?: string | null
+): TrackedOrder {
+  const rawItens = Array.isArray(row?.itens) ? row.itens : [];
+  const itens = rawItens.map((it: any) => ({
+    nome: String(it?.nome || 'Item'),
+    quantidade: Math.max(1, Number(it?.quantidade || 1)),
+    preco_unitario: Number(it?.preco_unitario || 0) || undefined,
+    subtotal: Number(it?.subtotal || 0) || undefined,
+  }));
+  const codigo = String(
+    row?.codigo_entrega || row?.codigo_curto || String(row?.id || '').slice(0, 6).toUpperCase()
+  ).replace(/^#+/, '');
+  const status = String(row?.status || 'em_analise').toLowerCase().trim();
+  const total = Math.max(0, Number(row?.total ?? row?.valor_total ?? 0));
+  const taxa = Math.max(0, Number(row?.taxa_entrega ?? 0));
+  const subtotal = Math.max(0, Number(row?.subtotal ?? total - taxa));
+  return {
+    id: String(row?.id || codigo),
+    pedido_id: String(row?.id || codigo),
+    codigo_curto: codigo || null,
+    cliente_nome: String(row?.cliente_nome || 'Cliente'),
+    cliente_telefone: row?.cliente_telefone ? String(row.cliente_telefone) : undefined,
+    endereco_resumo: row?.endereco_resumo ? String(row.endereco_resumo) : undefined,
+    status,
+    criado_em: row?.created_at || null,
+    created_at: row?.created_at || null,
+    data_entrega: null,
+    taxa_entrega: taxa,
+    valor_produtos: subtotal,
+    subtotal_produtos: subtotal,
+    valor_total: total,
+    itens_resumo: itens.map((it) => `${it.quantidade}x ${it.nome}`).join(', ') || null,
+    quantidade_total: itens.reduce((s, it) => s + it.quantidade, 0),
+    itens,
+    em_rota: status === 'em_rota',
+    lat: null,
+    lng: null,
+    precisao_m: null,
+    posicao_atualizada_em: null,
+    servidor_agora: new Date().toISOString(),
+    idade_segundos: null,
+    empresa_id: String(row?.parceiro_id || fallbackStoreId || ''),
+    forma_pagamento: row?.forma_pagamento ? String(row.forma_pagamento) : null,
+    status_pagamento: null,
+  };
 }
 
 function formatOrderDateTimeBR(raw?: string | null): string {
@@ -203,6 +258,7 @@ interface StorefrontOrderTrackerProps {
   empresaNome: string;
   telefone: string;
   clienteNome?: string;
+  isPartnerStore?: boolean;
   initialClient?: IdentifiedStorefrontClient | null;
   initialOrders?: CustomerOrder[] | null;
   justCreatedOrder?: TrackedOrder | null;
@@ -216,7 +272,7 @@ interface StorefrontOrderTrackerProps {
   onDismissSessionError?: () => void;
 }
 
-const PROGRESS_STEPS = ['Em análise', 'Pendente', 'Em rota', 'Entregue'] as const;
+const PROGRESS_STEPS = ['Em análise', 'Em produção', 'Saiu para entrega', 'Entregue'] as const;
 
 export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   open,
@@ -226,6 +282,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
   empresaNome,
   telefone,
   clienteNome,
+  isPartnerStore = false,
   initialClient = null,
   initialOrders = null,
   justCreatedOrder = null,
@@ -240,6 +297,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
 }) => {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
   const [statusFilterTab, setStatusFilterTab] = useState<'ativos' | 'todos'>('ativos');
+  const [historyScope, setHistoryScope] = useState<'loja' | 'todos'>('loja');
   const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
   const [hasInitializedTab, setHasInitializedTab] = useState(false);
   const [clientData, setClientData] = useState<IdentifiedStorefrontClient | null>(
@@ -366,16 +424,60 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
           ...seededFromAccount,
         ];
 
-        if (empresaId && empresaId.startsWith('demo-')) {
-          const demoList = getDemoOrders({
-            empresaId,
-            telefone: normalizedPhone || undefined,
-          }).map(demoOrderToTrackedOrder);
-          const mergedDemo = mergeTrackedOrders(
-            justCreatedOrder ? [justCreatedOrder] : [],
-            demoList
+        if (isPartnerStore || (empresaId && empresaId.startsWith('demo-'))) {
+          const scopeFilters =
+            historyScope === 'todos' && normalizedPhone.length >= 10
+              ? { telefone: normalizedPhone }
+              : {
+                  empresaId: empresaId || undefined,
+                  telefone: normalizedPhone || undefined,
+                };
+          const localPartnerOrders = getDemoOrders(scopeFilters).map(
+            demoOrderToTrackedOrder
           );
-          setOrders(mergedDemo);
+
+          let remotePartnerOrders: TrackedOrder[] = [];
+          if (
+            isPartnerStore &&
+            empresaId &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              empresaId
+            )
+          ) {
+            const rpcRes = await portalListarPedidosParceiroReal(empresaId);
+            if (rpcRes.ok && Array.isArray(rpcRes.data)) {
+              remotePartnerOrders = rpcRes.data
+                .filter((row: any) => {
+                  const rowTel = normalizeBrazilianWhatsApp(
+                    row?.cliente_telefone || ''
+                  );
+                  if (normalizedPhone.length >= 10 && rowTel) {
+                    return rowTel === normalizedPhone;
+                  }
+                  return (
+                    Boolean(highlightedOrderId) &&
+                    (String(row?.id || '') === highlightedOrderId ||
+                      String(row?.codigo_entrega || '') === highlightedOrderId)
+                  );
+                })
+                .map((row: any) => mapPartnerPedidoRowToTracked(row, empresaId));
+            }
+          }
+
+          const scopedJustCreated =
+            justCreatedOrder &&
+            (historyScope === 'todos' ||
+              !empresaId ||
+              !justCreatedOrder.empresa_id ||
+              justCreatedOrder.empresa_id === empresaId)
+              ? [justCreatedOrder]
+              : [];
+
+          const mergedPartner = mergeTrackedOrders(remotePartnerOrders, [
+            ...scopedJustCreated,
+            ...localPartnerOrders,
+          ]);
+          setOrders(mergedPartner);
           setServidorAgora(new Date().toISOString());
           setErrorState(null);
           setTokenInvalidReason(null);
@@ -402,11 +504,22 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
         setErrorState(null);
         setTokenInvalidReason(null);
 
-        const scopedOrders = res.orders.filter(
-          (o) => !empresaId || !o.empresa_id || o.empresa_id === empresaId
-        );
+        const scopedOrders =
+          historyScope === 'todos'
+            ? res.orders
+            : res.orders.filter(
+                (o) => !empresaId || !o.empresa_id || o.empresa_id === empresaId
+              );
 
-        let mergedOrders = mergeTrackedOrders(scopedOrders, extraLocal);
+        const crossPartnerLocal =
+          historyScope === 'todos'
+            ? getDemoOrders({ telefone: normalizedPhone }).map(demoOrderToTrackedOrder)
+            : [];
+
+        let mergedOrders = mergeTrackedOrders(scopedOrders, [
+          ...extraLocal,
+          ...crossPartnerLocal,
+        ]);
 
         // Fallback seguro via endpoint server-side quando o pedido recém-criado ainda não retornou na RPC
         if (
@@ -471,6 +584,8 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     [
       open,
       isTokenMode,
+      isPartnerStore,
+      historyScope,
       cleanToken,
       empresaId,
       empresaSlug,
@@ -560,9 +675,19 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
     void loadOrders(false);
   }, [open, loadOrders]);
 
-  // Atualização em tempo real (supabase.channel em rota_localizacao_atual e pedidos) + polling 15s
+  // Atualização em tempo real + polling 15s (nunca assina public.pedidos para lojas parceiras)
   useEffect(() => {
     if (!open || (!isTokenMode && normalizedPhone.length < 10)) return;
+
+    const interval = window.setInterval(() => {
+      void loadOrders(true);
+    }, 15000);
+
+    if (isPartnerStore) {
+      return () => {
+        window.clearInterval(interval);
+      };
+    }
 
     const channelSuffix = isTokenMode
       ? cleanToken.slice(0, 8)
@@ -586,15 +711,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
       )
       .subscribe();
 
-    const interval = window.setInterval(() => {
-      void loadOrders(true);
-    }, 15000);
-
     return () => {
       window.clearInterval(interval);
       void supabase.removeChannel(channel);
     };
-  }, [open, empresaSlug, isTokenMode, cleanToken, normalizedPhone, loadOrders]);
+  }, [open, empresaSlug, isTokenMode, isPartnerStore, cleanToken, normalizedPhone, loadOrders]);
 
   const openEditAddressModal = (order?: TrackedOrder) => {
     if (isIsolatedOrderMode) return;
@@ -675,6 +796,22 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
 
       setClientData(result.client);
       onClientUpdated?.(result.client);
+      if (normalizedPhone.length >= 10 && !isIsolatedOrderMode) {
+        void portalIdentificarClientePorTelefone({
+          telefone: normalizedPhone,
+          nome: result.client.nome || displayName,
+          endereco_salvo: {
+            rua: editRua.trim() || undefined,
+            endereco: editRua.trim() || undefined,
+            numero: editNumero.trim() || 'S/N',
+            bairro: editBairro.trim() || undefined,
+            cidade: editCidade.trim() || undefined,
+            estado: editEstado.trim() || undefined,
+            ponto_referencia: editReferencia.trim() || undefined,
+            observacoes: editObservacao.trim() || undefined,
+          },
+        });
+      }
       setIsAddressModalOpen(false);
       toast.success('Endereço atualizado com sucesso!');
       await loadOrders(true);
@@ -904,47 +1041,79 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
         ) : (
           <div className="space-y-3.5">
             {!isIsolatedOrderMode && orders.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                <button
-                  type="button"
-                  onClick={() => setStatusFilterTab('ativos')}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                    statusFilterTab === 'ativos'
-                      ? 'bg-[#3B184B] text-white border-[#3B184B] shadow-xs'
-                      : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
-                  }`}
-                >
-                  <span>Em andamento</span>
-                  <span
-                    className={`tabular-nums px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilterTab('ativos')}
+                    className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
                       statusFilterTab === 'ativos'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-[#F3ECE0] text-[#5C645E]'
+                        ? 'bg-[#3B184B] text-white border-[#3B184B] shadow-xs'
+                        : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
                     }`}
                   >
-                    {activeOrdersList.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStatusFilterTab('todos')}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                    statusFilterTab === 'todos'
-                      ? 'bg-[#3B184B] text-white border-[#3B184B] shadow-xs'
-                      : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
-                  }`}
-                >
-                  <span>Todos</span>
-                  <span
-                    className={`tabular-nums px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                    <span>Em andamento</span>
+                    <span
+                      className={`tabular-nums px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                        statusFilterTab === 'ativos'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#F3ECE0] text-[#5C645E]'
+                      }`}
+                    >
+                      {activeOrdersList.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilterTab('todos')}
+                    className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
                       statusFilterTab === 'todos'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-[#F3ECE0] text-[#5C645E]'
+                        ? 'bg-[#3B184B] text-white border-[#3B184B] shadow-xs'
+                        : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
                     }`}
                   >
-                    {orders.length}
-                  </span>
-                </button>
+                    <span>Histórico de pedidos</span>
+                    <span
+                      className={`tabular-nums px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                        statusFilterTab === 'todos'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#F3ECE0] text-[#5C645E]'
+                      }`}
+                    >
+                      {orders.length}
+                    </span>
+                  </button>
+                </div>
+
+                {normalizedPhone.length >= 10 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                    <span className="text-[10.5px] font-bold text-[#7A827C] mr-0.5 shrink-0">
+                      Exibir:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryScope('loja')}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 transition-colors ${
+                        historyScope === 'loja'
+                          ? 'bg-[#E9F7EF] text-[#166534] border-[#86EFAC]'
+                          : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
+                      }`}
+                    >
+                      Desta loja
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryScope('todos')}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 transition-colors ${
+                        historyScope === 'todos'
+                          ? 'bg-[#E9F7EF] text-[#166534] border-[#86EFAC]'
+                          : 'bg-white text-[#5C645E] border-[#EAE5DC] hover:bg-[#FAF8F5]'
+                      }`}
+                    >
+                      Todos da conta Lojaky
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1191,7 +1360,7 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                       </div>
                     )}
 
-                    {/* Botão para expandir / recolher detalhes */}
+                    {/* Botão para acompanhar / expandir rota e detalhes */}
                     {!isIsolatedOrderMode && (
                       <div className="pt-0.5 border-t border-[#F0ECE4] flex items-center justify-between gap-2">
                         <button
@@ -1199,7 +1368,11 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
                           onClick={() => toggleOrderExpanded(order.pedido_id)}
                           className="h-8 px-2.5 rounded-lg hover:bg-[#FAF8F5] text-xs font-bold text-[#3B184B] inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
-                          <span>{isExpanded ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
+                          <span>
+                            {isExpanded
+                              ? 'Ocultar detalhes'
+                              : 'Acompanhar pedido / Ver rota'}
+                          </span>
                           {isExpanded ? (
                             <ChevronUp className="w-3.5 h-3.5" />
                           ) : (

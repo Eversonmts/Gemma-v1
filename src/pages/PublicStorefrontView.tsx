@@ -119,6 +119,13 @@ import {
   saveCheckoutAddressLocal,
 } from '../lib/checkoutAddressStorage';
 import {
+  clearGlobalCustomerSession,
+  portalIdentificarClientePorTelefone,
+  readGlobalCustomerSession,
+  subscribeGlobalCustomerSession,
+  type GlobalCustomerSession,
+} from '../lib/globalCustomerSso';
+import {
   CustomerAccountModal,
   CustomerAccountTab,
 } from '../components/storefront/CustomerAccountModal';
@@ -325,6 +332,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     phone: string;
   } | null>(null);
   const [customerAccount, setCustomerAccount] = useState<CustomerAccount | null>(null);
+  const [globalCustomerSession, setGlobalCustomerSession] =
+    useState<GlobalCustomerSession | null>(() => readGlobalCustomerSession());
   const [tokenHydratedOrders, setTokenHydratedOrders] = useState<CustomerOrder[] | null>(
     null
   );
@@ -1193,6 +1202,82 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
   }, [empresaSlug]);
 
+  // SSO Global Lojaky: mantém cliente logado e endereço salvo pré-carregados ao trocar de loja
+  useEffect(() => {
+    const hydrateFromGlobal = (sess: GlobalCustomerSession | null) => {
+      setGlobalCustomerSession(sess);
+      if (!sess) return;
+      const cleanTel = normalizeBrazilianWhatsApp(sess.telefone);
+      if (cleanTel.length >= 10) {
+        setIdentifiedPhone((prev) => prev || cleanTel);
+        setTelefone((prev) => prev || cleanTel);
+        setLookupPhoneInput((prev) => prev || formatBrazilianWhatsAppMask(cleanTel));
+      }
+      if (sess.nome && sess.nome !== 'Cliente Lojaky') {
+        setNome((prev) => prev || sess.nome);
+      }
+      const addr = sess.endereco_salvo;
+      if (addr) {
+        const rua = String(addr.rua || addr.endereco || '').trim();
+        const num = addr.sem_numero ? 'S/N' : String(addr.numero || '').trim();
+        const b = String(addr.bairro || '').trim();
+        const c = String(addr.cidade || '').trim();
+        const uf = String(addr.estado || inferUfFromCity(c) || '').trim();
+        if (rua) setEndereco((prev) => prev || rua);
+        if (num) setNumero((prev) => prev || num);
+        if (addr.sem_numero) setSemNumero(true);
+        if (addr.complemento) setComplemento((prev) => prev || String(addr.complemento));
+        if (b) setBairro((prev) => prev || b);
+        if (c) setCidade((prev) => prev || c);
+        if (uf) setEstado((prev) => prev || uf);
+        if (addr.cep) setCep((prev) => prev || String(addr.cep));
+        const ref = String(addr.referencia || addr.ponto_referencia || '').trim();
+        if (ref) setPontoReferencia((prev) => prev || ref);
+        if (addr.observacoes) {
+          setObservacaoCliente((prev) => prev || String(addr.observacoes));
+        }
+        if (rua && b && c) {
+          setSavedCheckoutAddress((prev) =>
+            prev || {
+              nome: sess.nome || 'Cliente Lojaky',
+              telefone: cleanTel,
+              cidade: c,
+              rua,
+              numero: addr.sem_numero ? '' : num,
+              sem_numero: Boolean(addr.sem_numero),
+              complemento: String(addr.complemento || ''),
+              bairro: b,
+              referencia: ref,
+              cep: addr.cep || undefined,
+              estado: uf || undefined,
+              observacoes: addr.observacoes || undefined,
+              updated_at: sess.updated_at,
+            }
+          );
+          setIdentifiedClient((prev) =>
+            prev || {
+              id: sess.cliente_id || sess.id,
+              nome: sess.nome || 'Cliente Lojaky',
+              telefone: cleanTel,
+              endereco: rua,
+              numero: num || 'S/N',
+              bairro: b,
+              cidade: c,
+              estado: uf,
+              ponto_referencia: ref,
+              observacoes: String(addr.observacoes || ''),
+            }
+          );
+        }
+      }
+    };
+
+    hydrateFromGlobal(readGlobalCustomerSession());
+    return subscribeGlobalCustomerSession((nextSess) => {
+      hydrateFromGlobal(nextSess);
+    });
+  }, [empresaSlug]);
+
   const handleTokenSessionValidated = React.useCallback(
     (pedidoId: string, token: string, force = false) => {
       if (!empresaSlug || !pedidoId || !token) return;
@@ -1333,6 +1418,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
   const handleOpenAccountTab = (tab: CustomerAccountTab) => {
     if (!customerAccount) {
+      if (globalCustomerSession && (tab === 'pedidos' || isPartnerStore)) {
+        setTrackingTokenParam(null);
+        setIsTrackerOpen(true);
+        return;
+      }
       handleOpenAuthModal(tab === 'pedidos' ? 'track' : 'account');
       return;
     }
@@ -1346,6 +1436,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   ) => {
     const hasAccountOrPhone = Boolean(
       customerAccount?.status_vinculo === 'vinculado' ||
+        globalCustomerSession?.telefone ||
         confirmation?.telefone ||
         recentOrderBanner?.phone ||
         identifiedPhone ||
@@ -1394,8 +1485,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     await signOutCustomerAccount(empresaSlug);
     if (empresaSlug) clearSavedStorefrontPhone(empresaSlug);
     if (empresaId && empresaId !== empresaSlug) clearSavedStorefrontPhone(empresaId);
+    clearGlobalCustomerSession();
     hydratedTokenKeyRef.current = '';
     setCustomerAccount(null);
+    setGlobalCustomerSession(null);
     setTokenHydratedOrders(null);
     setJustCreatedOrder(null);
     setActiveTrackingSession(null);
@@ -1933,28 +2026,88 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           // espelhamento local é auxiliar; o pedido oficial já está salvo no Supabase via RPC
         }
 
+        // Sincroniza identidade global única Lojaky (SSO por telefone)
+        void portalIdentificarClientePorTelefone({
+          telefone: normalizedPhone,
+          nome: nome.trim(),
+          endereco_salvo: {
+            rua: endereco.trim(),
+            endereco: endereco.trim(),
+            numero: semNumero ? 'S/N' : numero.trim(),
+            sem_numero: semNumero,
+            complemento: complemento.trim() || undefined,
+            bairro: bairro.trim(),
+            cidade: cidade.trim(),
+            estado: finalUf || undefined,
+            cep: cep.trim() || undefined,
+            referencia: pontoReferencia.trim() || undefined,
+            ponto_referencia: pontoReferencia.trim() || undefined,
+            observacoes: observacaoCliente.trim() || undefined,
+          },
+        });
+
         saveStorefrontPhone(empresaSlug, normalizedPhone);
         setIdentifiedPhone(normalizedPhone);
         setLookupPhoneInput(formatBrazilianWhatsAppMask(normalizedPhone));
-        setPartnerOrderReceipt({
+
+        // Abre o mesmo modal pós-pedido unificado (StorefrontOrderTracker) usado pela Sabor Caipira
+        const createdPartnerTracked: TrackedOrder = {
           id: rpcRes.data.id,
-          codigoEntrega: rpcRes.data.codigo_entrega,
+          pedido_id: rpcRes.data.id,
+          codigo_curto: rpcRes.data.codigo_entrega,
+          cliente_nome: nome.trim(),
+          cliente_telefone: normalizedPhone,
+          endereco_resumo: enderecoResumo,
+          logradouro: endereco.trim(),
+          numero: semNumero ? 'S/N' : numero.trim(),
+          bairro: bairro.trim(),
+          cidade: cidade.trim(),
+          uf: finalUf,
+          ponto_referencia: pontoReferencia.trim() || undefined,
+          observacao_cliente: observacaoCliente.trim() || undefined,
           status: rpcRes.data.status || 'em_analise',
-          total: finalTotal,
-          formaPagamento,
-          clienteNome: nome.trim(),
-          enderecoResumo,
+          criado_em: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+          data_entrega: null,
+          taxa_entrega: partnerFee,
+          valor_produtos: finalSubtotal,
+          subtotal_produtos: finalSubtotal,
+          valor_total: finalTotal,
+          itens_resumo: partnerItens
+            .map((it) => `${it.quantidade}x ${it.nome}`)
+            .join(', '),
+          quantidade_total: partnerItens.reduce((s, it) => s + it.quantidade, 0),
           itens: partnerItens.map((it) => ({
             nome: it.nome,
             quantidade: it.quantidade,
+            preco_unitario: it.preco_unitario,
             subtotal: it.subtotal,
           })),
+          em_rota: false,
+          lat: null,
+          lng: null,
+          precisao_m: null,
+          posicao_atualizada_em: null,
+          servidor_agora: new Date().toISOString(),
+          idade_segundos: null,
+          empresa_id: resolvedPartner.id,
+          forma_pagamento: formaPagamento,
+          status_pagamento: null,
+        };
+
+        setJustCreatedOrder(createdPartnerTracked);
+        setRecentOrderBanner({
+          pedidoId: rpcRes.data.id,
+          phone: normalizedPhone,
         });
+        setTrackingTokenParam(null);
+        setPartnerOrderReceipt(null);
         setQuantities({});
         setBuiltPizzas([]);
         setShowBuiltPizzasDrawer(false);
         setIsCheckoutOpen(false);
-        toast.success(`Pedido enviado! Código de entrega: #${rpcRes.data.codigo_entrega}`);
+        setIsTrackerOpen(true);
+        toast.success(`Pedido recebido! Código #${rpcRes.data.codigo_entrega}`);
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
@@ -2075,6 +2228,25 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         bairro,
         cidade,
         estado: finalUf,
+      });
+      // Sincroniza identidade global única Lojaky (SSO por telefone)
+      void portalIdentificarClientePorTelefone({
+        telefone: savedPhone,
+        nome: nome.trim(),
+        endereco_salvo: {
+          rua: parsedSubmitted.endereco || endereco.trim(),
+          endereco: parsedSubmitted.endereco || endereco.trim(),
+          numero: semNumero ? 'S/N' : parsedSubmitted.numero || numero.trim(),
+          sem_numero: semNumero,
+          complemento: complemento.trim() || undefined,
+          bairro: parsedSubmitted.bairro || bairro.trim(),
+          cidade: parsedSubmitted.cidade || cidade.trim(),
+          estado: parsedSubmitted.estado || finalUf || undefined,
+          cep: cep.trim() || undefined,
+          referencia: pontoReferencia.trim() || undefined,
+          ponto_referencia: pontoReferencia.trim() || undefined,
+          observacoes: observacaoCliente.trim() || undefined,
+        },
       });
       // P2: persiste sempre no localStorage isolado por empresa_id e sincroniza no perfil quando autenticado
       if (empresaId) {
@@ -2463,9 +2635,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   </div>
                 )}
 
-                {/* Canto superior direito sobre a capa: chip translúcido do usuário ou "Entrar" */}
+                {/* Canto superior direito sobre a capa: chip translúcido do usuário (local ou SSO global) ou "Entrar" */}
                 <div className="absolute top-3 right-3.5 sm:top-4 sm:right-5 z-10">
-                  {customerAccount ? (
+                  {customerAccount || globalCustomerSession ? (
                     <button
                       type="button"
                       onClick={() => setIsProfileMenuOpen(true)}
@@ -2476,7 +2648,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         className="w-6 h-6 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center overflow-hidden shrink-0"
                         style={{ backgroundColor: storePrimary }}
                       >
-                        {customerAccount.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
+                        {customerAccount?.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
                           <img
                             src={customerAccount.avatar_url}
                             alt={customerAccount.nome || 'Cliente'}
@@ -2484,11 +2656,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          getCustomerInitials(customerAccount.nome)
+                          getCustomerInitials(
+                            customerAccount?.nome || globalCustomerSession?.nome || 'LK'
+                          )
                         )}
                       </span>
                       <span className="max-w-[110px] truncate whitespace-nowrap">
-                        {(customerAccount.nome || 'Conta').split(' ')[0]}
+                        {(
+                          customerAccount?.nome ||
+                          globalCustomerSession?.nome ||
+                          'Conta'
+                        ).split(' ')[0]}
                       </span>
                       <ChevronDown className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
                     </button>
@@ -2708,7 +2886,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             </header>
 
             {/* MENU / DRAWER LIMPO DO PERFIL DO CLIENTE */}
-            {isProfileMenuOpen && customerAccount && (
+            {isProfileMenuOpen && (customerAccount || globalCustomerSession) && (
               <div
                 className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex justify-end sm:items-start sm:justify-center sm:pt-16 p-0 sm:p-4"
                 role="dialog"
@@ -2726,23 +2904,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 text-xs font-black overflow-hidden"
                         style={{ backgroundColor: storePrimary }}
                       >
-                        {customerAccount.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
+                        {customerAccount?.avatar_url && isSafeCoverUrl(customerAccount.avatar_url) ? (
                           <img
                             src={customerAccount.avatar_url}
                             alt={customerAccount.nome || 'Cliente'}
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          getCustomerInitials(customerAccount.nome)
+                          getCustomerInitials(
+                            customerAccount?.nome || globalCustomerSession?.nome || 'LK'
+                          )
                         )}
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-extrabold text-[#1F2421] truncate">
-                          {customerAccount.nome || 'Cliente'}
+                          {customerAccount?.nome || globalCustomerSession?.nome || 'Cliente'}
                         </p>
                         <p className="text-[11px] text-[#5C645E] flex items-center gap-1 font-mono truncate">
-                          {customerAccount.telefone
-                            ? formatBrazilianWhatsAppMask(customerAccount.telefone)
+                          {(customerAccount?.telefone || globalCustomerSession?.telefone)
+                            ? formatBrazilianWhatsAppMask(
+                                customerAccount?.telefone || globalCustomerSession?.telefone || ''
+                              )
                             : 'Conectado'}
                           <ShieldCheck className="w-3 h-3 text-[#059669] shrink-0" />
                         </p>
@@ -4002,9 +4184,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       <StorefrontOrderTracker
         open={isTrackerOpen}
         onClose={handleCloseTracker}
-        empresaId={empresaId}
+        empresaId={isPartnerStore && resolvedPartner ? resolvedPartner.id : empresaId}
         empresaSlug={empresaSlug}
-        empresaNome={settings.nome_loja}
+        empresaNome={resolvedPartner?.nome || settings.nome_loja}
+        isPartnerStore={isPartnerStore}
         telefone={
           trackingTokenParam
             ? ''
@@ -4012,10 +4195,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               recentOrderBanner?.phone ||
               identifiedPhone ||
               customerAccount?.telefone ||
+              globalCustomerSession?.telefone ||
               lookupPhoneInput
         }
         clienteNome={
-          trackingTokenParam ? undefined : identifiedClient?.nome || nome || undefined
+          trackingTokenParam
+            ? undefined
+            : identifiedClient?.nome || nome || globalCustomerSession?.nome || undefined
         }
         initialClient={trackingTokenParam ? null : identifiedClient}
         initialOrders={trackingTokenParam ? null : tokenHydratedOrders}
@@ -4120,7 +4306,33 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           secondaryColor={storeSecondary}
           account={customerAccount}
           initialOrders={tokenHydratedOrders}
-          onAccountChange={(updated) => applyCustomerAccountToForm(updated)}
+          onAccountChange={(updated) => {
+            applyCustomerAccountToForm(updated);
+            const primaryAddr =
+              (updated.enderecos || []).find((a) => a.principal) ||
+              (updated.enderecos || [])[0] ||
+              null;
+            if (updated.telefone) {
+              void portalIdentificarClientePorTelefone({
+                telefone: updated.telefone,
+                nome: updated.nome || null,
+                endereco_salvo: primaryAddr
+                  ? {
+                      rua: primaryAddr.endereco || undefined,
+                      endereco: primaryAddr.endereco || undefined,
+                      numero: primaryAddr.numero || undefined,
+                      complemento: primaryAddr.complemento || undefined,
+                      bairro: primaryAddr.bairro || undefined,
+                      cidade: primaryAddr.cidade || undefined,
+                      estado: primaryAddr.estado || undefined,
+                      cep: primaryAddr.cep || undefined,
+                      ponto_referencia: primaryAddr.ponto_referencia || undefined,
+                      observacoes: primaryAddr.observacoes || undefined,
+                    }
+                  : null,
+              });
+            }
+          }}
           onSignOut={() => void handleCustomerSignOut()}
           onOpenTracker={
             customerAccount.status_vinculo === 'vinculado'

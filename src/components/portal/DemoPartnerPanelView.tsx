@@ -16,12 +16,21 @@ import {
   Shield,
   Store,
   Truck,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { formatBRL } from '../../lib/format';
 import { getTrackedOrderStatusMeta } from '../../lib/storefrontTracking';
+import {
+  DEFAULT_WA_TEMPLATES,
+  type WhatsAppTemplateKey,
+} from '../../lib/publicChatApi';
+import type { PortalClienteParceiro } from '../../lib/portalApi';
+import type { Pedido } from '../../types/gema';
+import { WhatsAppTemplateModal } from '../WhatsAppTemplateModal';
+import { PartnerClientsTab } from './PartnerClientsTab';
 import {
   clearDemoPartnerSession,
   createDemoOrder,
@@ -65,7 +74,7 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
   onExit,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'pedidos' | 'catalogo' | 'configuracoes' | 'impressao'
+    'pedidos' | 'clientes' | 'catalogo' | 'configuracoes' | 'impressao'
   >('pedidos');
   const [orderFilter, setOrderFilter] = useState<OrderFilterTab>('em_analise');
   const [tick, setTick] = useState(0);
@@ -76,6 +85,12 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
   const [printOrder, setPrintOrder] = useState<DemoOrder | null>(null);
   const [dispatchHighlightOrder, setDispatchHighlightOrder] = useState<DemoOrder | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [waModalState, setWaModalState] = useState<{
+    order: Pedido;
+    templateKey: WhatsAppTemplateKey;
+    deliveryCode: string | null;
+    itemsSummary: string | null;
+  } | null>(null);
   const [pizzaMetaByOrder, setPizzaMetaByOrder] = useState<
     Record<
       string,
@@ -163,6 +178,84 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
     return res;
   };
 
+  const buildPartnerPedidoAdapter = (ord: DemoOrder): Pedido => ({
+    id: ord.id,
+    created_at: ord.created_at,
+    cliente_id: ord.cliente_id || ord.id,
+    cliente_nome: ord.cliente_nome,
+    empresa_id: session.empresaId,
+    data_entrega: null,
+    status: ord.status as any,
+    valor_produtos: ord.subtotal_produtos,
+    taxa_entrega: ord.taxa_entrega,
+    valor_total: ord.valor_total,
+    lucro_estimado: 0,
+    forma_pagamento: ord.forma_pagamento as any,
+    observacoes: ord.observacoes || null,
+    vendedor_id: null,
+    clientes: {
+      id: ord.cliente_id || ord.id,
+      nome: ord.cliente_nome,
+      telefone: ord.cliente_telefone || '',
+      endereco: ord.endereco_resumo || '',
+      bairro: ord.endereco_bairro || '',
+      cidade: ord.endereco_cidade || '',
+      estado: ord.endereco_estado || '',
+      created_at: ord.created_at,
+    } as any,
+    pedido_itens: ord.itens.map((it, idx) => ({
+      id: `${ord.id}-it-${idx}`,
+      pedido_id: ord.id,
+      produto_id: it.produto_id,
+      nome_produto: it.nome,
+      quantidade: it.quantidade,
+      preco_unitario: it.preco_unitario,
+      subtotal: it.subtotal,
+    })) as any,
+  });
+
+  const openWaForDemoOrder = (ord: DemoOrder, templateKey: WhatsAppTemplateKey) => {
+    const itemsSummary = ord.itens.map((it) => `${it.quantidade}x ${it.nome}`).join(', ');
+    setWaModalState({
+      order: buildPartnerPedidoAdapter(ord),
+      templateKey,
+      deliveryCode: ord.codigo_entrega || ord.codigo_curto || null,
+      itemsSummary,
+    });
+  };
+
+  const openWaForClient = (client: PortalClienteParceiro) => {
+    const adapted: Pedido = {
+      id: client.id,
+      created_at: client.ultimo_pedido_em || new Date().toISOString(),
+      cliente_id: client.id,
+      cliente_nome: client.nome,
+      empresa_id: session.empresaId,
+      data_entrega: null,
+      status: 'em_analise' as any,
+      valor_produtos: client.ultimo_pedido_total ?? client.total_gasto,
+      taxa_entrega: 0,
+      valor_total: client.ultimo_pedido_total ?? client.total_gasto,
+      lucro_estimado: 0,
+      forma_pagamento: 'pix' as any,
+      observacoes: null,
+      vendedor_id: null,
+      clientes: {
+        id: client.id,
+        nome: client.nome,
+        telefone: client.telefone || '',
+        endereco: client.ultimo_endereco || '',
+        created_at: client.ultimo_pedido_em || new Date().toISOString(),
+      } as any,
+    };
+    setWaModalState({
+      order: adapted,
+      templateKey: 'confirmacao',
+      deliveryCode: client.ultimo_pedido_codigo || null,
+      itemsSummary: client.ultimo_pedido_itens || null,
+    });
+  };
+
   const handleMarkPronto = (ord: DemoOrder) => {
     const code = ord.codigo_entrega || generateDeliveryCode4Digits();
     const updated = handleStatusChange(
@@ -173,6 +266,7 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
     );
     if (updated) {
       setOrderFilter('pronto');
+      openWaForDemoOrder(updated, 'proxima');
     }
   };
 
@@ -201,12 +295,6 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
     } catch {
       toast.error('Não foi possível copiar.');
     }
-  };
-
-  const buildMotoboyWhatsAppUrl = (ord: DemoOrder) => {
-    const code = ord.codigo_entrega || '';
-    const msg = `🛵 *ENTREGA ${workspace.config.nome_exibicao.toUpperCase()}*\nPedido: #${ord.codigo_curto}\n*Código de confirmação: #${code}*\nCliente: ${ord.cliente_nome}\nEndereço: ${ord.endereco_resumo}\nTotal: ${formatBRL(ord.valor_total)} (${ord.forma_pagamento.toUpperCase()})`;
-    return `https://wa.me/?text=${encodeURIComponent(msg)}`;
   };
 
   const handlePizzaBuiltOrder = (selection: PizzaBuildSelection) => {
@@ -272,6 +360,11 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
       label: 'Produção & Pedidos',
       icon: Clock,
       badge: counts.em_analise + counts.em_producao + counts.pronto || undefined,
+    },
+    {
+      id: 'clientes' as const,
+      label: 'Clientes',
+      icon: Users,
     },
     {
       id: 'catalogo' as const,
@@ -610,15 +703,38 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
                           </span>
                         </div>
 
-                        {/* Botão Etiquetas Duplas (Cozinha + Entrega) */}
-                        <button
-                          type="button"
-                          onClick={() => setPrintOrder(ord)}
-                          className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F172A] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <Printer className="w-3.5 h-3.5 text-[#0052FF]" />
-                          <span>Imprimir Etiquetas (Cozinha + Entrega)</span>
-                        </button>
+                        {/* Botões Etiquetas Duplas + WhatsApp */}
+                        <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPrintOrder(ord)}
+                            className="h-9 px-3 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F172A] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-[#0052FF]" />
+                            <span>Imprimir Etiquetas</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const key: WhatsAppTemplateKey =
+                                ord.status === 'entregue'
+                                  ? 'entregue'
+                                  : ord.status === 'em_rota'
+                                    ? 'em_rota'
+                                    : ord.status === 'pronto'
+                                      ? 'proxima'
+                                      : ord.status === 'em_producao'
+                                        ? 'aprovado'
+                                        : 'confirmacao';
+                              openWaForDemoOrder(ord, key);
+                            }}
+                            className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            aria-label={`Enviar WhatsApp para ${ord.cliente_nome}`}
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </button>
+                        </div>
 
                         {/* Botões manuais dos 5 estágios */}
                         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -626,12 +742,13 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                handleStatusChange(
+                                const updated = handleStatusChange(
                                   ord.id,
                                   'em_producao',
                                   'Pedido aprovado e enviado para a cozinha!'
                                 );
                                 setOrderFilter('em_producao');
+                                if (updated) openWaForDemoOrder(updated, 'aprovado');
                               }}
                               className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5"
                             >
@@ -678,13 +795,14 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
                               )}
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleStatusChange(
+                                onClick={() => {
+                                  const updated = handleStatusChange(
                                     ord.id,
                                     'entregue',
                                     'Entrega confirmada!'
-                                  )
-                                }
+                                  );
+                                  if (updated) openWaForDemoOrder(updated, 'entregue');
+                                }}
                                 className="flex-1 h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -716,6 +834,16 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
                 </div>
               )}
             </>
+          )}
+
+          {/* ABA CLIENTES (CRM) */}
+          {activeTab === 'clientes' && (
+            <PartnerClientsTab
+              parceiroId={session.empresaId}
+              parceiroNome={workspace.config.nome_exibicao}
+              localOrders={orders}
+              onOpenWhatsApp={openWaForClient}
+            />
           )}
 
           {/* ABA CATÁLOGO & COMBOS */}
@@ -880,15 +1008,18 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
                     </>
                   )}
                 </button>
-                <a
-                  href={buildMotoboyWhatsAppUrl(dispatchHighlightOrder)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ord = dispatchHighlightOrder;
+                    setDispatchHighlightOrder(null);
+                    openWaForDemoOrder(ord, 'em_rota');
+                  }}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <MessageCircle className="w-4 h-4" />
                   <span>Enviar WhatsApp</span>
-                </a>
+                </button>
               </div>
             </div>
           </div>
@@ -914,6 +1045,19 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
         pizzaInfo={printOrder ? pizzaMetaByOrder[printOrder.id] : undefined}
         onClose={() => setPrintOrder(null)}
         onEnqueued={() => setWsTick((t) => t + 1)}
+      />
+
+      {/* Mesmo modal de WhatsApp da Sabor Caipira, isolado por parceiro */}
+      <WhatsAppTemplateModal
+        open={Boolean(waModalState)}
+        order={waModalState?.order || null}
+        initialTemplateKey={waModalState?.templateKey || 'confirmacao'}
+        templates={DEFAULT_WA_TEMPLATES}
+        skipTrackingToken={true}
+        partnerStoreName={workspace.config.nome_exibicao}
+        partnerDeliveryCode={waModalState?.deliveryCode || null}
+        partnerItemsSummary={waModalState?.itemsSummary || null}
+        onClose={() => setWaModalState(null)}
       />
     </div>
   );

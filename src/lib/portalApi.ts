@@ -1107,6 +1107,106 @@ export async function portalCriarPedidoParceiro(
 }
 
 // ============================================================================
+// 4c. CRM DE CLIENTES DO PARCEIRO (ISOLADO POR parceiro_id)
+// ============================================================================
+export interface PortalClienteParceiro {
+  id: string;
+  nome: string;
+  telefone: string;
+  ultimo_endereco: string;
+  total_pedidos: number;
+  total_gasto: number;
+  ultimo_pedido_em: string | null;
+  ultimo_pedido_codigo?: string | null;
+  ultimo_pedido_total?: number | null;
+  ultimo_pedido_itens?: string | null;
+}
+
+export async function portalListarClientesParceiro(
+  parceiroId: string
+): Promise<PortalRpcResult<PortalClienteParceiro[]>> {
+  const pId = String(parceiroId || '').trim();
+  if (!isValidUuid(pId)) {
+    return { ok: false, error: 'parceiro_id inválido (UUID obrigatório).' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('portal_listar_clientes_parceiro', {
+      p_parceiro_id: pId,
+    });
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Não foi possível carregar os clientes deste parceiro.'
+        ),
+        rawError: error,
+      };
+    }
+
+    const rows = extractArray(data, ['clientes', 'items', 'data', 'rows']);
+    const mapped: PortalClienteParceiro[] = rows.map((r: any, idx: number) => ({
+      id: String(r?.id || r?.cliente_id || r?.cliente_telefone || `cli-${idx}`),
+      nome: String(r?.nome || r?.cliente_nome || 'Cliente').trim(),
+      telefone: String(r?.telefone || r?.cliente_telefone || r?.whatsapp || '').trim(),
+      ultimo_endereco: String(
+        r?.ultimo_endereco || r?.endereco_resumo || r?.endereco || 'Não informado'
+      ).trim(),
+      total_pedidos: Math.max(0, Number(r?.total_pedidos ?? r?.qtd_pedidos ?? 0) || 0),
+      total_gasto: Math.max(0, Number(r?.total_gasto ?? r?.valor_total_gasto ?? 0) || 0),
+      ultimo_pedido_em: r?.ultimo_pedido_em || r?.ultimo_pedido || r?.updated_at || null,
+      ultimo_pedido_codigo: r?.ultimo_pedido_codigo || r?.codigo_entrega || null,
+      ultimo_pedido_total:
+        r?.ultimo_pedido_total !== undefined && r?.ultimo_pedido_total !== null
+          ? Number(r.ultimo_pedido_total)
+          : null,
+      ultimo_pedido_itens: r?.ultimo_pedido_itens || null,
+    }));
+
+    return { ok: true, data: mapped };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao buscar clientes.'),
+      rawError: err,
+    };
+  }
+}
+
+export async function portalListarPedidosParceiroReal(
+  parceiroId: string
+): Promise<PortalRpcResult<any[]>> {
+  const pId = String(parceiroId || '').trim();
+  if (!isValidUuid(pId)) {
+    return { ok: false, error: 'parceiro_id inválido.' };
+  }
+  try {
+    const { data, error } = await supabase
+      .schema('parceiro_portal')
+      .from('pedidos')
+      .select('*')
+      .eq('parceiro_id', pId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(error, 'Erro ao consultar pedidos do parceiro.'),
+        rawError: error,
+      };
+    }
+    return { ok: true, data: Array.isArray(data) ? data : [] };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao listar pedidos.'),
+      rawError: err,
+    };
+  }
+}
+
+// ============================================================================
 // 5. VISIBILIDADE & FAVORITOS DO CLIENTE
 // ============================================================================
 export async function portalToggleParceiroCliente(
