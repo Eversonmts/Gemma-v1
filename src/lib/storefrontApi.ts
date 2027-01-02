@@ -1055,6 +1055,8 @@ export interface SubmitStorefrontOrderInput {
   telefone: string;
   endereco: string;
   numero: string;
+  complemento?: string;
+  semNumero?: boolean;
   cidade: string;
   estado?: string;
   bairro: string;
@@ -1080,7 +1082,9 @@ export async function submitPublicStorefrontOrder(
   const cleanName = input.nome.trim();
   const cleanDigits = normalizeBrazilianWhatsApp(input.telefone);
   const cleanRua = input.endereco.trim();
-  const cleanNumero = input.numero.trim();
+  const semNumero = Boolean(input.semNumero);
+  const cleanNumero = semNumero ? 'S/N' : input.numero.trim();
+  const cleanComplemento = (input.complemento || '').trim();
   const cleanCidade = input.cidade.trim();
   const cleanEstado = (input.estado || '').trim().toUpperCase().slice(0, 2);
   const cleanBairro = input.bairro.trim();
@@ -1116,6 +1120,7 @@ export async function submitPublicStorefrontOrder(
 
   const enderecoCompleto = [
     cleanNumero ? `${cleanRua}, ${cleanNumero}` : cleanRua,
+    cleanComplemento || null,
     cidadeComUf || null,
   ]
     .filter(Boolean)
@@ -1123,6 +1128,8 @@ export async function submitPublicStorefrontOrder(
 
   const observacoes = [
     input.isResellerMode ? 'Revenda' : null,
+    semNumero ? 'sem_numero: true (Endereço sem número)' : null,
+    cleanComplemento ? `Compl.: ${cleanComplemento}` : null,
     cleanRef ? `Ref: ${cleanRef}` : null,
     cleanObs || null,
   ]

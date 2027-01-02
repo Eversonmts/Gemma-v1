@@ -49,21 +49,35 @@ export function buildStoreManifestHref(storeKey?: string | null): string {
     : '/manifest.webmanifest';
 }
 
+function isRunningOnStoreSubdomain(cleanKey: string): boolean {
+  if (typeof window === 'undefined' || !cleanKey) return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    Boolean(host) &&
+    host !== 'localhost' &&
+    host !== '127.0.0.1' &&
+    host.startsWith(`${cleanKey}.`)
+  );
+}
+
 export function buildStoreManifestObject(input: StorePwaHeadInput): Record<string, any> | null {
   const cleanKey = String(input.slug || input.empresaId || '').trim().toLowerCase();
   if (!cleanKey) return null;
   const safeName = String(input.name || '').trim() || 'Loja Virtual';
   const shortName =
-    safeName.length <= 15
+    safeName.length <= 12
       ? safeName
-      : safeName.split(/\s+/).slice(0, 2).join(' ').slice(0, 15).trim();
+      : safeName.split(/\s+/).slice(0, 2).join(' ').slice(0, 12).trim();
   const safeColor =
     input.themeColor && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(input.themeColor.trim())
       ? input.themeColor.trim()
       : '#1F513F';
   const safeLogo = isSafeAbsoluteOrRelativeUrl(input.logoUrl);
-  const storeScope = `/loja/${encodeURIComponent(cleanKey)}/`;
-  const startUrl = `/loja/${encodeURIComponent(cleanKey)}/?source=pwa`;
+  const onSubdomain = isRunningOnStoreSubdomain(cleanKey);
+  const storeScope = onSubdomain ? '/' : `/lojavirtual/${encodeURIComponent(cleanKey)}`;
+  const startUrl = onSubdomain
+    ? '/?source=pwa'
+    : `/lojavirtual/${encodeURIComponent(cleanKey)}?source=pwa`;
 
   const icons = safeLogo
     ? [

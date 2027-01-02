@@ -713,8 +713,13 @@ async function startServer() {
         ];
 
     const storeRouteSegment = resolvedSlug || String(empresa.id).trim();
-    const storeScope = `/loja/${encodeURIComponent(storeRouteSegment)}/`;
-    const storeStartUrl = `/loja/${encodeURIComponent(storeRouteSegment)}/?source=pwa`;
+    const isTenantSubdomain = !isIgnoredHost && Boolean(hostSubdomain);
+    const storeScope = isTenantSubdomain
+      ? '/'
+      : `/lojavirtual/${encodeURIComponent(storeRouteSegment)}`;
+    const storeStartUrl = isTenantSubdomain
+      ? '/?source=pwa'
+      : `/lojavirtual/${encodeURIComponent(storeRouteSegment)}?source=pwa`;
     const manifest = {
       id: storeScope,
       name: storeName,

@@ -79,7 +79,15 @@ import {
 } from '../components/SupabaseErrorAlert';
 import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
 import { StorefrontPwaInstallBanner } from '../components/storefront/StorefrontPwaInstallBanner';
+import { StorefrontCheckoutWizard } from '../components/storefront/StorefrontCheckoutWizard';
 import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
+import {
+  CheckoutSavedAddress,
+  isAddressComplete,
+  persistCheckoutAddress,
+  resolvePreferredSavedCheckoutAddress,
+  saveCheckoutAddressLocal,
+} from '../lib/checkoutAddressStorage';
 import {
   CustomerAccountModal,
   CustomerAccountTab,
@@ -347,11 +355,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     storePrimary,
   ]);
 
-  // Formulário simplificado de cadastro/checkout
+  // Formulário simplificado de cadastro/checkout (isolado por empresa_id)
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
   const [endereco, setEndereco] = useState('');
   const [numero, setNumero] = useState('');
+  const [semNumero, setSemNumero] = useState(false);
+  const [complemento, setComplemento] = useState('');
   const [bairro, setBairro] = useState('');
   const [cidade, setCidade] = useState('');
   const [isOtherCity, setIsOtherCity] = useState(false);
@@ -361,6 +371,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [observacaoCliente, setObservacaoCliente] = useState('');
   const [selectedCheckoutAddressId, setSelectedCheckoutAddressId] = useState<string>('');
   const [formaPagamento, setFormaPagamento] = useState<InformativePayment>('pix');
+  const [savedCheckoutAddress, setSavedCheckoutAddress] = useState<CheckoutSavedAddress | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<SupabaseErrorState | null>(null);
@@ -532,9 +543,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       const currentServedCities = getServedCitiesFromTaxas(deliveryFees);
       const matchedCity = matchServedCityOption(parsedPrimary.cidade, currentServedCities);
       const resolvedCity = matchedCity || parsedPrimary.cidade || '';
+      const rawNum = String(parsedPrimary.numero || primaryAddress.numero || '').trim();
+      const isSemNum = /^s\/?n\.?$/i.test(rawNum) || /^sem\s*n[uú]mero$/i.test(rawNum);
       setSelectedCheckoutAddressId(primaryAddress.id);
       setEndereco(parsedPrimary.endereco || '');
-      setNumero(parsedPrimary.numero || '');
+      setNumero(isSemNum ? '' : rawNum);
+      setSemNumero(isSemNum);
+      setComplemento(primaryAddress.complemento || '');
       setBairro(parsedPrimary.bairro || '');
       if (resolvedCity) {
         setCidade(resolvedCity);
@@ -547,6 +562,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       }
       if (primaryAddress.observacoes !== null && primaryAddress.observacoes !== undefined) {
         setObservacaoCliente(primaryAddress.observacoes);
+      }
+      if (empresaId) {
+        const syncedSaved = saveCheckoutAddressLocal({
+          empresaId,
+          userId: account.cliente_id || account.id,
+          address: {
+            nome: account.nome || nome || '',
+            telefone: phoneDigits || telefone || '',
+            cidade: resolvedCity,
+            rua: parsedPrimary.endereco || '',
+            numero: isSemNum ? '' : rawNum,
+            sem_numero: isSemNum,
+            complemento: primaryAddress.complemento || '',
+            bairro: parsedPrimary.bairro || '',
+            referencia: primaryAddress.ponto_referencia || '',
+            cep: primaryAddress.cep || undefined,
+            estado: parsedPrimary.estado || inferUfFromCity(resolvedCity) || undefined,
+            observacoes: primaryAddress.observacoes || undefined,
+          },
+        });
+        if (syncedSaved) setSavedCheckoutAddress(syncedSaved);
       }
       setIdentifiedClient({
         id: account.cliente_id,
@@ -677,6 +713,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setIdentifiedClient(null);
     setIdentifiedPhone('');
     setLookupPhoneInput('');
+    setSavedCheckoutAddress(null);
+    setNome('');
+    setTelefone('');
+    setEndereco('');
+    setNumero('');
+    setSemNumero(false);
+    setComplemento('');
+    setBairro('');
+    setCidade('');
+    setEstado('');
+    setCep('');
+    setPontoReferencia('');
+    setObservacaoCliente('');
     setIsAccountModalOpen(false);
     setIsTrackerOpen(false);
     hydratedTokenKeyRef.current = '';
@@ -782,6 +831,47 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [empresaSlug]);
 
+  // P2: Carrega endereço salvo isolado por `empresa_id` (prioridade: perfil autenticado > localStorage)
+  const applySavedCheckoutAddressToState = React.useCallback(
+    (addr: CheckoutSavedAddress) => {
+      const currentCities = getServedCitiesFromTaxas(deliveryFees);
+      const matchedCity = matchServedCityOption(addr.cidade, currentCities);
+      const resolvedCity = matchedCity || addr.cidade || '';
+      if (addr.nome) setNome(addr.nome);
+      if (addr.telefone) setTelefone(formatBrazilianWhatsAppMask(addr.telefone));
+      setEndereco(addr.rua || '');
+      setSemNumero(Boolean(addr.sem_numero));
+      setNumero(addr.sem_numero ? '' : addr.numero || '');
+      setComplemento(addr.complemento || '');
+      setBairro(addr.bairro || '');
+      if (resolvedCity) {
+        setCidade(resolvedCity);
+        setEstado(addr.estado || inferUfFromCity(resolvedCity) || '');
+        setIsOtherCity(false);
+      }
+      if (addr.cep) setCep(formatCepMask(addr.cep));
+      setPontoReferencia(addr.referencia || '');
+      if (addr.observacoes !== undefined) setObservacaoCliente(addr.observacoes || '');
+    },
+    [deliveryFees]
+  );
+
+  useEffect(() => {
+    if (!empresaId) return;
+    const preferred = resolvePreferredSavedCheckoutAddress({
+      empresaId,
+      account: customerAccount,
+      telefone: identifiedPhone || telefone,
+    });
+    if (preferred) {
+      setSavedCheckoutAddress(preferred);
+      if (!endereco.trim() && !cidade.trim() && isAddressComplete(preferred)) {
+        applySavedCheckoutAddressToState(preferred);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [empresaId, customerAccount, deliveryFees.length]);
+
   // Lê ?tab=acompanhar e/ou ?pedido=<id> (+ opcional ?tk=<token> ou ?tel=<digits>)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -880,6 +970,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setIsTrackerOpen(false);
     setTrackingTokenParam(null);
     setSubmitError(null);
+    if (empresaId) {
+      const preferred = resolvePreferredSavedCheckoutAddress({
+        empresaId,
+        account: customerAccount,
+        telefone: identifiedPhone || telefone,
+      });
+      if (preferred) {
+        setSavedCheckoutAddress(preferred);
+        if (isAddressComplete(preferred)) {
+          applySavedCheckoutAddressToState(preferred);
+        }
+      }
+    }
     if (typeof window !== 'undefined') {
       try {
         const url = new URL(window.location.href);
@@ -1240,8 +1343,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setSubmitError(null);
 
     const normalizedPhone = normalizeBrazilianWhatsApp(telefone);
@@ -1274,6 +1377,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setSubmitError({
         message:
           'Preencha Rua/Logradouro, Bairro e selecione uma Cidade atendida para entregarmos seu pedido.',
+      });
+      return;
+    }
+    if (!semNumero && !numero.trim()) {
+      setSubmitError({
+        message: 'Informe o número do endereço ou marque "Não tenho número".',
       });
       return;
     }
@@ -1353,7 +1462,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         nome,
         telefone: normalizedPhone,
         endereco,
-        numero,
+        numero: semNumero ? 'S/N' : numero,
+        complemento,
+        semNumero,
         bairro,
         cidade,
         estado: finalUf,
@@ -1389,6 +1500,40 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       setIdentifiedPhone(savedPhone);
       setLookupPhoneInput(formatBrazilianWhatsAppMask(savedPhone));
 
+      const submittedNumber = semNumero ? 'S/N' : numero.trim();
+      const parsedSubmitted = parseConcatenatedAddress({
+        endereco,
+        numero: submittedNumber,
+        bairro,
+        cidade,
+        estado: finalUf,
+      });
+      // P2: persiste sempre no localStorage isolado por empresa_id e sincroniza no perfil quando autenticado
+      if (empresaId) {
+        const persisted = await persistCheckoutAddress({
+          empresaId,
+          empresaSlug,
+          account: customerAccount,
+          saveToProfile: Boolean(customerAccount),
+          address: {
+            nome: nome.trim(),
+            telefone: savedPhone,
+            cidade: parsedSubmitted.cidade || cidade.trim(),
+            rua: parsedSubmitted.endereco || endereco.trim(),
+            numero: semNumero ? '' : parsedSubmitted.numero || numero.trim(),
+            sem_numero: semNumero,
+            complemento: complemento.trim(),
+            bairro: parsedSubmitted.bairro || bairro.trim(),
+            referencia: pontoReferencia.trim(),
+            cep: cep.trim() || undefined,
+            estado: parsedSubmitted.estado || finalUf || undefined,
+            observacoes: observacaoCliente.trim() || undefined,
+          },
+        });
+        if (persisted.saved) setSavedCheckoutAddress(persisted.saved);
+        if (persisted.updatedAccount) setCustomerAccount(persisted.updatedAccount);
+      }
+
       // Mantém o endereço principal intacto quando o pedido usou endereço secundário ou temporário
       const usedAlternateAddress =
         checkoutAddresses.length > 0 &&
@@ -1397,18 +1542,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             (a) => a.id === selectedCheckoutAddressId && !a.principal
           ));
       if (!usedAlternateAddress) {
-        const parsedSubmitted = parseConcatenatedAddress({
-          endereco,
-          numero,
-          bairro,
-          cidade,
-          estado: finalUf,
-        });
         setIdentifiedClient({
           nome: nome.trim(),
           telefone: savedPhone,
           endereco: parsedSubmitted.endereco,
-          numero: parsedSubmitted.numero,
+          numero: semNumero ? 'S/N' : parsedSubmitted.numero,
           bairro: parsedSubmitted.bairro,
           cidade: parsedSubmitted.cidade,
           estado: parsedSubmitted.estado || finalUf,
@@ -1423,7 +1561,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           saveScopedPrimaryAddress(empresaSlug, addrKey, {
             apelido: 'Endereço principal',
             endereco: parsedSubmitted.endereco,
-            numero: parsedSubmitted.numero,
+            numero: semNumero ? 'S/N' : parsedSubmitted.numero,
+            complemento: complemento.trim() || null,
             bairro: parsedSubmitted.bairro,
             cidade: parsedSubmitted.cidade,
             estado: parsedSubmitted.estado || finalUf,
@@ -2474,8 +2613,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           );
                         }
                       }
-                      // Abre resumido em 2 linhas se já houver endereço salvo completo
-                      setIsCheckoutAddressEditing(!hasSavedCheckoutSummary);
+                      if (empresaId) {
+                        const preferred = resolvePreferredSavedCheckoutAddress({
+                          empresaId,
+                          account: customerAccount,
+                          telefone: identifiedPhone || telefone,
+                        });
+                        if (preferred) setSavedCheckoutAddress(preferred);
+                      }
+                      // Abre o checkout guiado em 8 etapas (P1)
+                      setIsCheckoutAddressEditing(true);
                       setIsCheckoutOpen(true);
                     }}
                     className="h-11 px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-sm inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0"
@@ -2652,536 +2799,77 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               </div>
             )}
 
-            {/* ETAPA 2: CHECKOUT COMPACTO (CLIQUE 2 -> CLIQUE 3) */}
-            {isCheckoutOpen && (
-              <div
-                className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
-                onClick={() => setIsCheckoutOpen(false)}
-              >
-                <div
-                  className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl border border-[#EAE5DC] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Cabeçalho compacto */}
-                  <div className="px-4 py-3 border-b border-[#EAE5DC] bg-white flex items-center justify-between gap-2 shrink-0">
-                    <div className="min-w-0">
-                      <h2 className="text-[15px] font-extrabold text-[#1F2421] leading-tight truncate">
-                        Finalizar Pedido
-                      </h2>
-                      <p className="text-[11px] text-[#5C645E] truncate">
-                        {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'itens'} · Pague na entrega
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsCheckoutOpen(false)}
-                      aria-label="Fechar resumo do pedido"
-                      className="w-8 h-8 rounded-full bg-[#FAF8F5] border border-[#EAE5DC] hover:bg-[#F3EDE2] flex items-center justify-center text-[#5C645E] cursor-pointer shrink-0"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Corpo rolável compacto */}
-                  <form
-                    id="storefront-checkout-form"
-                    onSubmit={handleSubmit}
-                    className="p-4 space-y-3.5 overflow-y-auto flex-1"
-                  >
-                    {/* Endereço de entrega (2 linhas + "Alterar" quando salvo) */}
-                    <section className="space-y-2">
-                      {hasSavedCheckoutSummary && !isCheckoutAddressEditing ? (
-                        <div className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#E3DDD2] space-y-2">
-                          <div className="flex items-start justify-between gap-2.5">
-                            <div className="flex items-start gap-2 min-w-0">
-                              <MapPin
-                                className="w-4 h-4 shrink-0 mt-0.5"
-                                style={{ color: storePrimary }}
-                              />
-                              <div className="min-w-0 leading-snug">
-                                <p className="text-xs font-extrabold text-[#1F2421] truncate">
-                                  {endereco}, {numero}
-                                </p>
-                                <p className="text-[11px] text-[#5C645E] truncate">
-                                  {bairro} · {cidade}
-                                  {estado ? `/${estado}` : ''}
-                                  {observacaoCliente.trim() ? ` · ${observacaoCliente.trim()}` : ''}
-                                </p>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setIsCheckoutAddressEditing(true)}
-                              className="h-7 px-2.5 rounded-lg border border-[#DDD6C9] bg-white hover:bg-[#F5F1EA] text-[11px] font-bold text-[#1F2421] shrink-0 cursor-pointer"
-                            >
-                              Alterar
-                            </button>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-[#EAE5DC]">
-                            {checkoutAddresses.map((addr) => {
-                              const isSelected = selectedCheckoutAddressId === addr.id;
-                              return (
-                                <button
-                                  key={addr.id}
-                                  type="button"
-                                  onClick={() => {
-                                    handleSelectCheckoutAddress(addr);
-                                    setIsCheckoutAddressEditing(false);
-                                  }}
-                                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
-                                    isSelected
-                                      ? 'text-white border-transparent'
-                                      : 'bg-white border-[#DDD6C9] text-[#4A524C] hover:border-[#166534]'
-                                  }`}
-                                  style={isSelected ? { backgroundColor: storePrimary } : undefined}
-                                >
-                                  {addr.principal
-                                    ? `Principal${addr.apelido && addr.apelido !== 'Endereço principal' ? ` · ${addr.apelido}` : ''}`
-                                    : addr.apelido || 'Secundário'}
-                                </button>
-                              );
-                            })}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleSelectCheckoutAddress('temp');
-                                setIsCheckoutAddressEditing(true);
-                              }}
-                              className="h-7 px-2.5 rounded-lg border border-dashed border-[#166534]/50 bg-white text-[11px] font-bold text-[#166534] whitespace-nowrap cursor-pointer shrink-0 hover:bg-[#DCFCE7]/30 transition-colors"
-                            >
-                              + Outro endereço
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5 p-3 rounded-2xl bg-[#FAF8F5] border border-[#E3DDD2]">
-                          <div className="flex items-center justify-between gap-2">
-                            <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E] inline-flex items-center gap-1.5">
-                              <MapPin className="w-3.5 h-3.5" style={{ color: storePrimary }} />
-                              <span>2. Seus Dados para Entrega</span>
-                            </h3>
-                            {hasSavedCheckoutSummary && (
-                              <button
-                                type="button"
-                                onClick={() => setIsCheckoutAddressEditing(false)}
-                                className="text-[11px] font-bold text-[#166534] hover:underline cursor-pointer"
-                              >
-                                Resumir
-                              </button>
-                            )}
-                          </div>
-
-                          {checkoutAddresses.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {checkoutAddresses.map((addr) => {
-                                const isSelected = selectedCheckoutAddressId === addr.id;
-                                return (
-                                  <button
-                                    key={addr.id}
-                                    type="button"
-                                    onClick={() => handleSelectCheckoutAddress(addr)}
-                                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
-                                      isSelected
-                                        ? 'text-white border-transparent'
-                                        : 'bg-white border-[#DDD6C9] text-[#1F2421] hover:border-[#166534]'
-                                    }`}
-                                    style={isSelected ? { backgroundColor: storePrimary } : undefined}
-                                  >
-                                    {addr.principal
-                                      ? `Principal${addr.apelido && addr.apelido !== 'Endereço principal' ? ` · ${addr.apelido}` : ''}`
-                                      : addr.apelido || 'Endereço secundário'}
-                                  </button>
-                                );
-                              })}
-                              <button
-                                type="button"
-                                onClick={() => handleSelectCheckoutAddress('temp')}
-                                className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
-                                  selectedCheckoutAddressId === '__temp__'
-                                    ? 'text-white border-transparent'
-                                    : 'bg-white border-dashed border-[#166534]/50 text-[#166534] hover:bg-[#ECFDF5]'
-                                }`}
-                                style={
-                                  selectedCheckoutAddressId === '__temp__'
-                                    ? { backgroundColor: storePrimary }
-                                    : undefined
-                                }
-                              >
-                                + Outro endereço
-                              </button>
-                            </div>
-                          )}
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                WhatsApp com DDD *
-                              </label>
-                              <input
-                                type="tel"
-                                inputMode="numeric"
-                                required
-                                value={telefone}
-                                onChange={(e) =>
-                                  setTelefone(formatBrazilianWhatsAppMask(e.target.value))
-                                }
-                                onBlur={() => {
-                                  const norm = normalizeBrazilianWhatsApp(telefone);
-                                  if (norm.length >= 10) {
-                                    setTelefone(formatBrazilianWhatsAppMask(norm));
-                                  }
-                                }}
-                                placeholder="(41) 99999-9999"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                Nome completo *
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                value={nome}
-                                onChange={(e) => setNome(e.target.value)}
-                                placeholder="Seu nome completo"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-10 gap-2">
-                            <div className="col-span-7 space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                Rua / Logradouro *
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                value={endereco}
-                                onChange={(e) => setEndereco(e.target.value)}
-                                placeholder="Ex.: Rua das Flores"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                            <div className="col-span-3 space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                Número *
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                value={numero}
-                                onChange={(e) => setNumero(e.target.value)}
-                                placeholder="120"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className={requiresCep ? 'grid grid-cols-2 gap-2' : 'space-y-1'}>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                Bairro *
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                value={bairro}
-                                onChange={(e) => setBairro(e.target.value)}
-                                placeholder="Centro"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                            {requiresCep && (
-                              <div className="space-y-1">
-                                <label className="block text-[11px] font-bold text-[#5C645E]">
-                                  CEP *
-                                </label>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  required={requiresCep}
-                                  value={cep}
-                                  onChange={(e) => setCep(formatCepMask(e.target.value))}
-                                  placeholder="00000-000"
-                                  className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm font-mono text-[#1F2421] outline-none focus:border-[#166534]"
-                                />
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label className="block text-[11px] font-bold text-[#5C645E]">
-                              Cidade *
-                            </label>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              {servedCities.map((city) => {
-                                const active =
-                                  !isOtherCity &&
-                                  normalizeCityComparisonKey(cidade) ===
-                                    normalizeCityComparisonKey(city);
-                                return (
-                                  <button
-                                    key={city}
-                                    type="button"
-                                    onClick={() => handleSelectServedCity(city)}
-                                    className={`min-h-[34px] px-2.5 py-1 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
-                                      active
-                                        ? 'text-white border-transparent shadow-xs'
-                                        : 'bg-white border-[#DDD6C9] text-[#1F2421] hover:border-[#166534]'
-                                    }`}
-                                    style={active ? { backgroundColor: storePrimary } : undefined}
-                                  >
-                                    {city}
-                                  </button>
-                                );
-                              })}
-                              <button
-                                type="button"
-                                onClick={handleSelectOtherCity}
-                                className={`min-h-[34px] px-2.5 py-1 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
-                                  isOtherCity
-                                    ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                                    : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-                                }`}
-                              >
-                                Outra cidade
-                              </button>
-                            </div>
-
-                            {isOtherCity && (
-                              <div className="mt-1.5 p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
-                                <p className="text-[11px] leading-snug font-semibold text-amber-900 flex items-start gap-1.5">
-                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
-                                  <span>
-                                    Essa cidade não está na área de entrega automática. Consulte disponibilidade no WhatsApp.
-                                  </span>
-                                </p>
-                                {whatsappHref && (
-                                  <a
-                                    href={whatsappHref}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="w-full h-9 px-3 rounded-xl bg-[#25D366] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
-                                  >
-                                    <MessageCircle className="w-3.5 h-3.5" />
-                                    <span>Falar no WhatsApp</span>
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                Referência <span className="font-normal opacity-75">(opcional)</span>
-                              </label>
-                              <input
-                                type="text"
-                                value={pontoReferencia}
-                                onChange={(e) => setPontoReferencia(e.target.value)}
-                                placeholder="Ex.: Portão azul"
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-bold text-[#5C645E]">
-                                Observação <span className="font-normal opacity-75">(opcional)</span>
-                              </label>
-                              <input
-                                type="text"
-                                value={observacaoCliente}
-                                onChange={(e) => setObservacaoCliente(e.target.value)}
-                                placeholder="Horário, troco..."
-                                className="w-full h-9 px-3 rounded-xl bg-white border border-[#DDD6C9] text-sm text-[#1F2421] outline-none focus:border-[#166534]"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </section>
-
-                    {/* Resumo compacto dos itens + taxa + total */}
-                    <section className="rounded-2xl border border-[#EAE5DC] divide-y divide-[#EAE5DC] bg-white">
-                      {selectedItems.map(({ produto, quantidade }) => {
-                        const maxStock = getProductAvailableStock(produto, allProducts);
-                        return (
-                          <div
-                            key={produto.id}
-                            className="px-3 py-2 flex items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-[#1F2421] truncate">
-                                {produto.nome}
-                              </p>
-                              <p className="text-xs tabular-nums font-bold text-[#15803D]">
-                                {formatBRL((Number(produto.preco_venda) || 0) * quantidade)}
-                              </p>
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0">
-                              <div className="inline-flex items-center bg-[#FAF8F5] border border-[#DFD8CC] rounded-full p-0.5 gap-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => updateQty(produto, -1)}
-                                  className="w-6 h-6 rounded-full flex items-center justify-center text-[#1F2421] hover:bg-white cursor-pointer"
-                                >
-                                  <Minus className="w-3 h-3" />
-                                </button>
-                                <span className="w-4 text-center tabular-nums text-xs font-extrabold">
-                                  {quantidade}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => updateQty(produto, 1)}
-                                  disabled={quantidade >= maxStock}
-                                  className="w-6 h-6 rounded-full flex items-center justify-center text-[#166534] hover:bg-[#DCFCE7] disabled:opacity-35 cursor-pointer"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                </button>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => removeProductFromCart(produto.id)}
-                                aria-label={`Remover ${produto.nome}`}
-                                className="w-6 h-6 rounded-full text-[#9CA3AF] hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-
-                      <div className="px-3 py-2 bg-[#FAF8F5]/80 space-y-1 text-xs rounded-b-2xl">
-                        <div className="flex items-center justify-between text-[#5C645E]">
-                          <span>Produtos</span>
-                          <span className="tabular-nums font-semibold text-[#1F2421]">
-                            {formatBRL(subtotal)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-[#5C645E]">
-                          <span>
-                            Entrega ({calculatingFee ? 'calculando...' : taxaLabel})
-                          </span>
-                          <span className="tabular-nums font-semibold text-[#1F2421]">
-                            {formatDeliveryFeeLabel(taxaEntrega)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between pt-1 border-t border-[#E3DDD2]">
-                          <span className="font-extrabold text-[#1F2421]">Total</span>
-                          <span className="text-sm tabular-nums font-extrabold text-[#15803D]">
-                            {formatBRL(totalComEntrega)}
-                          </span>
-                        </div>
-                      </div>
-                    </section>
-
-                    {/* Forma de Pagamento em 1 única linha */}
-                    <section className="space-y-1.5">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#5C645E]">
-                        Pagamento na entrega
-                      </p>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(
-                          [
-                            { id: 'dinheiro', label: 'Dinheiro', icon: Banknote },
-                            { id: 'cartao', label: 'Cartão', icon: CreditCard },
-                            { id: 'pix', label: 'Pix', icon: QrCode },
-                          ] as Array<{
-                            id: InformativePayment;
-                            label: string;
-                            icon: React.ComponentType<{ className?: string }>;
-                          }>
-                        ).map((opt) => {
-                          const Icon = opt.icon;
-                          const active = formaPagamento === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setFormaPagamento(opt.id)}
-                              className={`h-9 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-all whitespace-nowrap ${
-                                active
-                                  ? 'text-white border-transparent shadow-xs'
-                                  : 'bg-[#FAF8F5] border-[#E3DDD2] text-[#1F2421] hover:border-[#166534]/40'
-                              }`}
-                              style={active ? { backgroundColor: storePrimary } : undefined}
-                            >
-                              <Icon className="w-3.5 h-3.5 shrink-0" />
-                              <span>{opt.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {formaPagamento === 'pix' && settings.chave_pix && (
-                        <div className="px-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#EAE5DC] flex items-center justify-between gap-2">
-                          <p className="text-[11px] font-mono font-semibold text-[#1F2421] truncate">
-                            Pix: {settings.chave_pix}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={handleCopyPix}
-                            className="h-6 px-2 rounded-md bg-[#DCFCE7] text-[#166534] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                          >
-                            <Copy className="w-3 h-3" />
-                            <span>Copiar</span>
-                          </button>
-                        </div>
-                      )}
-                    </section>
-
-                    {isNationalMode && (isShippingIntegrationPending || isPaymentIntegrationPending) && (
-                      <StorefrontNationalNotice
-                        mode="checkout"
-                        storeName={empresa?.nome || settings.nome_loja}
-                        provider={checkoutConfig.provedor}
-                        whatsappHref={whatsappHref}
-                        shippingPending={isShippingIntegrationPending}
-                        paymentPending={isPaymentIntegrationPending}
-                      />
-                    )}
-
-                    {submitError && (
-                      <SupabaseErrorAlert
-                        error={submitError}
-                        onDismiss={() => setSubmitError(null)}
-                      />
-                    )}
-                  </form>
-
-                  {/* Rodapé fixo do checkout (Clique 3) */}
-                  <div className="px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-[#EAE5DC] shrink-0">
-                    <button
-                      type="submit"
-                      form="storefront-checkout-form"
-                      disabled={
-                        submitting ||
-                        selectedItems.length === 0 ||
-                        isOtherCity ||
-                        !cidade.trim()
-                      }
-                      className="w-full h-12 rounded-xl bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
-                    >
-                      <ShoppingBag className="w-4 h-4 shrink-0" />
-                      <span>
-                        {submitting
-                          ? 'Concluindo pedido...'
-                          : isOtherCity
-                            ? 'Entrega indisponível para esta cidade'
-                            : !cidade.trim()
-                              ? 'Selecione uma cidade atendida'
-                              : `Concluir Pedido • ${formatBRL(totalComEntrega)}`}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+            {/* CHECKOUT GUIADO EM 8 ETAPAS (P1 + P2 + P3) */}
+            <StorefrontCheckoutWizard
+              open={isCheckoutOpen}
+              onClose={() => setIsCheckoutOpen(false)}
+              storeName={empresa?.nome || settings.nome_loja}
+              storePrimary={storePrimary}
+              whatsappHref={whatsappHref}
+              chavePix={settings.chave_pix}
+              onCopyPix={handleCopyPix}
+              nome={nome}
+              onChangeNome={setNome}
+              telefone={telefone}
+              onChangeTelefone={setTelefone}
+              cidade={cidade}
+              estado={estado}
+              isOtherCity={isOtherCity}
+              servedCities={servedCities}
+              onSelectServedCity={handleSelectServedCity}
+              onSelectOtherCity={handleSelectOtherCity}
+              endereco={endereco}
+              onChangeEndereco={setEndereco}
+              numero={numero}
+              onChangeNumero={setNumero}
+              semNumero={semNumero}
+              onChangeSemNumero={setSemNumero}
+              complemento={complemento}
+              onChangeComplemento={setComplemento}
+              pontoReferencia={pontoReferencia}
+              onChangePontoReferencia={setPontoReferencia}
+              observacaoCliente={observacaoCliente}
+              onChangeObservacaoCliente={setObservacaoCliente}
+              bairro={bairro}
+              onChangeBairro={setBairro}
+              cep={cep}
+              onChangeCep={setCep}
+              requiresCep={requiresCep}
+              savedAddress={savedCheckoutAddress}
+              onApplySavedAddress={(addr) => {
+                applySavedCheckoutAddressToState(addr);
+                setSavedCheckoutAddress(addr);
+              }}
+              selectedItems={selectedItems}
+              allProducts={allProducts}
+              onUpdateQty={updateQty}
+              onRemoveProduct={removeProductFromCart}
+              deliveryFees={deliveryFees}
+              subtotal={subtotal}
+              taxaEntrega={taxaEntrega}
+              taxaLabel={taxaLabel}
+              calculatingFee={calculatingFee}
+              totalComEntrega={totalComEntrega}
+              formaPagamento={formaPagamento}
+              onSelectFormaPagamento={setFormaPagamento}
+              isNationalMode={isNationalMode}
+              isShippingIntegrationPending={isShippingIntegrationPending}
+              isPaymentIntegrationPending={isPaymentIntegrationPending}
+              checkoutProvider={checkoutConfig.provedor}
+              submitting={submitting}
+              submitError={submitError}
+              onDismissSubmitError={() => setSubmitError(null)}
+              onSubmitOrder={() => handleSubmit()}
+              onPersistPartialAddress={(partial) => {
+                if (!empresaId) return;
+                const saved = saveCheckoutAddressLocal({
+                  empresaId,
+                  userId: customerAccount?.cliente_id || customerAccount?.id,
+                  address: partial,
+                });
+                if (saved) setSavedCheckoutAddress(saved);
+              }}
+            />
           </>
         )}
       </div>
