@@ -52,6 +52,36 @@ export interface DaySchedule {
   fechamento: string; // HH:mm
 }
 
+export interface PartnerWhatsappTemplates {
+  recebido: string;
+  aceito: string;
+  em_rota: string;
+  concluido: string;
+}
+
+export function getDefaultPrazoBySegment(tipo?: PortalTipoPreview | string | null): string {
+  const t = String(tipo || '').toLowerCase();
+  if (t.includes('gas')) return '20 minutos';
+  if (t.includes('pizza')) return '45 minutos';
+  if (t.includes('aviario') || t.includes('caipira')) return '2 dias';
+  return '40 minutos';
+}
+
+export function buildDefaultPartnerWhatsappTemplates(
+  _tipo?: PortalTipoPreview | string | null
+): PartnerWhatsappTemplates {
+  return {
+    recebido:
+      'Olá, {{nome}}! Recebemos seu pedido #{{codigo}} na *{{loja}}*. Previsão estimada: {{prazo}}. Em breve confirmamos o preparo!',
+    aceito:
+      'Ótima notícia, {{nome}}! Seu pedido #{{codigo}} foi aceito na *{{loja}}* e já está em preparo. Prazo estimado: {{prazo}}.',
+    em_rota:
+      'Olá, {{nome}}! Seu pedido #{{codigo}} saiu para entrega da *{{loja}}*. Ao receber, informe o código #{{codigo}} ao entregador.',
+    concluido:
+      'Pedido #{{codigo}} entregue! Obrigado por comprar na *{{loja}}*, {{nome}}. Qualquer dúvida estamos à disposição!',
+  };
+}
+
 export interface PartnerStoreConfig {
   parceiro_id: string;
   nome_exibicao: string;
@@ -69,6 +99,8 @@ export interface PartnerStoreConfig {
   };
   tempo_preparo_entrega_min: number;
   tempo_preparo_retirada_min: number;
+  prazo_entrega_padrao: string;
+  whatsapp_templates: PartnerWhatsappTemplates;
   expediente: DaySchedule[];
   destino_impressao_padrao: PrintDestination;
   mapeamento_impressao_categoria: Record<string, PrintDestination>;
@@ -497,8 +529,10 @@ export function buildDefaultWorkspace(
       cartao_entrega: true,
       link: false,
     },
-    tempo_preparo_entrega_min: tipo === 'pizzaria' ? 45 : tipo === 'distribuidora_gas' ? 30 : 40,
+    tempo_preparo_entrega_min: tipo === 'pizzaria' ? 45 : tipo === 'distribuidora_gas' ? 20 : 40,
     tempo_preparo_retirada_min: tipo === 'pizzaria' ? 25 : tipo === 'distribuidora_gas' ? 10 : 20,
+    prazo_entrega_padrao: getDefaultPrazoBySegment(tipo),
+    whatsapp_templates: buildDefaultPartnerWhatsappTemplates(tipo),
     expediente: tipo === 'pizzaria' ? buildDefaultSchedule() : buildDaytimeSchedule(),
     destino_impressao_padrao: tipo === 'pizzaria' ? 'forno_pizza' : 'expedicao',
     mapeamento_impressao_categoria: mapeamento,
@@ -726,8 +760,21 @@ export function readPartnerWorkspace(
       };
     });
 
+    const mergedConfig: PartnerStoreConfig = {
+      ...def.config,
+      ...(parsed.config || {}),
+      parceiro_id: parceiroId,
+      prazo_entrega_padrao:
+        String(parsed.config?.prazo_entrega_padrao || '').trim() ||
+        def.config.prazo_entrega_padrao,
+      whatsapp_templates: {
+        ...def.config.whatsapp_templates,
+        ...(parsed.config?.whatsapp_templates || {}),
+      },
+    };
+
     return {
-      config: { ...def.config, ...(parsed.config || {}), parceiro_id: parceiroId },
+      config: mergedConfig,
       categorias:
         Array.isArray(parsed.categorias) && parsed.categorias.length > 0
           ? parsed.categorias

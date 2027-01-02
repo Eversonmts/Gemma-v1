@@ -6,6 +6,7 @@ import {
   CreditCard,
   Image as ImageIcon,
   KeyRound,
+  MessageCircle,
   Printer,
   Save,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
   isValidSimplePassword,
   normalizePartnerLogin,
   portalAtualizarMidiaParceiro,
+  portalAtualizarWhatsappParceiro,
   savePartnerSimpleCredentials,
 } from '../../lib/portalApi';
 import { AutoCropImageUploader } from './AutoCropImageUploader';
@@ -169,6 +171,15 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
       if (!mediaRes.ok) {
         toast.error(`Erro Supabase ao sincronizar mídia: ${mediaRes.error}`);
       }
+    }
+
+    const waRes = await portalAtualizarWhatsappParceiro({
+      parceiro_id: parceiroId,
+      prazo_entrega_padrao: saved.prazo_entrega_padrao,
+      whatsapp_templates: saved.whatsapp_templates,
+    });
+    if (!waRes.ok && waRes.error) {
+      toast(`Mensagens salvas localmente (banco: ${waRes.error})`, { icon: 'ℹ️' });
     }
 
     onSaved(saved);
@@ -396,13 +407,32 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
         </div>
       </section>
 
-      {/* 4. Tempos de preparo */}
+      {/* 4. Tempos de preparo & Prazo padrão de entrega */}
       <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Clock className="w-4 h-4 text-[#0052FF]" />
-          <h3 className="text-sm font-extrabold text-[#0F172A]">Tempos de Preparo</h3>
+          <h3 className="text-sm font-extrabold text-[#0F172A]">
+            Tempos de Preparo & Prazo de Entrega
+          </h3>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-[#334155]">
+              Prazo padrão de entrega
+            </label>
+            <input
+              type="text"
+              value={form.prazo_entrega_padrao || ''}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  prazo_entrega_padrao: e.target.value,
+                }))
+              }
+              placeholder="Ex.: 20 minutos, 45 minutos, 2 dias"
+              className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF]"
+            />
+          </div>
           <div className="space-y-1">
             <label className="text-xs font-bold text-[#334155]">
               Tempo para ENTREGA (minutos)
@@ -439,6 +469,62 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
               className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums"
             />
           </div>
+        </div>
+      </section>
+
+      {/* 4.5. Mensagens Prontas do WhatsApp desta Loja */}
+      <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MessageCircle className="w-4 h-4 text-emerald-600" />
+            <h3 className="text-sm font-extrabold text-[#0F172A]">
+              Mensagens Prontas do WhatsApp
+            </h3>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[10.5px] font-mono">
+            {['{{nome}}', '{{codigo}}', '{{loja}}', '{{prazo}}'].map((tok) => (
+              <span
+                key={tok}
+                className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold"
+              >
+                {tok}
+              </span>
+            ))}
+          </div>
+        </div>
+        <p className="text-xs text-[#64748B]">
+          Esses textos são exclusivos desta loja e usados automaticamente no modal de WhatsApp (sem herdar mensagens ou prazos de outras lojas).
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {(
+            [
+              { key: 'recebido', label: 'Pedido recebido (em análise)' },
+              { key: 'aceito', label: 'Pedido aceito (em preparo)' },
+              { key: 'em_rota', label: 'Saiu para entrega (com código)' },
+              { key: 'concluido', label: 'Pedido concluído / entregue' },
+            ] as const
+          ).map((item) => (
+            <div key={item.key} className="space-y-1">
+              <label className="text-xs font-bold text-[#334155]">
+                {item.label}
+              </label>
+              <textarea
+                rows={3}
+                value={form.whatsapp_templates?.[item.key] || ''}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    whatsapp_templates: {
+                      ...p.whatsapp_templates,
+                      [item.key]: e.target.value,
+                    },
+                  }))
+                }
+                className="w-full p-2.5 rounded-xl border border-[#CBD5E1] text-xs leading-relaxed focus:outline-none focus:border-emerald-600 resize-y"
+              />
+            </div>
+          ))}
         </div>
       </section>
 

@@ -27,6 +27,7 @@ interface WhatsAppTemplateModalProps {
   partnerStoreName?: string;
   partnerDeliveryCode?: string | null;
   partnerItemsSummary?: string | null;
+  partnerDeliveryTime?: string | null;
   onClose: () => void;
   onTemplatesUpdated?: (next: WhatsAppTemplatesConfig) => void;
 }
@@ -94,6 +95,7 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
   partnerStoreName,
   partnerDeliveryCode = null,
   partnerItemsSummary = null,
+  partnerDeliveryTime = null,
   onClose,
   onTemplatesUpdated,
 }) => {
@@ -124,23 +126,34 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setTrackingCode(shortCode);
 
     const buildPartnerRendered = (tplStr: string) => {
-      const rendered = renderOrderWhatsAppMessage(tplStr, order, {
+      const storeLabel = partnerStoreName || 'nossa loja';
+      const prazoLabel = partnerDeliveryTime || 'a combinar';
+      const firstName =
+        String(order.clientes?.nome || order.cliente_nome || 'Cliente')
+          .trim()
+          .split(/\s+/)[0] || 'Cliente';
+      const substituted = tplStr
+        .replace(/\{\{nome\}\}/gi, firstName)
+        .replace(/\{\{cliente\}\}/gi, String(order.clientes?.nome || order.cliente_nome || 'Cliente'))
+        .replace(/\{\{codigo\}\}/gi, shortCode)
+        .replace(/\{\{loja\}\}/gi, storeLabel)
+        .replace(/\{\{prazo\}\}/gi, prazoLabel)
+        .replace(/\{\{link_acompanhamento\}\}/gi, '');
+
+      const rendered = renderOrderWhatsAppMessage(substituted, order, {
         codigoCurto: shortCode,
         trackingUrl: null,
       })
         .replace(/\{\{link_acompanhamento\}\}/gi, '')
         .trim();
       const extraLines: string[] = [];
-      if (partnerStoreName && !rendered.toLowerCase().includes(partnerStoreName.toLowerCase())) {
-        extraLines.push(`*${partnerStoreName}*`);
-      }
       if (partnerItemsSummary && !rendered.includes(partnerItemsSummary)) {
         extraLines.push(`Itens: ${partnerItemsSummary}`);
       }
       if (partnerDeliveryCode && !rendered.includes(partnerDeliveryCode)) {
         extraLines.push(`Código de entrega: *#${partnerDeliveryCode}*`);
       }
-      return extraLines.length > 0 ? `${extraLines.join('\n')}\n\n${rendered}` : rendered;
+      return extraLines.length > 0 ? `${rendered}\n\n${extraLines.join('\n')}` : rendered;
     };
 
     const tpl = getTemplateString(templates, initialTemplateKey);
@@ -185,7 +198,7 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     return () => {
       active = false;
     };
-  }, [open, order?.id, initialTemplateKey, templates, skipTrackingToken, partnerStoreName, partnerDeliveryCode, partnerItemsSummary]);
+  }, [open, order?.id, initialTemplateKey, templates, skipTrackingToken, partnerStoreName, partnerDeliveryCode, partnerItemsSummary, partnerDeliveryTime]);
 
   if (!open || !order) return null;
 
@@ -194,23 +207,34 @@ export const WhatsAppTemplateModal: React.FC<WhatsAppTemplateModalProps> = ({
     setSavedDefaultOk(false);
     const tpl = getTemplateString(templates, key);
     if (skipTrackingToken) {
-      const rendered = renderOrderWhatsAppMessage(tpl, order, {
-        codigoCurto: trackingCode || partnerDeliveryCode || deriveOrderShortCode(order),
+      const shortCode = partnerDeliveryCode || trackingCode || deriveOrderShortCode(order);
+      const storeLabel = partnerStoreName || 'nossa loja';
+      const prazoLabel = partnerDeliveryTime || 'a combinar';
+      const firstName =
+        String(order.clientes?.nome || order.cliente_nome || 'Cliente')
+          .trim()
+          .split(/\s+/)[0] || 'Cliente';
+      const substituted = tpl
+        .replace(/\{\{nome\}\}/gi, firstName)
+        .replace(/\{\{cliente\}\}/gi, String(order.clientes?.nome || order.cliente_nome || 'Cliente'))
+        .replace(/\{\{codigo\}\}/gi, shortCode)
+        .replace(/\{\{loja\}\}/gi, storeLabel)
+        .replace(/\{\{prazo\}\}/gi, prazoLabel)
+        .replace(/\{\{link_acompanhamento\}\}/gi, '');
+      const rendered = renderOrderWhatsAppMessage(substituted, order, {
+        codigoCurto: shortCode,
         trackingUrl: null,
       })
         .replace(/\{\{link_acompanhamento\}\}/gi, '')
         .trim();
       const extraLines: string[] = [];
-      if (partnerStoreName && !rendered.toLowerCase().includes(partnerStoreName.toLowerCase())) {
-        extraLines.push(`*${partnerStoreName}*`);
-      }
       if (partnerItemsSummary && !rendered.includes(partnerItemsSummary)) {
         extraLines.push(`Itens: ${partnerItemsSummary}`);
       }
       if (partnerDeliveryCode && !rendered.includes(partnerDeliveryCode)) {
         extraLines.push(`Código de entrega: *#${partnerDeliveryCode}*`);
       }
-      setMessageText(extraLines.length > 0 ? `${extraLines.join('\n')}\n\n${rendered}` : rendered);
+      setMessageText(extraLines.length > 0 ? `${rendered}\n\n${extraLines.join('\n')}` : rendered);
       return;
     }
     setMessageText(

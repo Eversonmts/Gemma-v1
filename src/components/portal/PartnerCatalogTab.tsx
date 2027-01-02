@@ -52,6 +52,11 @@ import {
   type PortalTipoPreview,
 } from '../../lib/portalApi';
 import { AutoCropImageUploader } from './AutoCropImageUploader';
+import {
+  getDefaultCategoryImage,
+  resolveItemPhotos,
+  savePartnerItemPhotos,
+} from '../../lib/defaultProductImages';
 
 interface PartnerCatalogTabProps {
   parceiroId: string;
@@ -104,6 +109,8 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
   const [prodEstoque, setProdEstoque] = useState('0');
   const [prodCategoria, setProdCategoria] = useState('');
   const [prodImagemUrl, setProdImagemUrl] = useState('');
+  const [prodImagemUrl2, setProdImagemUrl2] = useState('');
+  const [prodImagemUrl3, setProdImagemUrl3] = useState('');
 
   // Deleting id
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -196,6 +203,8 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
     setProdEstoque('0');
     setProdCategoria(workspace.categorias[0]?.nome || 'Geral');
     setProdImagemUrl('');
+    setProdImagemUrl2('');
+    setProdImagemUrl3('');
     setProdError(null);
     setShowInlineCat(false);
     setShowProdModal(true);
@@ -212,7 +221,14 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
       prod.estoque_disponivel !== null ? String(prod.estoque_disponivel) : '0'
     );
     setProdCategoria(prod.categoria || workspace.categorias[0]?.nome || 'Geral');
-    setProdImagemUrl(prod.imagem_url || '');
+    const photos = resolveItemPhotos({
+      parceiroId,
+      itemId: prod.id,
+      primaryUrl: prod.imagem_url,
+    });
+    setProdImagemUrl(photos[0] || prod.imagem_url || '');
+    setProdImagemUrl2(photos[1] || '');
+    setProdImagemUrl3(photos[2] || '');
     setProdError(null);
     setShowInlineCat(false);
     setShowProdModal(true);
@@ -273,6 +289,11 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
           toast.error(res.error || 'Erro ao atualizar produto.');
           return;
         }
+        savePartnerItemPhotos(parceiroId, editingProduto.id, [
+          prodImagemUrl,
+          prodImagemUrl2,
+          prodImagemUrl3,
+        ]);
         toast.success(`Produto "${prodNome.trim()}" atualizado!`);
       } else {
         const res = await portalCriarProdutoParceiro({
@@ -290,6 +311,14 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
           setProdError(res.error || 'Erro ao criar produto.');
           toast.error(res.error || 'Erro ao criar produto.');
           return;
+        }
+        const newProdId = String((res.data as any)?.id || (res.data as any)?.produto_id || '');
+        if (newProdId) {
+          savePartnerItemPhotos(parceiroId, newProdId, [
+            prodImagemUrl,
+            prodImagemUrl2,
+            prodImagemUrl3,
+          ]);
         }
         toast.success(`Produto "${prodNome.trim()}" criado!`);
       }
@@ -1273,13 +1302,57 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                 </div>
               )}
 
-              <AutoCropImageUploader
-                parceiroId={parceiroId}
-                kind="produto"
-                produtoId={editingProduto?.id || null}
-                value={prodImagemUrl}
-                onChangeUrl={setProdImagemUrl}
-              />
+              <div className="space-y-3 p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-[#0F172A]">
+                      Fotos do item (até 3 fotos)
+                    </p>
+                    <p className="text-[11px] text-[#64748B]">
+                      Sem foto, exibimos automaticamente uma imagem padrão da categoria na vitrine.
+                    </p>
+                  </div>
+                  {!prodImagemUrl && (
+                    <img
+                      src={getDefaultCategoryImage({
+                        nome: prodNome,
+                        categoria: prodCategoria,
+                        segment: effectiveTipo,
+                      })}
+                      alt="Imagem padrão"
+                      className="w-11 h-11 rounded-lg object-cover border border-[#CBD5E1] shrink-0"
+                    />
+                  )}
+                </div>
+
+                <AutoCropImageUploader
+                  parceiroId={parceiroId}
+                  kind="produto"
+                  label="Foto 1 (Principal)"
+                  produtoId={editingProduto?.id || null}
+                  value={prodImagemUrl}
+                  onChangeUrl={setProdImagemUrl}
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <AutoCropImageUploader
+                    parceiroId={parceiroId}
+                    kind="produto"
+                    label="Foto 2 (Opcional)"
+                    produtoId={editingProduto?.id ? `${editingProduto.id}-2` : null}
+                    value={prodImagemUrl2}
+                    onChangeUrl={setProdImagemUrl2}
+                  />
+                  <AutoCropImageUploader
+                    parceiroId={parceiroId}
+                    kind="produto"
+                    label="Foto 3 (Opcional)"
+                    produtoId={editingProduto?.id ? `${editingProduto.id}-3` : null}
+                    value={prodImagemUrl3}
+                    onChangeUrl={setProdImagemUrl3}
+                  />
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2 space-y-1">

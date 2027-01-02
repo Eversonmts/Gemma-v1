@@ -1629,3 +1629,165 @@ export function saveLocalFavorites(
     // ignore
   }
 }
+
+const PORTAL_FAV_STORES_KEY = 'lojaky_favorite_stores_v1';
+
+export function readLocalFavoriteStores(clienteKey: string): string[] {
+  if (typeof window === 'undefined' || !clienteKey) return [];
+  try {
+    const raw = window.localStorage.getItem(PORTAL_FAV_STORES_KEY);
+    if (!raw) return [];
+    const all = JSON.parse(raw) as Record<string, string[]>;
+    return Array.isArray(all?.[clienteKey]) ? all[clienteKey] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function toggleLocalFavoriteStore(
+  clienteKey: string,
+  parceiroId: string
+): string[] {
+  if (typeof window === 'undefined' || !clienteKey || !parceiroId) return [];
+  try {
+    const raw = window.localStorage.getItem(PORTAL_FAV_STORES_KEY);
+    const all = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    const current = new Set(Array.isArray(all[clienteKey]) ? all[clienteKey] : []);
+    if (current.has(parceiroId)) {
+      current.delete(parceiroId);
+    } else {
+      current.add(parceiroId);
+    }
+    const next = Array.from(current);
+    all[clienteKey] = next;
+    window.localStorage.setItem(PORTAL_FAV_STORES_KEY, JSON.stringify(all));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export interface PortalWhatsappTemplatesInput {
+  recebido: string;
+  aceito: string;
+  em_rota: string;
+  concluido: string;
+}
+
+/**
+ * Atualiza prazo padrão de entrega e mensagens prontas do WhatsApp da loja parceira
+ * exclusivamente no `parceiro_portal` (zero impacto em Sabor Caipira ou outros parceiros).
+ */
+export async function portalAtualizarWhatsappParceiro(params: {
+  parceiro_id: string;
+  prazo_entrega_padrao: string;
+  whatsapp_templates: PortalWhatsappTemplatesInput;
+}): Promise<PortalRpcResult<any>> {
+  const pId = String(params.parceiro_id || '').trim();
+  if (!isValidUuid(pId)) {
+    return { ok: false, error: 'parceiro_id inválido.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('portal_atualizar_whatsapp_parceiro', {
+      p_parceiro_id: pId,
+      p_prazo_entrega_padrao: params.prazo_entrega_padrao.trim(),
+      p_whatsapp_templates: params.whatsapp_templates,
+    });
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Não foi possível salvar mensagens de WhatsApp no banco.'
+        ),
+        rawError: error,
+      };
+    }
+    return { ok: true, data };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao salvar WhatsApp.'),
+      rawError: err,
+    };
+  }
+}
+
+export interface PortalGlobalCustomerOrder {
+  id: string;
+  parceiro_id: string;
+  parceiro_nome: string;
+  parceiro_slug: string;
+  codigo_entrega: string;
+  status: string;
+  created_at: string;
+  total: number;
+  forma_pagamento: string;
+  endereco_resumo: string;
+  itens: Array<{ nome: string; quantidade: number; subtotal?: number }>;
+}
+
+/**
+ * Lista pedidos reais do cliente em qualquer loja do `parceiro_portal` pelo telefone normalizado.
+ */
+export async function portalListarPedidosClienteGlobal(
+  telefone: string,
+  parceirosMap?: Record<string, { nome: string; slug: string }>
+): Promise<PortalRpcResult<PortalGlobalCustomerOrder[]>> {
+  const digits = String(telefone || '').replace(/\D/g, '');
+  if (digits.length < 10) {
+    return { ok: true, data: [] };
+  }
+  const normalizedVariants = Array.from(
+    new Set([digits, digits.startsWith('55') ? digits.slice(2) : `55${digits}`])
+  );
+  try {
+    const { data, error } = await supabase
+      .schema('parceiro_portal')
+      .from('pedidos')
+      .select(
+        'id, parceiro_id, codigo_entrega, status, created_at, total, forma_pagamento, endereco_resumo, itens, cliente_telefone'
+      )
+      .in('cliente_telefone', normalizedVariants)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(error, 'Erro ao buscar pedidos da sua conta.'),
+        rawError: error,
+      };
+    }
+    const rows = Array.isArray(data) ? data : [];
+    const mapped: PortalGlobalCustomerOrder[] = rows.map((row: any) => {
+      const pInfo = parceirosMap?.[String(row.parceiro_id || '')];
+      const rawItens = Array.isArray(row.itens) ? row.itens : [];
+      return {
+        id: String(row.id || ''),
+        parceiro_id: String(row.parceiro_id || ''),
+        parceiro_nome: pInfo?.nome || 'Loja Parceira',
+        parceiro_slug: pInfo?.slug || '',
+        codigo_entrega: String(
+          row.codigo_entrega || String(row.id || '').slice(0, 6).toUpperCase()
+        ),
+        status: String(row.status || 'em_analise').toLowerCase().trim(),
+        created_at: String(row.created_at || new Date().toISOString()),
+        total: Number(row.total || 0),
+        forma_pagamento: String(row.forma_pagamento || 'pix'),
+        endereco_resumo: String(row.endereco_resumo || ''),
+        itens: rawItens.map((it: any) => ({
+          nome: String(it?.nome || 'Item'),
+          quantidade: Math.max(1, Number(it?.quantidade || 1)),
+          subtotal: Number(it?.subtotal || 0) || undefined,
+        })),
+      };
+    });
+    return { ok: true, data: mapped };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha ao consultar pedidos.'),
+      rawError: err,
+    };
+  }
+}

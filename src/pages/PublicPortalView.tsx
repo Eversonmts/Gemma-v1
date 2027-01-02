@@ -7,6 +7,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  Heart,
   KeyRound,
   LogIn,
   LogOut,
@@ -44,16 +45,22 @@ import {
   normalizePartnerLogin,
   normalizeTipoPreview,
   portalListarParceiros,
+  portalListarPedidosClienteGlobal,
   portalToggleParceiroCliente,
+  readLocalFavoriteStores,
   readLocalPartnerVisibilityMap,
   saveLocalPartnerVisibility,
+  toggleLocalFavoriteStore,
+  type PortalGlobalCustomerOrder,
   type PortalParceiro,
 } from '../lib/portalApi';
 import { readPartnerWorkspace } from '../lib/partnerConfigApi';
 import { ParceiroPreviewModal } from '../components/portal/ParceiroPreviewModal';
 import {
   clearGlobalCustomerSession,
+  ensurePortalClienteUuid,
   formatGlobalAddressSummary,
+  isValidUuid,
   portalIdentificarClientePorTelefone,
   readGlobalCustomerSession,
   subscribeGlobalCustomerSession,
@@ -168,7 +175,10 @@ export const PublicPortalView: React.FC = () => {
 
   // Modal Minha Conta / Login Cliente (Telefone) / Login Parceiro (Login + Senha 4–6 dígitos)
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
-  const [orderStatusTab, setOrderStatusTab] = useState<'ativos' | 'todos'>('ativos');
+  const [orderStatusTab, setOrderStatusTab] = useState<'ativos' | 'historico' | 'lojas'>('ativos');
+  const [remoteOrders, setRemoteOrders] = useState<PortalGlobalCustomerOrder[]>([]);
+  const [loadingRemoteOrders, setLoadingRemoteOrders] = useState(false);
+  const [favoriteStoreIds, setFavoriteStoreIds] = useState<string[]>([]);
   const [phoneLookup, setPhoneLookup] = useState('');
   const [phoneLoading, setPhoneLoading] = useState(false);
   const [partnerLogin, setPartnerLogin] = useState('');
@@ -379,13 +389,88 @@ export const PublicPortalView: React.FC = () => {
   const displayedStores =
     portalTab === 'meu_painel' ? myPanelStores : regionalStores;
 
+  // Sincroniza favoritos e pedidos reais globais do cliente no parceiro_portal
+  useEffect(() => {
+    const key = baseUser?.clienteId || baseUser?.telefone || '';
+    if (!key) {
+      setFavoriteStoreIds([]);
+      setRemoteOrders([]);
+      return;
+    }
+    setFavoriteStoreIds(readLocalFavoriteStores(key));
+  }, [baseUser?.clienteId, baseUser?.telefone, stateVersion]);
+
+  useEffect(() => {
+    if (!baseUser?.telefone) {
+      setRemoteOrders([]);
+      return;
+    }
+    let active = true;
+    const pMap: Record<string, { nome: string; slug: string }> = {};
+    allPortalStores.forEach((s) => {
+      pMap[s.id] = { nome: s.nome, slug: s.slug };
+    });
+    setLoadingRemoteOrders(true);
+    void portalListarPedidosClienteGlobal(baseUser.telefone, pMap)
+      .then((res) => {
+        if (!active) return;
+        if (res.ok && Array.isArray(res.data)) {
+          setRemoteOrders(res.data);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingRemoteOrders(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [baseUser?.telefone, allPortalStores, isAccountModalOpen, stateVersion]);
+
   const customerOrders = useMemo<DemoOrder[]>(() => {
     if (!baseUser) return [];
-    return getDemoOrders({
+    const localList = getDemoOrders({
       clienteId: baseUser.clienteId,
       telefone: baseUser.telefone,
     });
-  }, [baseUser, stateVersion]);
+    const remoteMapped: DemoOrder[] = remoteOrders.map((r) => ({
+      id: r.id,
+      codigo_curto: r.codigo_entrega,
+      codigo_entrega: r.codigo_entrega,
+      empresa_id: r.parceiro_id,
+      empresa_slug: r.parceiro_slug,
+      empresa_nome: r.parceiro_nome,
+      cliente_id: baseUser.clienteId,
+      cliente_nome: baseUser.nome,
+      cliente_telefone: baseUser.telefone,
+      endereco_resumo: r.endereco_resumo,
+      endereco_bairro: '',
+      endereco_cidade: '',
+      endereco_estado: '',
+      forma_pagamento: r.forma_pagamento as any,
+      canal: 'portal',
+      status: r.status as any,
+      itens: r.itens.map((it, idx) => ({
+        produto_id: `${r.id}-it-${idx}`,
+        nome: it.nome,
+        quantidade: it.quantidade,
+        preco_unitario: it.subtotal ? it.subtotal / Math.max(1, it.quantidade) : 0,
+        subtotal: it.subtotal || 0,
+      })),
+      subtotal_produtos: r.total,
+      taxa_entrega: 0,
+      valor_total: r.total,
+      observacoes: null,
+      created_at: r.created_at,
+    }));
+    const map = new Map<string, DemoOrder>();
+    localList.forEach((o) => map.set(o.id, o));
+    remoteMapped.forEach((o) => {
+      map.set(o.id, o);
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  }, [baseUser, remoteOrders, stateVersion]);
 
   const activeOrders = useMemo(
     () =>
@@ -400,8 +485,33 @@ export const PublicPortalView: React.FC = () => {
     [customerOrders]
   );
 
+  const historyOrders = useMemo(
+    () =>
+      customerOrders.filter(
+        (o) => o.status === 'entregue' || o.status === 'cancelado'
+      ),
+    [customerOrders]
+  );
+
   const displayedOrders =
-    orderStatusTab === 'ativos' ? activeOrders : customerOrders;
+    orderStatusTab === 'ativos' ? activeOrders : orderStatusTab === 'historico' ? customerOrders : [];
+
+  const handleToggleFavoriteStore = (store: PortalParceiro) => {
+    const key = baseUser?.clienteId || baseUser?.telefone || '';
+    if (!key) {
+      setIsAccountModalOpen(true);
+      toast('Entre na sua conta para favoritar lojas.', { icon: 'ℹ️' });
+      return;
+    }
+    const next = toggleLocalFavoriteStore(key, store.id);
+    setFavoriteStoreIds(next);
+    const added = next.includes(store.id);
+    toast.success(
+      added
+        ? `${store.nome} adicionada às favoritas!`
+        : `${store.nome} removida das favoritas.`
+    );
+  };
 
   const handleCityChange = (city: string) => {
     setSelectedCity(city);
@@ -420,20 +530,63 @@ export const PublicPortalView: React.FC = () => {
     setTogglingPartnerId(store.id);
 
     try {
-      const rpcRes = await portalToggleParceiroCliente(
-        baseUser.clienteId,
+      // Sempre garante o UUID real de parceiro_portal.clientes antes da FK
+      const resolved = await ensurePortalClienteUuid({
+        telefone: baseUser.telefone,
+        nome: baseUser.nome,
+      });
+      if (!resolved.ok || !resolved.clienteId) {
+        toast.error(
+          resolved.error ||
+            'Não foi possível validar sua conta no portal para ocultar/exibir esta loja.'
+        );
+        return;
+      }
+
+      let realClienteId = resolved.clienteId;
+      if (realClienteId !== baseUser.clienteId) {
+        const syncedUser = { ...baseUser, clienteId: realClienteId };
+        saveBaseUser(syncedUser);
+        setBaseUser(syncedUser);
+      }
+
+      let rpcRes = await portalToggleParceiroCliente(
+        realClienteId,
         store.id,
         nextVisivel
       );
 
+      // Se ocorrer erro de FK (cliente_parceiros_cliente_id_fkey), revalida UUID e tenta 1x
+      if (
+        !rpcRes.ok &&
+        String(rpcRes.error || '').toLowerCase().includes('cliente_id_fkey')
+      ) {
+        const refreshed = await ensurePortalClienteUuid({
+          telefone: baseUser.telefone,
+          nome: baseUser.nome,
+          forceRefresh: true,
+        });
+        if (refreshed.ok && refreshed.clienteId) {
+          realClienteId = refreshed.clienteId;
+          const syncedUser = { ...baseUser, clienteId: realClienteId };
+          saveBaseUser(syncedUser);
+          setBaseUser(syncedUser);
+          rpcRes = await portalToggleParceiroCliente(
+            realClienteId,
+            store.id,
+            nextVisivel
+          );
+        }
+      }
+
       if (rpcRes.ok) {
         const effective = rpcRes.data?.visivel ?? nextVisivel;
-        saveLocalPartnerVisibility(baseUser.clienteId, store.id, effective);
+        saveLocalPartnerVisibility(realClienteId, store.id, effective);
         setVisibilityMap((prev) => ({ ...prev, [store.id]: effective }));
         toast.success(
           effective
-            ? `${store.nome} adicionado ao seu painel.`
-            : `${store.nome} ocultado do seu painel.`
+            ? `${store.nome} adicionada ao seu painel.`
+            : `${store.nome} ocultada do seu painel.`
         );
       } else {
         toast.error(
@@ -451,6 +604,7 @@ export const PublicPortalView: React.FC = () => {
     setPhoneLoading(true);
     try {
       const found = await lookupLojakyCustomerByPhone(phoneLookup);
+      // SEMPRE resolve o UUID real em parceiro_portal.clientes via RPC oficial
       const ssoRes = await portalIdentificarClientePorTelefone({
         telefone: found.found && found.telefone ? found.telefone : phoneLookup,
         nome: found.found ? found.nome || null : null,
@@ -463,7 +617,12 @@ export const PublicPortalView: React.FC = () => {
       });
 
       const resolvedSess = ssoRes.session;
-      if (!found.found && (!ssoRes.ok || !resolvedSess)) {
+      const realPortalUuid =
+        resolvedSess?.id && isValidUuid(resolvedSess.id)
+          ? resolvedSess.id
+          : '';
+
+      if (!realPortalUuid && !found.found) {
         setLoginError(
           ssoRes.error ||
             'Telefone não localizado na base Lojaky. Confira o DDD e tente novamente.'
@@ -472,11 +631,8 @@ export const PublicPortalView: React.FC = () => {
       }
 
       const user: ActivePortalUser = {
-        clienteId:
-          found.clienteId ||
-          resolvedSess?.cliente_id ||
-          resolvedSess?.id ||
-          `cli-${phoneLookup.replace(/\D/g, '')}`,
+        // NUNCA gravar public.clientes.id ou auth.users.id no lugar do UUID do parceiro_portal
+        clienteId: realPortalUuid || '',
         nome:
           (found.found && found.nome) ||
           resolvedSess?.nome ||
@@ -848,11 +1004,36 @@ export const PublicPortalView: React.FC = () => {
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/90 text-emerald-800 backdrop-blur-xs">
                         Aberto
                       </span>
-                      {baseUser && !visibleInPanel && (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-900/80 text-white">
-                          Oculta no painel
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {baseUser && !visibleInPanel && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-900/80 text-white">
+                            Oculta
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            handleToggleFavoriteStore(store);
+                          }}
+                          aria-label={
+                            favoriteStoreIds.includes(store.id)
+                              ? `Remover ${store.nome} das favoritas`
+                              : `Favoritar ${store.nome}`
+                          }
+                          className={`w-7 h-7 rounded-full inline-flex items-center justify-center backdrop-blur-xs cursor-pointer transition-colors ${
+                            favoriteStoreIds.includes(store.id)
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-white/90 text-slate-600 hover:text-rose-500'
+                          }`}
+                        >
+                          <Heart
+                            className={`w-3.5 h-3.5 ${
+                              favoriteStoreIds.includes(store.id) ? 'fill-current' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1093,8 +1274,8 @@ export const PublicPortalView: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
                         onClick={() => setOrderStatusTab('ativos')}
@@ -1104,18 +1285,29 @@ export const PublicPortalView: React.FC = () => {
                             : 'bg-white text-[#475569] border-[#E2E8F0]'
                         }`}
                       >
-                        Em andamento ({activeOrders.length})
+                        Meus Pedidos ({activeOrders.length})
                       </button>
                       <button
                         type="button"
-                        onClick={() => setOrderStatusTab('todos')}
+                        onClick={() => setOrderStatusTab('historico')}
                         className={`h-8 px-3 rounded-lg text-xs font-bold border cursor-pointer ${
-                          orderStatusTab === 'todos'
+                          orderStatusTab === 'historico'
                             ? 'bg-[#0F172A] text-white border-[#0F172A]'
                             : 'bg-white text-[#475569] border-[#E2E8F0]'
                         }`}
                       >
-                        Todos ({customerOrders.length})
+                        Histórico ({customerOrders.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOrderStatusTab('lojas')}
+                        className={`h-8 px-3 rounded-lg text-xs font-bold border cursor-pointer ${
+                          orderStatusTab === 'lojas'
+                            ? 'bg-[#0052FF] text-white border-[#0052FF]'
+                            : 'bg-white text-[#475569] border-[#E2E8F0]'
+                        }`}
+                      >
+                        Favoritas & Ocultar ({favoriteStoreIds.length})
                       </button>
                     </div>
                     <button
@@ -1128,12 +1320,91 @@ export const PublicPortalView: React.FC = () => {
                     </button>
                   </div>
 
-                  {displayedOrders.length === 0 ? (
+                  {orderStatusTab === 'lojas' ? (
+                    <div className="space-y-2.5">
+                      {regionalStores.length === 0 ? (
+                        <p className="text-xs text-[#64748B] text-center py-6">
+                          Nenhuma loja encontrada nesta cidade.
+                        </p>
+                      ) : (
+                        regionalStores.map((store) => {
+                          const isFav = favoriteStoreIds.includes(store.id);
+                          const isVis = isPartnerVisibleForUser(store);
+                          return (
+                            <div
+                              key={store.id}
+                              className="p-3 rounded-2xl border border-[#E6E9EF] bg-[#FAFBFD] flex items-center justify-between gap-2.5"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold text-[#0F172A] truncate">
+                                  {store.nome}
+                                </p>
+                                <p className="text-[11px] text-[#64748B] truncate">
+                                  {store.categoria} · {isVis ? 'Visível no painel' : 'Oculta do painel'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleFavoriteStore(store)}
+                                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                    isFav
+                                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                      : 'bg-white border-[#CBD5E1] text-[#475569]'
+                                  }`}
+                                >
+                                  <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                                  <span>{isFav ? 'Favorita' : 'Favoritar'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={togglingPartnerId === store.id}
+                                  onClick={() => void handleTogglePartnerVisibility(store)}
+                                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                    isVis
+                                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  }`}
+                                >
+                                  {isVis ? (
+                                    <>
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                      <span>Ocultar</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-3.5 h-3.5" />
+                                      <span>Reexibir</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  ) : loadingRemoteOrders && displayedOrders.length === 0 ? (
+                    <div className="py-10 text-center text-xs font-semibold text-[#64748B]">
+                      Carregando pedidos da sua conta...
+                    </div>
+                  ) : displayedOrders.length === 0 ? (
                     <div className="py-10 text-center space-y-2">
                       <Package className="w-8 h-8 text-[#94A3B8] mx-auto" />
                       <p className="text-xs font-bold text-[#475569]">
-                        Nenhum pedido encontrado neste filtro.
+                        {orderStatusTab === 'ativos'
+                          ? 'Nenhum pedido em andamento no momento.'
+                          : 'Nenhum pedido encontrado no histórico.'}
                       </p>
+                      {orderStatusTab === 'ativos' && historyOrders.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setOrderStatusTab('historico')}
+                          className="text-xs font-bold text-[#0052FF] underline cursor-pointer"
+                        >
+                          Ver histórico ({historyOrders.length})
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -1142,10 +1413,13 @@ export const PublicPortalView: React.FC = () => {
                         const forecast =
                           ord.previsao_entrega_texto ||
                           (ord.status === 'em_analise'
-                            ? 'Em análise para agendamento'
+                            ? 'Em análise pela loja'
                             : ord.status === 'entregue'
                               ? 'Entregue'
-                              : 'Previsão: a confirmar');
+                              : 'Acompanhe o status');
+                        const storeLink = ord.empresa_slug
+                          ? `/lojavirtual/${encodeURIComponent(ord.empresa_slug)}?origem=portal`
+                          : null;
 
                         return (
                           <div
@@ -1203,10 +1477,20 @@ export const PublicPortalView: React.FC = () => {
                               </span>
                             </div>
 
-                            <p className="text-[11px] text-[#64748B] flex items-center gap-1">
-                              <MapPin className="w-3 h-3 shrink-0" />
-                              <span className="truncate">{ord.endereco_resumo}</span>
-                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[11px] text-[#64748B] flex items-center gap-1 min-w-0">
+                                <MapPin className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{ord.endereco_resumo}</span>
+                              </p>
+                              {storeLink && (
+                                <a
+                                  href={storeLink}
+                                  className="text-[11px] font-bold text-[#0052FF] hover:underline shrink-0"
+                                >
+                                  Abrir loja
+                                </a>
+                              )}
+                            </div>
                           </div>
                         );
                       })}

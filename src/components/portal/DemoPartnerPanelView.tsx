@@ -1047,14 +1047,31 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
         onEnqueued={() => setWsTick((t) => t + 1)}
       />
 
-      {/* Mesmo modal de WhatsApp da Sabor Caipira, isolado por parceiro */}
+      {/* Mesmo modal de WhatsApp da Sabor Caipira, usando exclusivamente os textos e prazo desta loja */}
       <WhatsAppTemplateModal
         open={Boolean(waModalState)}
         order={waModalState?.order || null}
         initialTemplateKey={waModalState?.templateKey || 'confirmacao'}
-        templates={DEFAULT_WA_TEMPLATES}
+        templates={{
+          msg_whatsapp_confirmacao:
+            workspace.config.whatsapp_templates?.recebido ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_confirmacao,
+          msg_whatsapp_aprovado:
+            workspace.config.whatsapp_templates?.aceito ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_aprovado,
+          msg_whatsapp_proxima:
+            workspace.config.whatsapp_templates?.aceito ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_proxima,
+          msg_whatsapp_em_rota:
+            workspace.config.whatsapp_templates?.em_rota ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_em_rota,
+          msg_whatsapp_entregue:
+            workspace.config.whatsapp_templates?.concluido ||
+            DEFAULT_WA_TEMPLATES.msg_whatsapp_entregue,
+        }}
         skipTrackingToken={true}
         partnerStoreName={workspace.config.nome_exibicao}
+        partnerDeliveryTime={workspace.config.prazo_entrega_padrao}
         partnerDeliveryCode={waModalState?.deliveryCode || null}
         partnerItemsSummary={waModalState?.itemsSummary || null}
         onClose={() => setWaModalState(null)}

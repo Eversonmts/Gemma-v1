@@ -126,6 +126,12 @@ import {
   type GlobalCustomerSession,
 } from '../lib/globalCustomerSso';
 import {
+  getDefaultCategoryImage,
+  isPizzaItemStrict,
+  resolveItemPhotos,
+  resolveNonPizzaSectionLabel,
+} from '../lib/defaultProductImages';
+import {
   CustomerAccountModal,
   CustomerAccountTab,
 } from '../components/storefront/CustomerAccountModal';
@@ -192,34 +198,10 @@ interface BuiltPizzaCartItem {
 }
 
 const isPizzaMenuProduct = (p: Produto): boolean => {
-  const cat = String((p as { categoria?: string | null }).categoria || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-  const nome = String(p.nome || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-  if (cat.includes('pizza') || nome.includes('pizza')) return true;
-  const nonPizzaTokens = [
-    'bebida',
-    'refrigerante',
-    'agua',
-    'suco',
-    'cerveja',
-    'vinho',
-    'energetico',
-    'porcao',
-    'porcoes',
-    'batata',
-    'lanche',
-    'hamburguer',
-    'esfiha',
-    'combo',
-    'sobremesa',
-  ];
-  if (nonPizzaTokens.some((tok) => cat.includes(tok))) return false;
-  return true;
+  return isPizzaItemStrict({
+    nome: p.nome,
+    categoria: String((p as { categoria?: string | null }).categoria || ''),
+  });
 };
 
 export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
@@ -309,6 +291,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   } | null>(null);
   const [showBuiltPizzasDrawer, setShowBuiltPizzasDrawer] = useState(false);
   const [partnerPizzaWs, setPartnerPizzaWs] = useState<PartnerWorkspaceState | null>(null);
+  const [activePhotoIndexById, setActivePhotoIndexById] = useState<Record<string, number>>({});
   const [partnerOrderReceipt, setPartnerOrderReceipt] = useState<{
     id: string;
     codigoEntrega: string;
@@ -1278,6 +1261,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     });
   }, [empresaSlug]);
 
+  // Ao abrir uma loja parceira já logado na sessão única, garante vínculo em cliente_parceiros (1x por loja+telefone)
+  const linkedPartnerKeyRef = React.useRef<string>('');
+  useEffect(() => {
+    if (!isPartnerStore || !resolvedPartner?.id || !globalCustomerSession?.telefone) return;
+    const key = `${resolvedPartner.id}:${globalCustomerSession.telefone}`;
+    if (linkedPartnerKeyRef.current === key) return;
+    linkedPartnerKeyRef.current = key;
+    void portalIdentificarClientePorTelefone({
+      telefone: globalCustomerSession.telefone,
+      nome: globalCustomerSession.nome || null,
+      parceiro_id: resolvedPartner.id,
+    });
+  }, [isPartnerStore, resolvedPartner?.id, globalCustomerSession?.telefone]);
+
   const handleTokenSessionValidated = React.useCallback(
     (pedidoId: string, token: string, force = false) => {
       if (!empresaSlug || !pedidoId || !token) return;
@@ -1713,6 +1710,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     return filteredProducts.filter((p) => !isPizzaMenuProduct(p));
   }, [isPizzariaPartner, filteredProducts]);
 
+  const nonPizzaSections = useMemo(() => {
+    if (!isPizzariaPartner || nonPizzaProducts.length === 0) return [];
+    const map = new Map<string, Produto[]>();
+    nonPizzaProducts.forEach((p) => {
+      const label = resolveNonPizzaSectionLabel({
+        nome: p.nome,
+        categoria: String((p as { categoria?: string | null }).categoria || ''),
+      });
+      if (!map.has(label)) map.set(label, []);
+      map.get(label)!.push(p);
+    });
+    const order = ['Bebidas', 'Porções & Acompanhamentos', 'Sobremesas', 'Geral'];
+    return Array.from(map.entries())
+      .sort(([a], [b]) => {
+        const ia = order.indexOf(a);
+        const ib = order.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      })
+      .map(([titulo, items]) => ({ titulo, items }));
+  }, [isPizzariaPartner, nonPizzaProducts]);
+
   const builtPizzaSelectedItems = useMemo<
     Array<{ produto: Produto; quantidade: number }>
   >(() => {
@@ -2026,10 +2044,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           // espelhamento local é auxiliar; o pedido oficial já está salvo no Supabase via RPC
         }
 
-        // Sincroniza identidade global única Lojaky (SSO por telefone)
+        // Sincroniza identidade global única Lojaky (SSO por telefone) + vínculo cliente_parceiros desta loja
         void portalIdentificarClientePorTelefone({
           telefone: normalizedPhone,
           nome: nome.trim(),
+          parceiro_id: resolvedPartner.id,
           endereco_salvo: {
             rua: endereco.trim(),
             endereco: endereco.trim(),
@@ -3153,9 +3172,28 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                   p.nome.trim().toLowerCase() ===
                                     sabor.nome.trim().toLowerCase()
                               );
-                              const hasPhoto =
-                                Boolean(matchingProd?.imagem_url) &&
-                                !productImgErrors[matchingProd!.id];
+                              const itemPhotos = matchingProd
+                                ? resolveItemPhotos({
+                                    parceiroId: resolvedPartner?.id || empresaId,
+                                    itemId: matchingProd.id,
+                                    primaryUrl: matchingProd.imagem_url,
+                                  })
+                                : [];
+                              const photoIdx = matchingProd
+                                ? (activePhotoIndexById[matchingProd.id] || 0) %
+                                  Math.max(1, itemPhotos.length)
+                                : 0;
+                              const activeRealPhoto =
+                                matchingProd && !productImgErrors[matchingProd.id]
+                                  ? itemPhotos[photoIdx] || matchingProd.imagem_url || null
+                                  : null;
+                              const displayFlavorImg =
+                                activeRealPhoto ||
+                                getDefaultCategoryImage({
+                                  nome: sabor.nome,
+                                  categoria: section.categoria,
+                                  segment: 'pizzaria',
+                                });
 
                               return (
                                 <article
@@ -3186,26 +3224,42 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                       : 'border-[#E7E2D8]'
                                   }`}
                                 >
-                                  <div className="w-[76px] h-[76px] sm:w-[88px] sm:h-[88px] rounded-xl overflow-hidden shrink-0 bg-[#FFF7ED] border border-orange-100 flex items-center justify-center">
-                                    {hasPhoto ? (
-                                      <img
-                                        src={matchingProd!.imagem_url!}
-                                        alt={sabor.nome}
-                                        loading="lazy"
-                                        referrerPolicy="no-referrer"
-                                        onError={() =>
+                                  <div className="relative w-[76px] h-[76px] sm:w-[88px] sm:h-[88px] rounded-xl overflow-hidden shrink-0 bg-[#FFF7ED] border border-orange-100 flex items-center justify-center">
+                                    <img
+                                      src={displayFlavorImg}
+                                      alt={sabor.nome}
+                                      loading="lazy"
+                                      referrerPolicy="no-referrer"
+                                      onError={() => {
+                                        if (matchingProd && activeRealPhoto) {
                                           setProductImgErrors((prev) => ({
                                             ...prev,
-                                            [matchingProd!.id]: true,
-                                          }))
+                                            [matchingProd.id]: true,
+                                          }));
                                         }
-                                        className="w-full h-full object-cover"
-                                      />
-                                    ) : (
-                                      <Pizza
-                                        className="w-8 h-8 opacity-80"
-                                        style={{ color: storePrimary }}
-                                      />
+                                      }}
+                                      className="w-full h-full object-cover"
+                                    />
+                                    {itemPhotos.length > 1 && matchingProd && (
+                                      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 flex items-center gap-1 bg-black/45 px-1.5 py-0.5 rounded-full">
+                                        {itemPhotos.map((_, idx) => (
+                                          <button
+                                            key={idx}
+                                            type="button"
+                                            aria-label={`Ver foto ${idx + 1}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setActivePhotoIndexById((prev) => ({
+                                                ...prev,
+                                                [matchingProd.id]: idx,
+                                              }));
+                                            }}
+                                            className={`w-1.5 h-1.5 rounded-full cursor-pointer ${
+                                              idx === photoIdx ? 'bg-white' : 'bg-white/50'
+                                            }`}
+                                          />
+                                        ))}
+                                      </div>
                                     )}
                                   </div>
 
@@ -3257,19 +3311,41 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </section>
                       ))}
 
-                      {nonPizzaProducts.length > 0 && (
-                        <section className="space-y-2.5 pt-2">
+                      {nonPizzaSections.map((npSection) => (
+                        <section key={npSection.titulo} className="space-y-2.5 pt-2">
                           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E7E2D8]">
                             <h2 className="text-sm sm:text-base font-extrabold text-[#1C211E] flex items-center gap-1.5">
                               <Package className="w-4 h-4 shrink-0" style={{ color: storePrimary }} />
-                              <span>Bebidas & Outros</span>
+                              <span>{npSection.titulo}</span>
                             </h2>
+                            <span className="text-[11px] font-bold text-[#64748B]">
+                              {npSection.items.length}{' '}
+                              {npSection.items.length === 1 ? 'item' : 'itens'}
+                            </span>
                           </div>
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                            {nonPizzaProducts.map((p) => {
+                            {npSection.items.map((p) => {
                               const qty = quantities[p.id] || 0;
                               const maxStock = getProductAvailableStock(p, allProducts);
-                              const hasPhoto = Boolean(p.imagem_url) && !productImgErrors[p.id];
+                              const itemPhotos = resolveItemPhotos({
+                                parceiroId: resolvedPartner?.id || empresaId,
+                                itemId: p.id,
+                                primaryUrl: p.imagem_url,
+                              });
+                              const photoIdx =
+                                (activePhotoIndexById[p.id] || 0) %
+                                Math.max(1, itemPhotos.length);
+                              const activeRealPhoto = !productImgErrors[p.id]
+                                ? itemPhotos[photoIdx] || p.imagem_url || null
+                                : null;
+                              const displayProdImg =
+                                activeRealPhoto ||
+                                getDefaultCategoryImage({
+                                  nome: p.nome,
+                                  categoria: npSection.titulo,
+                                  segment: resolvedPartner?.tipo_preview || 'padrao',
+                                });
+
                               return (
                                 <article
                                   key={p.id}
@@ -3279,23 +3355,42 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                       : 'border-[#E7E2D8]'
                                   }`}
                                 >
-                                  <div className="w-[84px] h-[84px] rounded-xl overflow-hidden shrink-0 bg-[#F3F2EE] flex items-center justify-center">
-                                    {hasPhoto ? (
-                                      <img
-                                        src={p.imagem_url!}
-                                        alt={p.nome}
-                                        loading="lazy"
-                                        referrerPolicy="no-referrer"
-                                        onError={() =>
+                                  <div className="relative w-[84px] h-[84px] rounded-xl overflow-hidden shrink-0 bg-[#F3F2EE] flex items-center justify-center">
+                                    <img
+                                      src={displayProdImg}
+                                      alt={p.nome}
+                                      loading="lazy"
+                                      referrerPolicy="no-referrer"
+                                      onError={() => {
+                                        if (activeRealPhoto) {
                                           setProductImgErrors((prev) => ({
                                             ...prev,
                                             [p.id]: true,
-                                          }))
+                                          }));
                                         }
-                                        className="w-full h-full object-cover"
-                                      />
-                                    ) : (
-                                      <Package className="w-6 h-6 text-[#787F7A]" />
+                                      }}
+                                      className="w-full h-full object-cover"
+                                    />
+                                    {itemPhotos.length > 1 && (
+                                      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 flex items-center gap-1 bg-black/45 px-1.5 py-0.5 rounded-full">
+                                        {itemPhotos.map((_, idx) => (
+                                          <button
+                                            key={idx}
+                                            type="button"
+                                            aria-label={`Ver foto ${idx + 1}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setActivePhotoIndexById((prev) => ({
+                                                ...prev,
+                                                [p.id]: idx,
+                                              }));
+                                            }}
+                                            className={`w-1.5 h-1.5 rounded-full cursor-pointer ${
+                                              idx === photoIdx ? 'bg-white' : 'bg-white/50'
+                                            }`}
+                                          />
+                                        ))}
+                                      </div>
                                     )}
                                   </div>
                                   <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
@@ -3342,7 +3437,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             })}
                           </div>
                         </section>
-                      )}
+                      ))}
                     </>
                   )}
                 </div>
@@ -3458,31 +3553,69 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             : 'border-[#E7E2D8]'
                         }`}
                       >
-                        {/* Foto do produto */}
-                        <div className="w-[100px] h-[100px] sm:w-[116px] sm:h-[116px] rounded-xl overflow-hidden shrink-0 bg-[#F3F2EE] flex items-center justify-center">
-                          {hasPhoto ? (
-                            <img
-                              src={p.imagem_url!}
-                              alt={p.nome}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              onError={() =>
-                                setProductImgErrors((prev) => ({
-                                  ...prev,
-                                  [p.id]: true,
-                                }))
-                              }
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex flex-col items-center justify-center text-[#787F7A] gap-1 px-2 text-center">
-                              <Package className="w-7 h-7" />
-                              <span className="text-[10px] font-semibold">
-                                {isKit ? `Kit ${kitQty}un` : 'Produto'}
-                              </span>
+                        {/* Foto do produto (real até 3 fotos ou imagem padrão automática por categoria/segmento) */}
+                        {(() => {
+                          const itemPhotos = resolveItemPhotos({
+                            parceiroId: resolvedPartner?.id || empresaId,
+                            itemId: p.id,
+                            primaryUrl: p.imagem_url,
+                          });
+                          const photoIdx =
+                            (activePhotoIndexById[p.id] || 0) %
+                            Math.max(1, itemPhotos.length);
+                          const activeRealPhoto = !productImgErrors[p.id]
+                            ? itemPhotos[photoIdx] || p.imagem_url || null
+                            : null;
+                          const displayProdImg =
+                            activeRealPhoto ||
+                            getDefaultCategoryImage({
+                              nome: p.nome,
+                              categoria: String((p as { categoria?: string | null }).categoria || ''),
+                              segment:
+                                resolvedPartner?.tipo_preview ||
+                                (empresa?.slug?.includes('caipira') ? 'aviario' : 'padrao'),
+                            });
+                          return (
+                            <div className="relative w-[100px] h-[100px] sm:w-[116px] sm:h-[116px] rounded-xl overflow-hidden shrink-0 bg-[#F3F2EE] flex items-center justify-center">
+                              <img
+                                src={displayProdImg}
+                                alt={p.nome}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                onError={() => {
+                                  if (activeRealPhoto) {
+                                    setProductImgErrors((prev) => ({
+                                      ...prev,
+                                      [p.id]: true,
+                                    }));
+                                  }
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                              {itemPhotos.length > 1 && (
+                                <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 flex items-center gap-1 bg-black/45 px-1.5 py-0.5 rounded-full">
+                                  {itemPhotos.map((_, idx) => (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      aria-label={`Ver foto ${idx + 1}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setActivePhotoIndexById((prev) => ({
+                                          ...prev,
+                                          [p.id]: idx,
+                                        }));
+                                      }}
+                                      className={`w-1.5 h-1.5 rounded-full cursor-pointer ${
+                                        idx === photoIdx ? 'bg-white' : 'bg-white/50'
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
+                          );
+                        })()}
 
                         {/* Informações & Stepper */}
                         <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
