@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { PORTAL_CITIES } from './portalDemoData';
 import type { CustomerSessionInfo } from './customerAccountApi';
+import type { EmpresaAtiva, Produto } from '../types/gema';
 
 export type PortalTipoPreview =
   | 'pizzaria'
@@ -529,6 +530,142 @@ export async function portalListarParceiros(
       rawError: err,
     };
   }
+}
+
+// ============================================================================
+// 2b. OBTER PARCEIRO POR SLUG (ISOLADO EM parceiro_portal)
+// ============================================================================
+export async function portalObterParceiroPorSlug(
+  slug: string
+): Promise<PortalRpcResult<PortalParceiro | null>> {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!cleanSlug) {
+    return { ok: false, error: 'Slug do parceiro não informado.' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('portal_obter_parceiro_por_slug', {
+      p_slug: cleanSlug,
+    });
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Não foi possível consultar o parceiro.'
+        ),
+        rawError: error,
+      };
+    }
+
+    const rawRow = Array.isArray(data)
+      ? data[0]
+      : data && typeof data === 'object' && 'parceiro' in data
+        ? (data as any).parceiro
+        : data && typeof data === 'object' && 'data' in data && (data as any).data && typeof (data as any).data === 'object'
+          ? (data as any).data
+          : data && typeof data === 'object'
+            ? data
+            : null;
+
+    if (!rawRow) {
+      return { ok: true, data: null };
+    }
+
+    const normalized = normalizePortalParceiro(rawRow);
+    return { ok: true, data: normalized || null };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao buscar parceiro.'),
+      rawError: err,
+    };
+  }
+}
+
+export function portalParceiroToEmpresaAtiva(parceiro: PortalParceiro): EmpresaAtiva {
+  const rawWhatsapp = String(
+    parceiro.raw?.whatsapp ||
+      parceiro.raw?.whatsapp_oficial ||
+      parceiro.raw?.telefone ||
+      ''
+  ).trim();
+  const rawPix = String(parceiro.raw?.chave_pix || '').trim();
+  const rawSlogan = String(parceiro.descricao_curta || '').trim();
+
+  return {
+    id: parceiro.id,
+    nome: parceiro.nome,
+    slug: parceiro.slug,
+    logo_url: parceiro.logo_url || null,
+    favicon_url: parceiro.favicon_url || parceiro.logo_url || null,
+    cor_primaria: parceiro.cor_primaria || '#0052FF',
+    cor_secundaria: parceiro.cor_secundaria || '#1E293B',
+    seo_titulo: parceiro.nome,
+    seo_descricao: rawSlogan || `Confira os produtos de ${parceiro.nome}.`,
+    seo_imagem_url: parceiro.capa_url || null,
+    whatsapp_oficial: rawWhatsapp || null,
+    chave_pix: rawPix || null,
+    metodos_pagamento: null,
+    modulos_ativos: {
+      pedidos: false,
+      entregas: false,
+      clientes: false,
+      produtos: true,
+      grade_variacoes: false,
+      etiquetas: false,
+      pdv: false,
+      financeiro: false,
+      fiado_revenda: false,
+      crediario: false,
+      comissoes: false,
+      crm_remarketing: false,
+      loja_virtual: true,
+    },
+    status_assinatura: 'ativa',
+    valor_mensalidade: null,
+    proximo_vencimento: null,
+    dominio_customizado: null,
+    loja_descricao: rawSlogan || null,
+    loja_modalidade: 'regional',
+    loja_checkout_config: null,
+    loja_frete_config: null,
+    loja_aparencia_config: {
+      slogan: rawSlogan,
+      banner_url: parceiro.capa_url || '',
+      mensagem_vazio_titulo: 'Catálogo em atualização',
+      mensagem_vazio_descricao:
+        'Esta loja parceira ainda não possui produtos disponíveis no catálogo online.',
+    },
+    loja_personalizacao_ativa: true,
+  };
+}
+
+export function portalProdutoToProduto(item: PortalProduto): Produto {
+  const estoqueVal =
+    item.estoque_disponivel === null || item.estoque_disponivel === undefined
+      ? item.disponivel
+        ? 999
+        : 0
+      : Math.max(0, Number(item.estoque_disponivel) || 0);
+
+  return {
+    id: item.id,
+    nome: item.nome,
+    variacao: item.variacao || item.unidade || null,
+    tipo_produto: 'raiz',
+    produto_raiz_id: null,
+    quantidade_por_kit: 1,
+    preco_venda: Math.max(0, Number(item.preco) || 0),
+    preco_custo: 0,
+    estoque_atual: estoqueVal,
+    ativo: item.disponivel !== false,
+    exibir_loja_virtual: item.disponivel !== false,
+    imagem_url: item.imagem_url || null,
+    categoria: item.categoria || null,
+    descricao: item.descricao || null,
+    created_at: String(item.raw?.created_at || new Date().toISOString()),
+  } as Produto;
 }
 
 // ============================================================================

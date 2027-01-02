@@ -52,7 +52,18 @@ import {
   StorefrontSettings,
   submitPublicStorefrontOrder,
 } from '../lib/storefrontApi';
-import { useEmpresaAtiva } from '../contexts/EmpresaContext';
+import {
+  fetchPublicEmpresaFromRpcOrFallback,
+  mapPublicEmpresaRow,
+  useEmpresaAtiva,
+} from '../contexts/EmpresaContext';
+import {
+  portalListarProdutosParceiro,
+  portalObterParceiroPorSlug,
+  PortalParceiro,
+  portalParceiroToEmpresaAtiva,
+  portalProdutoToProduto,
+} from '../lib/portalApi';
 import {
   BRAZIL_UFS,
   clearSavedStorefrontPhone,
@@ -136,7 +147,7 @@ import {
   getDemoCustomerSession,
   getDemoPartnerStoreBySlug,
 } from '../lib/portalDemoData';
-import { Produto } from '../types/gema';
+import { EmpresaAtiva, Produto } from '../types/gema';
 
 interface PublicStorefrontViewProps {
   empresaSlug?: string | null;
@@ -154,19 +165,43 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   isResellerMode = false,
 }) => {
   const { empresaId: ctxEmpresaId, empresa: ctxEmpresa } = useEmpresaAtiva();
-  const empresaSlug = (empresaSlugProp || ctxEmpresa?.slug || '')
+  const empresaSlug = String(empresaSlugProp ?? '')
     .trim()
     .toLowerCase();
   const demoStore = useMemo(
-    () => getDemoPartnerStoreBySlug(empresaSlug),
+    () => (empresaSlug ? getDemoPartnerStoreBySlug(empresaSlug) : null),
     [empresaSlug]
   );
   const demoEmpresa = useMemo(
     () => (demoStore ? demoStoreToEmpresaAtiva(demoStore) : null),
     [demoStore]
   );
-  const empresa = demoEmpresa || ctxEmpresa;
-  const empresaId = demoEmpresa?.id || ctxEmpresaId;
+  const [storeSource, setStoreSource] = useState<
+    'loading' | 'empresa' | 'parceiro_portal' | 'not_found'
+  >('loading');
+  const [resolvedEmpresa, setResolvedEmpresa] = useState<EmpresaAtiva | null>(null);
+  const [resolvedPartner, setResolvedPartner] = useState<PortalParceiro | null>(null);
+  const partnerEmpresa = useMemo(
+    () => (resolvedPartner ? portalParceiroToEmpresaAtiva(resolvedPartner) : null),
+    [resolvedPartner]
+  );
+  const isPartnerStore = storeSource === 'parceiro_portal';
+  const matchingCtxEmpresa =
+    ctxEmpresa &&
+    empresaSlug &&
+    String(ctxEmpresa.slug || '').trim().toLowerCase() === empresaSlug
+      ? ctxEmpresa
+      : null;
+  const empresa =
+    demoEmpresa ||
+    partnerEmpresa ||
+    resolvedEmpresa ||
+    (storeSource === 'empresa' ? matchingCtxEmpresa : null);
+  const empresaId =
+    demoEmpresa?.id ||
+    partnerEmpresa?.id ||
+    resolvedEmpresa?.id ||
+    (storeSource === 'empresa' && matchingCtxEmpresa ? ctxEmpresaId : null);
   const isFromPortal = useMemo(() => {
     if (typeof window === 'undefined') return false;
     const p = new URLSearchParams(window.location.search || '');
@@ -397,11 +432,30 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
   useEffect(() => {
     let active = true;
+    const cleanSlug = String(empresaSlug || '').trim().toLowerCase();
     setLoading(true);
     setLoadError(null);
+    setResolvedEmpresa(null);
+    setResolvedPartner(null);
+    setStoreSource('loading');
+    setSettings(DEFAULT_STOREFRONT_SETTINGS);
+    setSeller(null);
+    setAllProducts([]);
+    setProducts([]);
+    setDeliveryFees([]);
+
+    // 1. Só executa a busca se slug && slug.trim().length > 0 (evita erro "query: Too small")
+    if (!cleanSlug) {
+      setStoreSource('not_found');
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
 
     if (demoStore) {
       const demoProds = demoProductsToProdutos(demoStore);
+      setStoreSource('empresa');
       setSettings({
         ...DEFAULT_STOREFRONT_SETTINGS,
         loja_ativa: true,
@@ -455,50 +509,148 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         });
       }
       setLoading(false);
-      return;
+      return () => {
+        active = false;
+      };
     }
 
-    fetchPublicStorefrontContext({
-      sellerSlug,
-      isResellerMode,
-      empresaId,
-      empresaSlug,
-    })
-      .then((res) => {
+    const resolveStorefront = async () => {
+      try {
+        // 2. Primeiro busca o slug em public.empresas
+        const empLookup = await fetchPublicEmpresaFromRpcOrFallback(cleanSlug, null);
         if (!active) return;
-        const activeFees = (res.deliveryFees || []).filter((f) => f.ativo !== false);
-        setSettings(res.settings);
-        setSeller(res.seller);
-        setAllProducts(res.allProducts);
-        setProducts(res.visibleProducts);
-        setDeliveryFees(activeFees);
-        setTaxaEntrega(
-          Math.max(
-            0,
-            Number(res.settings.taxa_entrega_padrao) ||
-              DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
-          )
-        );
-        setTaxaOrigem('padrao');
-        setTaxaLabel('taxa padrão');
-        setBannerError(false);
-        setLogoError(false);
-        if (res.error) {
-          setLoadError(res.error.message);
+
+        if (empLookup.data && empLookup.data.id) {
+          const mappedEmpresa = mapPublicEmpresaRow(empLookup.data, cleanSlug);
+          setResolvedEmpresa(mappedEmpresa);
+          setResolvedPartner(null);
+          setStoreSource('empresa');
+
+          const res = await fetchPublicStorefrontContext({
+            sellerSlug,
+            isResellerMode,
+            empresaId: mappedEmpresa.id,
+            empresaSlug: mappedEmpresa.slug || cleanSlug,
+          });
+          if (!active) return;
+
+          if (res.notFound) {
+            setResolvedEmpresa(null);
+            setStoreSource('not_found');
+            return;
+          }
+
+          const activeFees = (res.deliveryFees || []).filter((f) => f.ativo !== false);
+          setSettings(res.settings);
+          setSeller(res.seller);
+          setAllProducts(res.allProducts);
+          setProducts(res.visibleProducts);
+          setDeliveryFees(activeFees);
+          setTaxaEntrega(
+            Math.max(
+              0,
+              Number(res.settings.taxa_entrega_padrao) ||
+                DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
+            )
+          );
+          setTaxaOrigem('padrao');
+          setTaxaLabel('taxa padrão');
+          setBannerError(false);
+          setLogoError(false);
+          if (res.error) {
+            setLoadError(res.error.message);
+          }
+          return;
         }
-      })
-      .catch(() => {
+
+        // 3. Não encontrou em public.empresas -> OBRIGATORIAMENTE consulta parceiro_portal via RPC
+        const partnerRes = await portalObterParceiroPorSlug(cleanSlug);
         if (!active) return;
-        setLoadError('Não foi possível carregar o catálogo agora. Tente novamente.');
-      })
-      .finally(() => {
+
+        if (partnerRes.ok && partnerRes.data && partnerRes.data.id) {
+          const partner = partnerRes.data;
+          // 4. Carrega produtos EXCLUSIVAMENTE via portal_listar_produtos_parceiro(parceiro.id)
+          const prodsRes = await portalListarProdutosParceiro(partner.id);
+          if (!active) return;
+
+          const partnerProducts =
+            prodsRes.ok && Array.isArray(prodsRes.data)
+              ? prodsRes.data
+                  .filter((p) => p.disponivel !== false)
+                  .map((p) => portalProdutoToProduto(p))
+              : [];
+
+          const feeVal = Math.max(0, Number(partner.taxa_entrega_padrao) || 0);
+          const partnerFees: TaxaEntregaBairro[] = (partner.cidades_atendidas || [])
+            .map((c, idx) => ({
+              id: `partner-fee-${partner.id}-${idx}`,
+              cidade: c,
+              bairro: null,
+              bairro_ou_regiao: c,
+              valor: feeVal,
+              valor_taxa: feeVal,
+              ativo: true,
+            }));
+
+          const rawWhatsapp = String(
+            partner.raw?.whatsapp ||
+              partner.raw?.whatsapp_oficial ||
+              partner.raw?.telefone ||
+              ''
+          ).trim();
+          const rawPix = String(partner.raw?.chave_pix || '').trim();
+
+          setResolvedPartner(partner);
+          setResolvedEmpresa(null);
+          setStoreSource('parceiro_portal');
+          setSettings({
+            loja_ativa: partner.ativo_no_portal !== false,
+            nome_loja: partner.nome,
+            slogan: partner.descricao_curta || '',
+            banner_url: partner.capa_url || '',
+            logo_url: partner.logo_url || '',
+            chave_pix: rawPix,
+            whatsapp_contato: rawWhatsapp,
+            taxa_entrega_padrao: Math.max(0, Number(partner.taxa_entrega_padrao) || 0),
+            regras_entrega: partner.prazo_estimado
+              ? `Prazo estimado: ${partner.prazo_estimado}.`
+              : DEFAULT_STOREFRONT_SETTINGS.regras_entrega,
+          });
+          setSeller(null);
+          setAllProducts(partnerProducts);
+          setProducts(partnerProducts);
+          setDeliveryFees(partnerFees);
+          setTaxaEntrega(Math.max(0, Number(partner.taxa_entrega_padrao) || 0));
+          setTaxaOrigem('padrao');
+          setTaxaLabel('taxa padrão');
+          setBannerError(false);
+          setLogoError(false);
+          if (!prodsRes.ok && prodsRes.error) {
+            setLoadError(prodsRes.error);
+          }
+          return;
+        }
+
+        // 5. Não encontrado em nenhuma das duas tabelas
+        setResolvedEmpresa(null);
+        setResolvedPartner(null);
+        setStoreSource('not_found');
+      } catch {
+        if (!active) return;
+        setResolvedEmpresa(null);
+        setResolvedPartner(null);
+        setStoreSource('not_found');
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    };
+
+    void resolveStorefront();
 
     return () => {
       active = false;
     };
-  }, [sellerSlug, isResellerMode, empresaId, empresaSlug]);
+  }, [sellerSlug, isResellerMode, empresaSlug, demoStore]);
 
   const applyCustomerAccountToForm = (
     account: CustomerAccount,
@@ -734,7 +886,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     hydratedTokenKeyRef.current = '';
 
     const loadAuthenticatedCustomer = async () => {
-      if (!empresaSlug) return;
+      if (!empresaSlug || storeSource !== 'empresa') return;
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search || '');
         if (params.get('pedido')?.trim() && params.get('tk')?.trim()) {
@@ -832,7 +984,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [empresaSlug]);
+  }, [empresaSlug, storeSource]);
 
   // P2: Carrega endereço salvo isolado por `empresa_id` (prioridade: perfil autenticado > localStorage)
   const applySavedCheckoutAddressToState = React.useCallback(
@@ -863,7 +1015,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   );
 
   useEffect(() => {
-    if (!empresaId) return;
+    if (!empresaId || storeSource !== 'empresa') return;
     const preferred = resolvePreferredSavedCheckoutAddress({
       empresaId,
       account: customerAccount,
@@ -876,7 +1028,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [empresaId, customerAccount, deliveryFees.length]);
+  }, [empresaId, storeSource, customerAccount, deliveryFees.length]);
 
   // Lê ?tab=acompanhar e/ou ?pedido=<id> (+ opcional ?tk=<token> ou ?tel=<digits>)
   useEffect(() => {
@@ -1174,7 +1326,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         DEFAULT_STOREFRONT_SETTINGS.taxa_entrega_padrao
     );
 
-    if (!cidade.trim() && !bairro.trim()) {
+    if (storeSource !== 'empresa' || (!cidade.trim() && !bairro.trim())) {
       setTaxaEntrega(defaultFee);
       setTaxaOrigem('padrao');
       setTaxaLabel('taxa padrão');
@@ -1205,7 +1357,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [loading, cidade, bairro, settings.taxa_entrega_padrao, deliveryFees]);
+  }, [loading, storeSource, cidade, bairro, settings.taxa_entrega_padrao, deliveryFees]);
 
   const productCategories = useMemo(() => {
     const seen = new Set<string>();
@@ -1397,6 +1549,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
     setSubmitting(true);
     try {
+      if (isPartnerStore) {
+        setSubmitError({
+          message:
+            'Esta loja parceira está com o catálogo em modo de visualização. Nenhum pedido foi enviado para outra empresa.',
+        });
+        toast.error('Pedidos online desta loja parceira ainda não estão habilitados.');
+        return;
+      }
+
       const feeRes = await calcularTaxaEntregaRPC({
         p_cidade: cidade,
         p_bairro: bairro,
@@ -1706,6 +1867,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               Carregando a loja...
             </p>
           </div>
+        ) : storeSource === 'not_found' ? (
+          <div className="flex-1 flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white border border-[#EAE5DC] rounded-3xl p-7 text-center space-y-4 shadow-sm">
+              <div className="w-14 h-14 rounded-2xl bg-[#F1F5F9] text-[#475569] flex items-center justify-center mx-auto">
+                <Store className="w-7 h-7" />
+              </div>
+              <h1 className="text-xl font-extrabold text-[#1F2421]">
+                Loja não encontrada
+              </h1>
+              <p className="text-sm text-[#5C645E] leading-relaxed">
+                Não encontramos nenhuma loja cadastrada para este endereço. Verifique o link ou volte ao portal para escolher uma loja disponível.
+              </p>
+              <a
+                href="/portal"
+                className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-[#0F172A] hover:bg-[#0052FF] text-white text-sm font-bold shadow-sm transition-colors"
+              >
+                <span>Voltar ao Portal</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+            </div>
+          </div>
         ) : !settings.loja_ativa ? (
           <div className="flex-1 flex items-center justify-center p-4">
             <div className="w-full max-w-md bg-white border border-[#EAE5DC] rounded-3xl p-7 text-center space-y-4 shadow-sm">
@@ -1864,7 +2046,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 />
 
                 {/* Canto superior esquerdo sobre a capa: Voltar ao Portal Lojaky + selo DEMO */}
-                {(isFromPortal || demoStore) && (
+                {(isFromPortal || demoStore || isPartnerStore) && (
                   <div className="absolute top-3 left-3.5 sm:top-4 sm:left-5 z-10 flex items-center gap-2">
                     <a
                       href="/portal"
@@ -2580,13 +2762,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSubmitError(null);
-                      const cachedSession = empresaSlug ? readCachedStoreSession(empresaSlug) : null;
-                      if (empresaSlug && (customerAccount || cachedSession)) {
+                      const cachedSession =
+                        empresaSlug && !isPartnerStore ? readCachedStoreSession(empresaSlug) : null;
+                      if (empresaSlug && !isPartnerStore && (customerAccount || cachedSession)) {
                         void fetchCustomerAccount(empresaSlug).then((res) => {
                           if (!res.ok || !res.data) return;
                           applyCustomerAccountToForm(res.data, { preferDb: true });
                         });
-                      } else {
+                      } else if (!isPartnerStore) {
                         const phoneToCheck = normalizeBrazilianWhatsApp(
                           identifiedPhone || telefone
                         );
@@ -2895,7 +3078,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 }
 
                 // 2) Banco da loja (isolado por empresa_slug + telefone)
-                if (empresaSlug && !demoStore) {
+                if (empresaSlug && !demoStore && !isPartnerStore) {
                   const remote = await fetchClientByPhoneFromStoreRpc(empresaSlug, normTarget);
                   if (remote) {
                     const matchedCity = matchServedCityOption(remote.cidade, servedCities);

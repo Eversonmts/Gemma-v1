@@ -290,6 +290,51 @@ async function startServer() {
           clearTimeout(timer);
         }
       }
+
+      if (!empresa) {
+        for (const candidate of candidates) {
+          if (!candidate || !candidate.trim()) continue;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3000);
+          try {
+            const resp = await fetch(`${supabaseUrlEnv}/rest/v1/rpc/portal_obter_parceiro_por_slug`, {
+              method: 'POST',
+              headers: {
+                apikey: anonKey,
+                Authorization: `Bearer ${anonKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ p_slug: candidate.trim() }),
+              signal: controller.signal,
+            });
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            const rawRow = Array.isArray(data)
+              ? data[0]
+              : data && typeof data === 'object' && data.parceiro
+                ? data.parceiro
+                : data;
+            if (rawRow && typeof rawRow === 'object' && (rawRow.id || rawRow.parceiro_id)) {
+              empresa = {
+                id: rawRow.id || rawRow.parceiro_id,
+                nome: rawRow.nome || candidate,
+                slug: rawRow.slug || candidate,
+                seo_titulo: rawRow.nome || candidate,
+                seo_descricao: rawRow.descricao_curta || rawRow.descricao || '',
+                seo_imagem_url: rawRow.capa_url || rawRow.seo_imagem_url || null,
+                logo_url: rawRow.logo_url || null,
+                favicon_url: rawRow.favicon_url || rawRow.logo_url || null,
+                cor_primaria: rawRow.cor_primaria || '#0052FF',
+              };
+              break;
+            }
+          } catch {
+            // tenta próximo candidato
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      }
     }
 
     const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')

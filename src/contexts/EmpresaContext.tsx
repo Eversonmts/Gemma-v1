@@ -229,7 +229,7 @@ function isEmpresaSchemaMismatchError(err: any): boolean {
   );
 }
 
-function mapPublicEmpresaRow(raw: Record<string, any>, requestedSlug: string): EmpresaAtiva {
+export function mapPublicEmpresaRow(raw: Record<string, any>, requestedSlug: string): EmpresaAtiva {
   const resolvedSlug = String(raw.slug || requestedSlug || '').trim();
   const normalizedModulos = normalizeModulosAtivos(raw.modulos_ativos);
   return {
@@ -322,12 +322,16 @@ function sanitizeSlugFilterValue(raw?: string | null): string {
   return /^[a-z0-9-]+$/.test(clean) ? clean : '';
 }
 
-async function fetchPublicEmpresaFromRpcOrFallback(
+export async function fetchPublicEmpresaFromRpcOrFallback(
   slug: string,
   hostname?: string | null
 ): Promise<{ data: Record<string, any> | null; error: any | null }> {
   const safeHost = sanitizeHostFilterValue(hostname);
   const safeSlug = sanitizeSlugFilterValue(slug);
+
+  if (!safeHost && !safeSlug) {
+    return { data: null, error: null };
+  }
 
   // 1. Caminho preferencial e seguro: RPC SECURITY DEFINER (tenta hostname/domínio e depois slug)
   const rpcCandidates = [safeHost, safeSlug].filter(
@@ -392,10 +396,11 @@ export function EmpresaProvider({ children }: { children: React.ReactNode }) {
     async (targetSlug?: string) => {
       const explicitHostname = targetSlug ? null : resolveUrlEmpresaHostname();
       const explicitUrlSlug = resolveUrlEmpresaSlug();
+      const onPublicTenantRoute = isTenantPublicRoute();
       const slugToLoad = (
         targetSlug ||
         explicitUrlSlug ||
-        getActiveEmpresaSlug() ||
+        (onPublicTenantRoute ? '' : getActiveEmpresaSlug()) ||
         ''
       )
         .trim()

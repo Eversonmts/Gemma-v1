@@ -734,13 +734,14 @@ export interface LojaCatalogoRpcData {
  */
 export async function fetchLojaCatalogoRPC(
   empresaSlug?: string | null
-): Promise<{ ok: boolean; data?: LojaCatalogoRpcData; missingRpc?: boolean; error?: any }> {
-  const slug = String(empresaSlug || getActiveEmpresaSlug() || '')
+): Promise<{ ok: boolean; data?: LojaCatalogoRpcData; missingRpc?: boolean; notFound?: boolean; error?: any }> {
+  const slug = String(empresaSlug ?? '')
     .trim()
     .toLowerCase();
   if (!slug) {
     return {
       ok: false,
+      notFound: true,
       error: { message: 'Slug da loja não informado.' },
     };
   }
@@ -833,12 +834,16 @@ export async function fetchPublicStorefrontContext(params: {
   visibleProducts: Produto[];
   variacoes: ProdutoVariacao[];
   deliveryFees: TaxaEntregaBairro[];
+  notFound?: boolean;
   error?: SupabaseErrorState | null;
 }> {
-  const activeSlug = String(params.empresaSlug || getActiveEmpresaSlug() || '')
+  const activeSlug = String(
+    params.empresaSlug !== undefined ? params.empresaSlug || '' : getActiveEmpresaSlug() || ''
+  )
     .trim()
     .toLowerCase();
-  const activeEmpresaId = params.empresaId ?? getActiveEmpresaId();
+  const activeEmpresaId =
+    params.empresaId !== undefined ? params.empresaId : getActiveEmpresaId();
 
   if (!activeSlug) {
     return {
@@ -848,11 +853,12 @@ export async function fetchPublicStorefrontContext(params: {
       visibleProducts: [],
       variacoes: [],
       deliveryFees: [],
+      notFound: true,
       error: {
         code: 'MISSING_EMPRESA_SLUG',
-        message: 'Loja não identificada para este endereço.',
-        details: 'Nenhum subdomínio ou slug de empresa foi informado na URL.',
-        hint: 'Acesse a loja pelo link oficial com /loja/<slug> ou subdomínio da empresa.',
+        message: 'Loja não encontrada.',
+        details: 'Nenhum slug de loja foi informado na URL.',
+        hint: 'Verifique o endereço acessado.',
       },
     };
   }
@@ -862,6 +868,19 @@ export async function fetchPublicStorefrontContext(params: {
   if (rpcCat.ok && rpcCat.data) {
     const { empresa: empRow, configuracao: cfgRow, produtos, variacoes, taxas, vendedores } =
       rpcCat.data;
+
+    if (!empRow || !empRow.id) {
+      return {
+        settings: { ...DEFAULT_STOREFRONT_SETTINGS },
+        seller: null,
+        allProducts: [],
+        visibleProducts: [],
+        variacoes: [],
+        deliveryFees: [],
+        notFound: true,
+        error: null,
+      };
+    }
 
     const local = readLocalSettings(empRow?.id || activeEmpresaId || activeSlug);
     const empAparencia =
@@ -980,14 +999,25 @@ export async function fetchPublicStorefrontContext(params: {
   }
 
   // 2. Fallback de compatibilidade enquanto a RPC loja_catalogo não estiver publicada
-  //    (ainda evita projetar preco_custo)
+  //    ISOLAMENTO ESTRITO: nunca consulta produtos sem empresa_id confirmado.
+  if (!activeEmpresaId) {
+    return {
+      settings: { ...DEFAULT_STOREFRONT_SETTINGS },
+      seller: null,
+      allProducts: [],
+      visibleProducts: [],
+      variacoes: [],
+      deliveryFees: [],
+      notFound: true,
+      error: null,
+    };
+  }
+
   let prodQuery = supabase
     .from('produtos')
     .select(PUBLIC_PRODUCT_SELECT_COLS)
+    .eq('empresa_id', activeEmpresaId)
     .order('nome', { ascending: true });
-  if (activeEmpresaId) {
-    prodQuery = prodQuery.eq('empresa_id', activeEmpresaId);
-  }
 
   const [settings, seller, initialProdRes, feesRes] = await Promise.all([
     fetchStorefrontSettings(activeEmpresaId),
@@ -998,23 +1028,11 @@ export async function fetchPublicStorefrontContext(params: {
 
   let prodRes: { data: any[] | null; error: any } = initialProdRes;
   if (prodRes.error && isMissingColumnOrSchemaError(prodRes.error)) {
-    let retryQuery = supabase
+    prodRes = await supabase
       .from('produtos')
       .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, imagem_url')
+      .eq('empresa_id', activeEmpresaId)
       .order('nome', { ascending: true });
-    if (activeEmpresaId) {
-      retryQuery = retryQuery.eq('empresa_id', activeEmpresaId);
-    }
-    prodRes = await retryQuery;
-    if (
-      prodRes.error &&
-      String(prodRes.error.message || '').toLowerCase().includes('empresa_id')
-    ) {
-      prodRes = await supabase
-        .from('produtos')
-        .select('id, nome, variacao, tipo_produto, produto_raiz_id, quantidade_por_kit, preco_venda, estoque_atual, ativo, exibir_loja_virtual, tipo_venda, imagem_url')
-        .order('nome', { ascending: true });
-    }
   }
 
   const deliveryFees = feesRes.ok && feesRes.data ? feesRes.data : [];
