@@ -61,6 +61,7 @@ import {
   ensurePortalClienteUuid,
   formatGlobalAddressSummary,
   isValidUuid,
+  pickPreferredCustomerName,
   portalIdentificarClientePorTelefone,
   readGlobalCustomerSession,
   subscribeGlobalCustomerSession,
@@ -146,7 +147,7 @@ export const PublicPortalView: React.FC = () => {
     if (globalSess) {
       return {
         clienteId: globalSess.cliente_id || globalSess.id,
-        nome: globalSess.nome || 'Cliente Lojaky',
+        nome: pickPreferredCustomerName(globalSess.nome) || 'Conta',
         email: '',
         telefone: globalSess.telefone,
         enderecoResumo:
@@ -158,7 +159,7 @@ export const PublicPortalView: React.FC = () => {
     if (existingSession?.clienteId) {
       return {
         clienteId: existingSession.clienteId,
-        nome: existingSession.nome || 'Cliente Lojaky',
+        nome: pickPreferredCustomerName(existingSession.nome) || 'Conta',
         email: '',
         telefone: existingSession.telefone || '',
         enderecoResumo: existingSession.endereco
@@ -194,7 +195,7 @@ export const PublicPortalView: React.FC = () => {
     });
     const mapGlobalToUser = (sess: GlobalCustomerSession): ActivePortalUser => ({
       clienteId: sess.cliente_id || sess.id,
-      nome: sess.nome || 'Cliente Lojaky',
+      nome: pickPreferredCustomerName(sess.nome) || 'Conta',
       email: '',
       telefone: sess.telefone,
       enderecoResumo:
@@ -210,6 +211,20 @@ export const PublicPortalView: React.FC = () => {
         setBaseUser(null);
       }
     });
+
+    // Revalida nome/endereço canônico no banco (parceiro_portal.clientes) ao abrir o Portal
+    const currentSess = readGlobalCustomerSession();
+    const revalidatePhone = currentSess?.telefone_digits || currentSess?.telefone;
+    if (revalidatePhone) {
+      void portalIdentificarClientePorTelefone({
+        telefone: revalidatePhone,
+        nome: null,
+        endereco_salvo: null,
+        parceiro_id: null,
+        preferRemoteName: true,
+      });
+    }
+
     return () => {
       unsubDemo();
       unsubGlobal();
@@ -604,10 +619,12 @@ export const PublicPortalView: React.FC = () => {
     setPhoneLoading(true);
     try {
       const found = await lookupLojakyCustomerByPhone(phoneLookup);
-      // SEMPRE resolve o UUID real em parceiro_portal.clientes via RPC oficial
+      // SEMPRE resolve o UUID e nome canônico em parceiro_portal.clientes via RPC oficial (Portal geral: parceiro_id null)
       const ssoRes = await portalIdentificarClientePorTelefone({
         telefone: found.found && found.telefone ? found.telefone : phoneLookup,
         nome: found.found ? found.nome || null : null,
+        parceiro_id: null,
+        preferRemoteName: true,
         endereco_salvo: found.found
           ? {
               cidade: found.cidade || undefined,
@@ -630,22 +647,25 @@ export const PublicPortalView: React.FC = () => {
         return;
       }
 
+      const canonicalName =
+        pickPreferredCustomerName(
+          resolvedSess?.nome,
+          found.found ? found.nome : null
+        ) || 'Conta';
+
       const user: ActivePortalUser = {
         // NUNCA gravar public.clientes.id ou auth.users.id no lugar do UUID do parceiro_portal
         clienteId: realPortalUuid || '',
-        nome:
-          (found.found && found.nome) ||
-          resolvedSess?.nome ||
-          'Cliente Lojaky',
+        nome: canonicalName,
         email: '',
         telefone:
-          (found.found && found.telefone) ||
           resolvedSess?.telefone ||
+          (found.found && found.telefone) ||
           phoneLookup,
         enderecoResumo:
-          (found.found && found.enderecoResumo) ||
           resolvedSess?.endereco_resumo ||
           formatGlobalAddressSummary(resolvedSess?.endereco_salvo || null) ||
+          (found.found && found.enderecoResumo) ||
           null,
       };
       clearDemoCustomerSession();

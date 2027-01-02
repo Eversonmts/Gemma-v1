@@ -120,6 +120,7 @@ import {
 } from '../lib/checkoutAddressStorage';
 import {
   clearGlobalCustomerSession,
+  pickPreferredCustomerName,
   portalIdentificarClientePorTelefone,
   readGlobalCustomerSession,
   subscribeGlobalCustomerSession,
@@ -1196,8 +1197,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         setTelefone((prev) => prev || cleanTel);
         setLookupPhoneInput((prev) => prev || formatBrazilianWhatsAppMask(cleanTel));
       }
-      if (sess.nome && sess.nome !== 'Cliente Lojaky') {
-        setNome((prev) => prev || sess.nome);
+      const canonicalName = pickPreferredCustomerName(sess.nome);
+      if (canonicalName) {
+        setNome(canonicalName);
       }
       const addr = sess.endereco_salvo;
       if (addr) {
@@ -1221,35 +1223,39 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         }
         if (rua && b && c) {
           setSavedCheckoutAddress((prev) =>
-            prev || {
-              nome: sess.nome || 'Cliente Lojaky',
-              telefone: cleanTel,
-              cidade: c,
-              rua,
-              numero: addr.sem_numero ? '' : num,
-              sem_numero: Boolean(addr.sem_numero),
-              complemento: String(addr.complemento || ''),
-              bairro: b,
-              referencia: ref,
-              cep: addr.cep || undefined,
-              estado: uf || undefined,
-              observacoes: addr.observacoes || undefined,
-              updated_at: sess.updated_at,
-            }
+            prev
+              ? { ...prev, nome: canonicalName || prev.nome }
+              : {
+                  nome: canonicalName || '',
+                  telefone: cleanTel,
+                  cidade: c,
+                  rua,
+                  numero: addr.sem_numero ? '' : num,
+                  sem_numero: Boolean(addr.sem_numero),
+                  complemento: String(addr.complemento || ''),
+                  bairro: b,
+                  referencia: ref,
+                  cep: addr.cep || undefined,
+                  estado: uf || undefined,
+                  observacoes: addr.observacoes || undefined,
+                  updated_at: sess.updated_at,
+                }
           );
           setIdentifiedClient((prev) =>
-            prev || {
-              id: sess.cliente_id || sess.id,
-              nome: sess.nome || 'Cliente Lojaky',
-              telefone: cleanTel,
-              endereco: rua,
-              numero: num || 'S/N',
-              bairro: b,
-              cidade: c,
-              estado: uf,
-              ponto_referencia: ref,
-              observacoes: String(addr.observacoes || ''),
-            }
+            prev
+              ? { ...prev, nome: canonicalName || prev.nome }
+              : {
+                  id: sess.cliente_id || sess.id,
+                  nome: canonicalName || '',
+                  telefone: cleanTel,
+                  endereco: rua,
+                  numero: num || 'S/N',
+                  bairro: b,
+                  cidade: c,
+                  estado: uf,
+                  ponto_referencia: ref,
+                  observacoes: String(addr.observacoes || ''),
+                }
           );
         }
       }
@@ -1261,19 +1267,32 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     });
   }, [empresaSlug]);
 
-  // Ao abrir uma loja parceira já logado na sessão única, garante vínculo em cliente_parceiros (1x por loja+telefone)
+  // Ao abrir qualquer loja (parceira ou principal) já com sessão única, revalida nome/endereço no banco (1x por loja+telefone)
   const linkedPartnerKeyRef = React.useRef<string>('');
   useEffect(() => {
-    if (!isPartnerStore || !resolvedPartner?.id || !globalCustomerSession?.telefone) return;
-    const key = `${resolvedPartner.id}:${globalCustomerSession.telefone}`;
+    const phoneForSync =
+      globalCustomerSession?.telefone_digits || globalCustomerSession?.telefone;
+    if (!phoneForSync) return;
+    if (isPartnerStore && !resolvedPartner?.id) return;
+    const targetParceiroId =
+      isPartnerStore && resolvedPartner?.id ? resolvedPartner.id : null;
+    const key = `${targetParceiroId || empresaSlug || 'main'}:${phoneForSync}`;
     if (linkedPartnerKeyRef.current === key) return;
     linkedPartnerKeyRef.current = key;
     void portalIdentificarClientePorTelefone({
-      telefone: globalCustomerSession.telefone,
-      nome: globalCustomerSession.nome || null,
-      parceiro_id: resolvedPartner.id,
+      telefone: phoneForSync,
+      nome: null,
+      endereco_salvo: null,
+      parceiro_id: targetParceiroId,
+      preferRemoteName: true,
     });
-  }, [isPartnerStore, resolvedPartner?.id, globalCustomerSession?.telefone]);
+  }, [
+    isPartnerStore,
+    resolvedPartner?.id,
+    empresaSlug,
+    globalCustomerSession?.telefone_digits,
+    globalCustomerSession?.telefone,
+  ]);
 
   const handleTokenSessionValidated = React.useCallback(
     (pedidoId: string, token: string, force = false) => {
@@ -2049,6 +2068,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           telefone: normalizedPhone,
           nome: nome.trim(),
           parceiro_id: resolvedPartner.id,
+          preferRemoteName: false,
           endereco_salvo: {
             rua: endereco.trim(),
             endereco: endereco.trim(),
@@ -2252,6 +2272,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       void portalIdentificarClientePorTelefone({
         telefone: savedPhone,
         nome: nome.trim(),
+        parceiro_id: isPartnerStore && resolvedPartner?.id ? resolvedPartner.id : null,
+        preferRemoteName: false,
         endereco_salvo: {
           rua: parsedSubmitted.endereco || endereco.trim(),
           endereco: parsedSubmitted.endereco || endereco.trim(),
@@ -2676,15 +2698,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           />
                         ) : (
                           getCustomerInitials(
-                            customerAccount?.nome || globalCustomerSession?.nome || 'LK'
+                            pickPreferredCustomerName(
+                              globalCustomerSession?.nome,
+                              customerAccount?.nome
+                            ) || 'LK'
                           )
                         )}
                       </span>
                       <span className="max-w-[110px] truncate whitespace-nowrap">
                         {(
-                          customerAccount?.nome ||
-                          globalCustomerSession?.nome ||
-                          'Conta'
+                          pickPreferredCustomerName(
+                            globalCustomerSession?.nome,
+                            customerAccount?.nome
+                          ) || 'Conta'
                         ).split(' ')[0]}
                       </span>
                       <ChevronDown className="w-3.5 h-3.5 text-[#5C645E] shrink-0" />
@@ -2931,13 +2957,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           />
                         ) : (
                           getCustomerInitials(
-                            customerAccount?.nome || globalCustomerSession?.nome || 'LK'
+                            pickPreferredCustomerName(
+                              globalCustomerSession?.nome,
+                              customerAccount?.nome
+                            ) || 'LK'
                           )
                         )}
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-extrabold text-[#1F2421] truncate">
-                          {customerAccount?.nome || globalCustomerSession?.nome || 'Cliente'}
+                          {pickPreferredCustomerName(
+                            globalCustomerSession?.nome,
+                            customerAccount?.nome
+                          ) || 'Conta'}
                         </p>
                         <p className="text-[11px] text-[#5C645E] flex items-center gap-1 font-mono truncate">
                           {(customerAccount?.telefone || globalCustomerSession?.telefone)
@@ -4413,6 +4445,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         secondaryColor={storeSecondary}
         purpose={authModalPurpose}
         sellerId={seller?.id || null}
+        parceiroId={isPartnerStore && resolvedPartner?.id ? resolvedPartner.id : null}
         requiresCep={requiresCep}
         onAuthenticated={(account) => {
           if (account) {
@@ -4449,6 +4482,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               void portalIdentificarClientePorTelefone({
                 telefone: updated.telefone,
                 nome: updated.nome || null,
+                parceiro_id:
+                  isPartnerStore && resolvedPartner?.id ? resolvedPartner.id : null,
+                preferRemoteName: false,
                 endereco_salvo: primaryAddr
                   ? {
                       rua: primaryAddr.endereco || undefined,

@@ -35,6 +35,7 @@ interface CustomerPhoneAuthModalProps {
   secondaryColor: string;
   purpose?: 'account' | 'track';
   sellerId?: string | null;
+  parceiroId?: string | null;
   requiresCep?: boolean;
   onAuthenticated: (account: CustomerAccount | null, phoneDigits: string) => void;
 }
@@ -50,6 +51,7 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
   secondaryColor,
   purpose = 'account',
   sellerId = null,
+  parceiroId = null,
   requiresCep = false,
   onAuthenticated,
 }) => {
@@ -116,9 +118,11 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
           (account.enderecos || []).find((a) => a.principal) ||
           (account.enderecos || [])[0] ||
           null;
-        void portalIdentificarClientePorTelefone({
+        const ssoRes = await portalIdentificarClientePorTelefone({
           telefone: normalizedPhone,
           nome: account.nome || null,
+          parceiro_id: parceiroId || null,
+          preferRemoteName: true,
           endereco_salvo: primaryAddr
             ? {
                 rua: primaryAddr.endereco || undefined,
@@ -134,8 +138,14 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
               }
             : null,
         });
-        toast.success(`Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`);
-        onAuthenticated(account, normalizedPhone);
+        const canonicalName = ssoRes.session?.nome || account.nome || '';
+        const mergedAccount = canonicalName
+          ? { ...account, nome: canonicalName }
+          : account;
+        toast.success(
+          `Bem-vindo(a)${canonicalName ? `, ${canonicalName.split(' ')[0]}` : ''}!`
+        );
+        onAuthenticated(mergedAccount, normalizedPhone);
         onClose();
         return;
       }
@@ -199,9 +209,11 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
         (account.enderecos || []).find((a) => a.principal) ||
         (account.enderecos || [])[0] ||
         null;
-      void portalIdentificarClientePorTelefone({
+      const ssoRes = await portalIdentificarClientePorTelefone({
         telefone: normalizedPhone,
-        nome: account.nome || fullName.trim() || null,
+        nome: fullName.trim() || account.nome || null,
+        parceiro_id: parceiroId || null,
+        preferRemoteName: false,
         endereco_salvo: {
           rua: primaryAddr?.endereco || endereco.trim() || undefined,
           endereco: primaryAddr?.endereco || endereco.trim() || undefined,
@@ -215,12 +227,16 @@ export const CustomerPhoneAuthModal: React.FC<CustomerPhoneAuthModalProps> = ({
           observacoes: primaryAddr?.observacoes || undefined,
         },
       });
+      const canonicalName = ssoRes.session?.nome || fullName.trim() || account.nome || '';
+      const mergedAccount = canonicalName
+        ? { ...account, nome: canonicalName }
+        : account;
       toast.success(
         alreadyRegistered
-          ? `Conta encontrada! Bem-vindo(a)${account.nome ? `, ${account.nome.split(' ')[0]}` : ''}!`
-          : `Conta criada! Bem-vindo(a), ${(account.nome || fullName).split(' ')[0]}!`
+          ? `Conta encontrada! Bem-vindo(a)${canonicalName ? `, ${canonicalName.split(' ')[0]}` : ''}!`
+          : `Conta criada! Bem-vindo(a)${canonicalName ? `, ${canonicalName.split(' ')[0]}` : ''}!`
       );
-      onAuthenticated(account, normalizedPhone);
+      onAuthenticated(mergedAccount, normalizedPhone);
       onClose();
     } finally {
       setLoading(false);

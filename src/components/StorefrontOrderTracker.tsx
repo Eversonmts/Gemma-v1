@@ -800,6 +800,8 @@ export const StorefrontOrderTracker: React.FC<StorefrontOrderTrackerProps> = ({
         void portalIdentificarClientePorTelefone({
           telefone: normalizedPhone,
           nome: result.client.nome || displayName,
+          parceiro_id: null,
+          preferRemoteName: false,
           endereco_salvo: {
             rua: editRua.trim() || undefined,
             endereco: editRua.trim() || undefined,

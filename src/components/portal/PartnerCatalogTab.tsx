@@ -620,6 +620,17 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                 Carregando produtos exclusivos deste parceiro...
               </span>
             </div>
+          ) : produtosError ? (
+            <div className="py-8 px-6 text-center border border-rose-200 rounded-3xl bg-rose-50/40 space-y-3">
+              <p className="text-xs font-semibold text-rose-800">{produtosError}</p>
+              <button
+                type="button"
+                onClick={() => void loadRealProdutos()}
+                className="h-9 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-extrabold cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+            </div>
           ) : produtos.length === 0 ? (
             <div className="py-14 px-6 text-center border border-dashed border-[#CBD5E1] rounded-3xl bg-[#FAFBFD] space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-white border border-[#E2E8F0] flex items-center justify-center mx-auto text-[#94A3B8]">
@@ -643,24 +654,25 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {produtos.map((p) => (
+              {produtos.map((p) => {
+                const thumbSrc =
+                  p.imagem_url ||
+                  getDefaultCategoryImage({
+                    nome: p.nome,
+                    categoria: p.categoria,
+                    segment: effectiveTipo,
+                  });
+                return (
                 <div
                   key={p.id}
                   className="border border-[#E6E9EF] rounded-2xl overflow-hidden bg-white flex flex-col"
                 >
                   <div className="h-36 w-full bg-[#F1F5F9] flex items-center justify-center overflow-hidden relative">
-                    {p.imagem_url ? (
-                      <img
-                        src={p.imagem_url}
-                        alt={p.nome}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center justify-center text-[#94A3B8]">
-                        <ImageIcon className="w-7 h-7" />
-                        <span className="text-[10px] font-semibold mt-1">Sem foto</span>
-                      </div>
-                    )}
+                    <img
+                      src={thumbSrc}
+                      alt={p.nome}
+                      className="w-full h-full object-cover"
+                    />
                     <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-white/95 text-[#0052FF] text-[10px] font-extrabold shadow-xs">
                       {p.categoria}
                     </span>
@@ -723,7 +735,8 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

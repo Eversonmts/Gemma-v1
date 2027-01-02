@@ -11,6 +11,27 @@ export function isValidUuid(value?: string | null): boolean {
   return UUID_REGEX.test(String(value || '').trim());
 }
 
+export function extractPhoneDigits(value?: string | null): string {
+  return String(value || '').replace(/\D/g, '');
+}
+
+export function isGenericCustomerName(name?: string | null): boolean {
+  const n = String(name || '')
+    .trim()
+    .toLowerCase();
+  return !n || n === 'cliente' || n === 'cliente lojaky' || n === 'lk' || n === 'conta';
+}
+
+export function pickPreferredCustomerName(
+  ...candidates: Array<string | null | undefined>
+): string {
+  for (const c of candidates) {
+    const clean = String(c || '').trim();
+    if (clean && !isGenericCustomerName(clean)) return clean;
+  }
+  return '';
+}
+
 export interface GlobalCustomerAddress {
   cep?: string;
   rua?: string;
@@ -32,7 +53,9 @@ export interface GlobalCustomerSession {
   /** Alias para `id` (sempre UUID real de `parceiro_portal.clientes` quando disponível) */
   cliente_id?: string | null;
   telefone: string;
+  telefone_digits: string;
   nome: string;
+  cidade_atual: string | null;
   endereco_salvo: GlobalCustomerAddress | null;
   endereco_resumo?: string | null;
   updated_at: string;
@@ -70,22 +93,29 @@ export function readGlobalCustomerSession(): GlobalCustomerSession | null {
     const raw = window.localStorage.getItem(GLOBAL_CUSTOMER_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<GlobalCustomerSession>;
-    const tel = normalizeBrazilianWhatsApp(parsed?.telefone || '');
+    const rawTel = parsed?.telefone_digits || parsed?.telefone || '';
+    const tel = normalizeBrazilianWhatsApp(rawTel);
+    const digits = extractPhoneDigits(parsed?.telefone_digits || tel);
     if (!tel || tel.length < 10) return null;
     const rawId = String(parsed.id || parsed.cliente_id || '').trim();
     const realUuid = isValidUuid(rawId) ? rawId : '';
+    const addr =
+      parsed.endereco_salvo && typeof parsed.endereco_salvo === 'object'
+        ? parsed.endereco_salvo
+        : null;
+    const cidadeAtual =
+      String(parsed.cidade_atual || addr?.cidade || '').trim() || null;
+    const cleanNome = String(parsed.nome || '').trim();
     return {
       id: realUuid,
       cliente_id: realUuid || null,
       telefone: tel,
-      nome: String(parsed.nome || 'Cliente Lojaky').trim(),
-      endereco_salvo:
-        parsed.endereco_salvo && typeof parsed.endereco_salvo === 'object'
-          ? parsed.endereco_salvo
-          : null,
+      telefone_digits: digits,
+      nome: isGenericCustomerName(cleanNome) ? '' : cleanNome,
+      cidade_atual: cidadeAtual,
+      endereco_salvo: addr,
       endereco_resumo:
-        parsed.endereco_resumo ||
-        formatGlobalAddressSummary(parsed.endereco_salvo || null),
+        parsed.endereco_resumo || formatGlobalAddressSummary(addr),
       updated_at: String(parsed.updated_at || new Date().toISOString()),
     };
   } catch {
@@ -103,15 +133,27 @@ export function writeGlobalCustomerSession(
     } else {
       const rawId = String(session.id || session.cliente_id || '').trim();
       const realUuid = isValidUuid(rawId) ? rawId : '';
+      const tel = normalizeBrazilianWhatsApp(
+        session.telefone_digits || session.telefone
+      );
+      const digits = extractPhoneDigits(session.telefone_digits || tel);
+      const addr =
+        session.endereco_salvo && typeof session.endereco_salvo === 'object'
+          ? session.endereco_salvo
+          : null;
+      const cidadeAtual =
+        String(session.cidade_atual || addr?.cidade || '').trim() || null;
+      const cleanNome = String(session.nome || '').trim();
       const normalized: GlobalCustomerSession = {
-        ...session,
         id: realUuid,
         cliente_id: realUuid || null,
-        telefone: normalizeBrazilianWhatsApp(session.telefone),
-        nome: String(session.nome || 'Cliente Lojaky').trim(),
+        telefone: tel,
+        telefone_digits: digits,
+        nome: isGenericCustomerName(cleanNome) ? '' : cleanNome,
+        cidade_atual: cidadeAtual,
+        endereco_salvo: addr,
         endereco_resumo:
-          session.endereco_resumo ||
-          formatGlobalAddressSummary(session.endereco_salvo),
+          session.endereco_resumo || formatGlobalAddressSummary(addr),
         updated_at: new Date().toISOString(),
       };
       window.localStorage.setItem(
@@ -156,8 +198,7 @@ export function subscribeGlobalCustomerSession(
 }
 
 /**
- * Garante vínculo do cliente em `cliente_parceiros` para a loja onde ele entrou ou comprou,
- * sem afetar o login global em outras lojas.
+ * Fallback auxiliar caso a assinatura da RPC no banco ainda tenha 3 argumentos.
  */
 async function ensureClienteParceiroLink(
   clienteUuid: string,
@@ -176,18 +217,36 @@ async function ensureClienteParceiroLink(
   }
 }
 
+function isRpcSignatureError(error: any): boolean {
+  const code = String(error?.code || '').toUpperCase();
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('p_parceiro_id')
+  );
+}
+
 /**
- * Identifica ou atualiza o perfil global único do cliente na plataforma Lojaky
- * via RPC oficial `public.portal_identificar_cliente_por_telefone`, salvando
- * em `localStorage.lojaky_cliente_sessao` EXCLUSIVAMENTE o UUID real retornado
- * de `parceiro_portal.clientes` (nunca IDs de `auth.users` ou `public.clientes`).
+ * Fonte única de verdade do perfil do cliente na plataforma Lojaky:
+ * chama `public.portal_identificar_cliente_por_telefone({ p_telefone, p_nome, p_endereco_salvo, p_parceiro_id })`
+ * e salva o retorno exato (`id`, `nome`, `telefone`, `telefone_digits`, `cidade_atual`, `endereco_salvo`)
+ * em `localStorage.lojaky_cliente_sessao`.
+ *
+ * - No Portal geral, passe `parceiro_id: null`.
+ * - Dentro de uma loja parceira, passe o UUID real daquele parceiro em `parceiro_id`.
+ * - Por padrão (`preferRemoteName: true`), o nome retornado por `parceiro_portal.clientes`
+ *   sempre prevalece sobre nomes antigos/genéricos em cache local.
  */
 export async function portalIdentificarClientePorTelefone(params: {
   telefone: string;
   nome?: string | null;
   endereco_salvo?: GlobalCustomerAddress | null;
-  /** Quando informado, cria/atualiza vínculo em `cliente_parceiros` para esta loja */
+  /** UUID real do parceiro quando dentro de uma loja parceira; null no Portal geral */
   parceiro_id?: string | null;
+  /** Defina `false` somente quando o usuário digitou/editou explicitamente um novo nome */
+  preferRemoteName?: boolean;
 }): Promise<{
   ok: boolean;
   session?: GlobalCustomerSession;
@@ -195,31 +254,59 @@ export async function portalIdentificarClientePorTelefone(params: {
   error?: string;
 }> {
   const cleanPhone = normalizeBrazilianWhatsApp(params.telefone);
+  const phoneDigits = extractPhoneDigits(cleanPhone);
   if (cleanPhone.length < 10) {
     return { ok: false, error: 'Informe um WhatsApp válido com DDD.' };
   }
 
-  const cleanNome = String(params.nome || '').trim();
+  const rawNome = String(params.nome || '').trim();
+  const sentNome = isGenericCustomerName(rawNome) ? null : rawNome;
   const cleanAddr =
     params.endereco_salvo && typeof params.endereco_salvo === 'object'
       ? params.endereco_salvo
       : null;
+  const validParceiroUuid =
+    params.parceiro_id && isValidUuid(params.parceiro_id)
+      ? String(params.parceiro_id).trim()
+      : null;
 
   const existing = readGlobalCustomerSession();
+  const samePhone =
+    existing &&
+    extractPhoneDigits(existing.telefone_digits || existing.telefone) === phoneDigits;
   const localFallbackAddr =
-    cleanAddr || (existing?.telefone === cleanPhone ? existing.endereco_salvo : null);
-  const localFallbackName =
-    cleanNome || (existing?.telefone === cleanPhone ? existing.nome : '') || 'Cliente Lojaky';
+    cleanAddr || (samePhone ? existing.endereco_salvo : null);
+  const localFallbackName = pickPreferredCustomerName(
+    params.preferRemoteName === false ? sentNome : null,
+    samePhone ? existing.nome : null,
+    sentNome
+  );
 
   try {
-    const { data, error } = await supabase.rpc(
+    let usedFallback3Args = false;
+    let { data, error } = await supabase.rpc(
       'portal_identificar_cliente_por_telefone',
       {
         p_telefone: cleanPhone,
-        p_nome: cleanNome || null,
-        p_endereco_salvo: cleanAddr || null,
+        p_nome: sentNome,
+        p_endereco_salvo: cleanAddr,
+        p_parceiro_id: validParceiroUuid,
       }
     );
+
+    if (error && isRpcSignatureError(error)) {
+      usedFallback3Args = true;
+      const retry = await supabase.rpc(
+        'portal_identificar_cliente_por_telefone',
+        {
+          p_telefone: cleanPhone,
+          p_nome: sentNome,
+          p_endereco_salvo: cleanAddr,
+        }
+      );
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (!error && data) {
       const row = Array.isArray(data)
@@ -240,33 +327,58 @@ export async function portalIdentificarClientePorTelefone(params: {
         ? { ...(remoteAddr || {}), ...cleanAddr }
         : remoteAddr;
 
+      const resolvedPhone = normalizeBrazilianWhatsApp(
+        row?.telefone_digits || row?.telefone || cleanPhone
+      );
+      const resolvedDigits = extractPhoneDigits(
+        row?.telefone_digits || resolvedPhone
+      );
+      const resolvedCity =
+        String(
+          row?.cidade_atual ||
+            mergedAddr?.cidade ||
+            (samePhone ? existing.cidade_atual : '') ||
+            ''
+        ).trim() || null;
+
+      // Nome oficial vindo do banco (`parceiro_portal.clientes`) sempre unifica todas as lojas
+      const resolvedName =
+        params.preferRemoteName === false
+          ? pickPreferredCustomerName(sentNome, row?.nome, localFallbackName)
+          : pickPreferredCustomerName(row?.nome, sentNome, localFallbackName);
+
       const session: GlobalCustomerSession = {
         id: validUuid,
         cliente_id: validUuid || null,
-        telefone: normalizeBrazilianWhatsApp(row?.telefone || cleanPhone),
-        nome: String(cleanNome || row?.nome || localFallbackName).trim(),
+        telefone: resolvedPhone,
+        telefone_digits: resolvedDigits,
+        nome: resolvedName,
+        cidade_atual: resolvedCity,
         endereco_salvo: mergedAddr || null,
         endereco_resumo: formatGlobalAddressSummary(mergedAddr),
         updated_at: new Date().toISOString(),
       };
       writeGlobalCustomerSession(session);
 
-      if (validUuid && params.parceiro_id) {
-        void ensureClienteParceiroLink(validUuid, params.parceiro_id);
+      if (usedFallback3Args && validUuid && validParceiroUuid) {
+        void ensureClienteParceiroLink(validUuid, validParceiroUuid);
       }
 
       return { ok: true, session, hasRealUuid: Boolean(validUuid) };
     }
 
     const existingUuid =
-      existing?.telefone === cleanPhone && isValidUuid(existing.id)
-        ? existing.id
-        : '';
+      samePhone && isValidUuid(existing.id) ? existing.id : '';
     const session: GlobalCustomerSession = {
       id: existingUuid,
       cliente_id: existingUuid || null,
       telefone: cleanPhone,
+      telefone_digits: phoneDigits,
       nome: localFallbackName,
+      cidade_atual:
+        String(
+          localFallbackAddr?.cidade || (samePhone ? existing.cidade_atual : '') || ''
+        ).trim() || null,
       endereco_salvo: localFallbackAddr || null,
       endereco_resumo: formatGlobalAddressSummary(localFallbackAddr),
       updated_at: new Date().toISOString(),
@@ -282,14 +394,17 @@ export async function portalIdentificarClientePorTelefone(params: {
     };
   } catch (err: any) {
     const existingUuid =
-      existing?.telefone === cleanPhone && isValidUuid(existing.id)
-        ? existing.id
-        : '';
+      samePhone && isValidUuid(existing.id) ? existing.id : '';
     const session: GlobalCustomerSession = {
       id: existingUuid,
       cliente_id: existingUuid || null,
       telefone: cleanPhone,
+      telefone_digits: phoneDigits,
       nome: localFallbackName,
+      cidade_atual:
+        String(
+          localFallbackAddr?.cidade || (samePhone ? existing.cidade_atual : '') || ''
+        ).trim() || null,
       endereco_salvo: localFallbackAddr || null,
       endereco_resumo: formatGlobalAddressSummary(localFallbackAddr),
       updated_at: new Date().toISOString(),
@@ -312,6 +427,7 @@ export async function ensurePortalClienteUuid(params: {
   telefone?: string | null;
   nome?: string | null;
   endereco_salvo?: GlobalCustomerAddress | null;
+  parceiro_id?: string | null;
   forceRefresh?: boolean;
 }): Promise<{ ok: boolean; clienteId?: string; error?: string }> {
   const current = readGlobalCustomerSession();
@@ -320,7 +436,7 @@ export async function ensurePortalClienteUuid(params: {
   }
 
   const phone = normalizeBrazilianWhatsApp(
-    params.telefone || current?.telefone || ''
+    params.telefone || current?.telefone_digits || current?.telefone || ''
   );
   if (phone.length < 10) {
     return {
@@ -331,8 +447,10 @@ export async function ensurePortalClienteUuid(params: {
 
   const res = await portalIdentificarClientePorTelefone({
     telefone: phone,
-    nome: params.nome || current?.nome || null,
+    nome: params.nome || null,
     endereco_salvo: params.endereco_salvo || current?.endereco_salvo || null,
+    parceiro_id: params.parceiro_id ?? null,
+    preferRemoteName: true,
   });
   const uuid = res.session?.id || '';
   if (isValidUuid(uuid)) {

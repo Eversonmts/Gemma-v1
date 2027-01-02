@@ -503,6 +503,13 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
                   Carregando catálogo isolado do parceiro...
                 </span>
               </div>
+            ) : loadError ? (
+              <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 text-center space-y-1.5">
+                <p className="text-sm font-bold text-rose-900">
+                  Erro ao carregar produtos
+                </p>
+                <p className="text-xs text-rose-800">{loadError}</p>
+              </div>
             ) : produtos.length === 0 ? (
               <div className="bg-white border border-dashed border-[#CBD5E1] rounded-2xl p-8 text-center space-y-2">
                 <Store className="w-8 h-8 text-[#94A3B8] mx-auto" />

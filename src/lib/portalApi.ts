@@ -362,11 +362,21 @@ export function normalizePortalProduto(
   if (!id || !nome) return null;
 
   const meta =
-    row.metadata && typeof row.metadata === 'object'
-      ? row.metadata
-      : row.detalhes && typeof row.detalhes === 'object'
-        ? row.detalhes
-        : {};
+    row.metadata_segmento && typeof row.metadata_segmento === 'object'
+      ? row.metadata_segmento
+      : row.metadata && typeof row.metadata === 'object'
+        ? row.metadata
+        : row.detalhes && typeof row.detalhes === 'object'
+          ? row.detalhes
+          : {};
+
+  const categoriaResolved = String(
+    row.categoria_nome ||
+      row.metadata_segmento?.categoria_informada ||
+      meta.categoria_informada ||
+      row.categoria ||
+      'Geral'
+  ).trim();
 
   const precoNum = Number(row.preco ?? row.preco_venda ?? row.valor ?? 0);
   const estoqueRaw =
@@ -387,7 +397,7 @@ export function normalizePortalProduto(
     nome,
     sku: row.sku ? String(row.sku).trim() : null,
     descricao: String(row.descricao || row.descricao_curta || '').trim(),
-    categoria: String(row.categoria || row.categoria_nome || 'Geral').trim(),
+    categoria: categoriaResolved || 'Geral',
     preco: Number.isFinite(precoNum) ? Math.max(0, precoNum) : 0,
     unidade: String(row.unidade || 'un').trim(),
     variacao: row.variacao ? String(row.variacao) : null,
@@ -787,7 +797,9 @@ export async function portalListarProdutosParceiro(
         rawError: error,
       };
     }
-    const rows = extractArray(data, ['produtos', 'itens', 'items', 'data', 'rows']);
+    const rows = Array.isArray(data)
+      ? data
+      : extractArray(data, ['produtos', 'itens', 'items', 'data', 'rows']);
     const parsed = rows
       .map((r) => normalizePortalProduto(r, cleanId))
       .filter((p): p is PortalProduto => Boolean(p));
