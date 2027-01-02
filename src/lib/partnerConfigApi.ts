@@ -903,6 +903,11 @@ export function deleteCombo(parceiroId: string, comboId: string): void {
 
 function syncPizzaCatalogBestEffort(parceiroId: string, ws: PartnerWorkspaceState): void {
   if (!isUuid(parceiroId)) return;
+  const pizzariaConfigPreview = {
+    modal: 'pizzaria',
+    permite_borda: true,
+    permite_meio_a_meio: true,
+  };
   void supabase
     .schema('parceiro_portal')
     .from('parceiro_configuracoes')
@@ -914,11 +919,85 @@ function syncPizzaCatalogBestEffort(parceiroId: string, ws: PartnerWorkspaceStat
         pizza_tamanhos: ws.pizza_tamanhos,
         pizza_sabores: ws.pizza_sabores,
         pizza_bordas: ws.pizza_bordas,
+        config_preview: pizzariaConfigPreview,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'parceiro_id' }
     )
     .then(() => {});
+}
+
+export function ensurePizzariaTemplateDefaults(
+  parceiroId: string,
+  meta?: {
+    nome?: string;
+    descricao?: string;
+    slug?: string;
+    logo_url?: string | null;
+    capa_url?: string | null;
+  }
+): PartnerWorkspaceState {
+  const ws = readPartnerWorkspace(parceiroId, {
+    ...meta,
+    tipo: 'pizzaria',
+  });
+  // Garante persistência local dos padrões e tenta sincronizar com o banco isolado
+  writePartnerWorkspace(parceiroId, ws);
+  syncPizzaCatalogBestEffort(parceiroId, ws);
+  return ws;
+}
+
+export async function fetchRemotePartnerPizzaCatalog(
+  parceiroId: string,
+  meta?: { nome?: string; slug?: string; descricao?: string }
+): Promise<PartnerWorkspaceState> {
+  const localWs = readPartnerWorkspace(parceiroId, {
+    ...meta,
+    tipo: 'pizzaria',
+  });
+  if (!isUuid(parceiroId)) return localWs;
+  try {
+    const { data, error } = await supabase
+      .schema('parceiro_portal')
+      .from('parceiro_configuracoes')
+      .select('pizza_categorias, pizza_tamanhos, pizza_sabores, pizza_bordas')
+      .eq('parceiro_id', parceiroId)
+      .maybeSingle();
+
+    if (error || !data) return localWs;
+
+    const remoteCats =
+      Array.isArray((data as any).pizza_categorias) && (data as any).pizza_categorias.length > 0
+        ? (data as any).pizza_categorias.map((c: any) => normalizePizzaCategoryName(c))
+        : localWs.pizza_categorias;
+    const remoteTamanhos =
+      Array.isArray((data as any).pizza_tamanhos) && (data as any).pizza_tamanhos.length > 0
+        ? ((data as any).pizza_tamanhos as PizzaTamanho[])
+        : localWs.pizza_tamanhos;
+    const remoteSabores =
+      Array.isArray((data as any).pizza_sabores) && (data as any).pizza_sabores.length > 0
+        ? ((data as any).pizza_sabores as PizzaSabor[]).map((s) => ({
+            ...s,
+            categoria: normalizePizzaCategoryName(s.categoria),
+          }))
+        : localWs.pizza_sabores;
+    const remoteBordas =
+      Array.isArray((data as any).pizza_bordas) && (data as any).pizza_bordas.length > 0
+        ? ((data as any).pizza_bordas as PizzaBorda[])
+        : localWs.pizza_bordas;
+
+    const merged: PartnerWorkspaceState = {
+      ...localWs,
+      pizza_categorias: Array.from(new Set([...(remoteCats || DEFAULT_PIZZA_CATEGORIAS)])),
+      pizza_tamanhos: remoteTamanhos,
+      pizza_sabores: remoteSabores,
+      pizza_bordas: remoteBordas,
+    };
+    writePartnerWorkspace(parceiroId, merged);
+    return merged;
+  } catch {
+    return localWs;
+  }
 }
 
 export function savePizzaCategoria(parceiroId: string, rawNome: string): string | null {

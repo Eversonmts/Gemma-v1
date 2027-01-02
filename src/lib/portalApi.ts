@@ -43,11 +43,25 @@ export const PORTAL_TIPO_PREVIEW_OPTIONS: {
 
 export const FAVORITOS_MAX_POR_PARCEIRO = 5;
 
+export interface PortalConfigPreview {
+  modal?: string;
+  permite_borda?: boolean;
+  permite_meio_a_meio?: boolean;
+  [key: string]: any;
+}
+
+export const DEFAULT_PIZZARIA_CONFIG_PREVIEW: PortalConfigPreview = {
+  modal: 'pizzaria',
+  permite_borda: true,
+  permite_meio_a_meio: true,
+};
+
 export interface PortalParceiro {
   id: string;
   slug: string;
   nome: string;
   tipo_preview: PortalTipoPreview;
+  config_preview?: PortalConfigPreview;
   cidade_base: string;
   cidades_atendidas: string[];
   descricao_curta: string;
@@ -96,6 +110,7 @@ export interface CreatePortalParceiroInput {
   nome: string;
   slug: string;
   tipo_preview: PortalTipoPreview;
+  config_preview?: PortalConfigPreview;
   cidade_base: string;
   cidades_atendidas: string[];
   descricao_curta: string;
@@ -291,11 +306,27 @@ export function normalizePortalParceiro(row: any): PortalParceiro | null {
   const taxa = Number(row.taxa_entrega_padrao ?? row.taxa_entrega ?? 0);
   const tipoMeta = getTipoPreviewMeta(tipo);
 
+  const rawCfgPreview =
+    row.config_preview && typeof row.config_preview === 'object'
+      ? (row.config_preview as PortalConfigPreview)
+      : undefined;
+  const resolvedConfigPreview: PortalConfigPreview | undefined =
+    tipo === 'pizzaria'
+      ? {
+          ...DEFAULT_PIZZARIA_CONFIG_PREVIEW,
+          ...(rawCfgPreview || {}),
+          modal: rawCfgPreview?.modal || 'pizzaria',
+          permite_borda: rawCfgPreview?.permite_borda ?? true,
+          permite_meio_a_meio: rawCfgPreview?.permite_meio_a_meio ?? true,
+        }
+      : rawCfgPreview;
+
   return {
     id,
     slug,
     nome: nome || slug,
     tipo_preview: tipo,
+    config_preview: resolvedConfigPreview,
     cidade_base: cidadeBase,
     cidades_atendidas: cidades,
     descricao_curta:
@@ -485,6 +516,25 @@ export async function portalCriarParceiro(
         error: 'Resposta inesperada ao criar parceiro.',
         rawError: data,
       };
+    }
+
+    if (input.tipo_preview === 'pizzaria') {
+      const mergedPreview: PortalConfigPreview = {
+        ...DEFAULT_PIZZARIA_CONFIG_PREVIEW,
+        ...(input.config_preview || {}),
+        modal: 'pizzaria',
+        permite_borda: input.config_preview?.permite_borda ?? true,
+        permite_meio_a_meio: input.config_preview?.permite_meio_a_meio ?? true,
+      };
+      normalized.config_preview = mergedPreview;
+      if (isValidUuid(normalized.id)) {
+        void supabase
+          .schema('parceiro_portal')
+          .from('parceiros')
+          .update({ config_preview: mergedPreview })
+          .eq('id', normalized.id)
+          .then(() => {});
+      }
     }
 
     return { ok: true, data: normalized };
@@ -941,6 +991,116 @@ export async function portalExcluirProdutoParceiro(
     return {
       ok: false,
       error: formatRpcErrorMessage(err, 'Falha de conexão ao excluir produto.'),
+      rawError: err,
+    };
+  }
+}
+
+// ============================================================================
+// 4b. CRIAR PEDIDO REAL DO PARCEIRO (ISOLADO EM parceiro_portal, status em_analise)
+// ============================================================================
+export interface PortalPedidoItemInput {
+  produto_id?: string | null;
+  nome: string;
+  quantidade: number;
+  preco_unitario: number;
+  subtotal: number;
+  detalhes?: Record<string, any> | null;
+}
+
+export interface PortalCriarPedidoParceiroInput {
+  parceiro_id: string;
+  cliente_nome: string;
+  cliente_telefone: string;
+  endereco_resumo: string;
+  itens: PortalPedidoItemInput[];
+  forma_pagamento: 'pix' | 'cartao' | 'dinheiro';
+  subtotal: number;
+  taxa_entrega: number;
+  total: number;
+}
+
+export interface PortalPedidoCriado {
+  id: string;
+  codigo_entrega: string;
+  codigo_curto: string;
+  status: string;
+  raw?: any;
+}
+
+export async function portalCriarPedidoParceiro(
+  input: PortalCriarPedidoParceiroInput
+): Promise<PortalRpcResult<PortalPedidoCriado>> {
+  const pId = String(input.parceiro_id || '').trim();
+  if (!isValidUuid(pId)) {
+    return { ok: false, error: 'parceiro_id inválido (UUID obrigatório).' };
+  }
+  if (!input.cliente_nome.trim()) {
+    return { ok: false, error: 'Informe seu nome para enviar o pedido.' };
+  }
+  if (!Array.isArray(input.itens) || input.itens.length === 0) {
+    return { ok: false, error: 'Adicione pelo menos um item ao pedido.' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('portal_criar_pedido_parceiro', {
+      p_parceiro_id: pId,
+      p_cliente_nome: input.cliente_nome.trim(),
+      p_cliente_telefone: input.cliente_telefone.trim(),
+      p_endereco_resumo: input.endereco_resumo.trim(),
+      p_itens: input.itens,
+      p_forma_pagamento: input.forma_pagamento,
+      p_subtotal: Number(Math.max(0, Number(input.subtotal) || 0).toFixed(2)),
+      p_taxa_entrega: Number(Math.max(0, Number(input.taxa_entrega) || 0).toFixed(2)),
+      p_total: Number(Math.max(0, Number(input.total) || 0).toFixed(2)),
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Não foi possível registrar seu pedido na loja parceira.'
+        ),
+        rawError: error,
+      };
+    }
+
+    const row = Array.isArray(data)
+      ? data[0]
+      : data && typeof data === 'object' && 'pedido' in data
+        ? (data as any).pedido
+        : data && typeof data === 'object'
+          ? data
+          : typeof data === 'string'
+            ? { id: data }
+            : {};
+
+    const id = String(row?.id || row?.pedido_id || `ped-${Date.now()}`).trim();
+    const codigoEntrega = String(
+      row?.codigo_entrega ||
+        row?.codigo ||
+        row?.codigo_curto ||
+        row?.numero_pedido ||
+        id.slice(-4).toUpperCase()
+    ).trim();
+    const codigoCurto = String(row?.codigo_curto || codigoEntrega).trim();
+    const status = String(row?.status || 'em_analise').trim();
+
+    return {
+      ok: true,
+      data: {
+        id,
+        codigo_entrega: codigoEntrega,
+        codigo_curto: codigoCurto,
+        status,
+        raw: data,
+      },
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao enviar o pedido.'),
       rawError: err,
     };
   }

@@ -33,6 +33,7 @@ import {
   subscribePortalDemoState,
 } from '../lib/portalDemoData';
 import {
+  DEFAULT_PIZZARIA_CONFIG_PREVIEW,
   deriveDefaultPartnerLogin,
   getPartnerSimpleCredentials,
   getTipoPreviewMeta,
@@ -48,7 +49,10 @@ import {
   type PortalParceiro,
   type PortalTipoPreview,
 } from '../lib/portalApi';
-import { readPartnerWorkspace } from '../lib/partnerConfigApi';
+import {
+  ensurePizzariaTemplateDefaults,
+  readPartnerWorkspace,
+} from '../lib/partnerConfigApi';
 import { ParceiroPreviewModal } from '../components/portal/ParceiroPreviewModal';
 import type { EmpresaAtiva } from '../types/gema';
 
@@ -407,6 +411,8 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
         nome: formNome,
         slug: formSlug || slugifyPartnerName(formNome),
         tipo_preview: formTipo,
+        config_preview:
+          formTipo === 'pizzaria' ? { ...DEFAULT_PIZZARIA_CONFIG_PREVIEW } : undefined,
         cidade_base: formCidadeBase,
         cidades_atendidas: cidadesFinal,
         descricao_curta: formDescricao,
@@ -421,6 +427,15 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
       }
 
       const created = res.data;
+      if (created.tipo_preview === 'pizzaria') {
+        ensurePizzariaTemplateDefaults(created.id, {
+          nome: created.nome,
+          slug: created.slug,
+          descricao: created.descricao_curta,
+          logo_url: created.logo_url,
+          capa_url: created.capa_url,
+        });
+      }
       if (formSenha.trim()) {
         savePartnerSimpleCredentials({
           parceiro_id: created.id,

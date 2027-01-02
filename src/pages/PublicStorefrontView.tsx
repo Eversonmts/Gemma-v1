@@ -60,6 +60,7 @@ import {
   useEmpresaAtiva,
 } from '../contexts/EmpresaContext';
 import {
+  portalCriarPedidoParceiro,
   portalListarProdutosParceiro,
   portalObterParceiroPorSlug,
   PortalParceiro,
@@ -98,7 +99,16 @@ import {
   ExternalPizzaFlavorInput,
   PizzaBuilderModal,
 } from '../components/portal/PizzaBuilderModal';
-import { PizzaBuildSelection } from '../lib/partnerConfigApi';
+import {
+  fetchRemotePartnerPizzaCatalog,
+  getPizzaPriceForCategory,
+  normalizePizzaCategoryName,
+  readPartnerWorkspace,
+  subscribePartnerWorkspace,
+  type PartnerWorkspaceState,
+  type PizzaBuildSelection,
+  type PizzaSabor,
+} from '../lib/partnerConfigApi';
 import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
 import {
   CheckoutSavedAddress,
@@ -286,7 +296,22 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [builtPizzas, setBuiltPizzas] = useState<BuiltPizzaCartItem[]>([]);
   const [pizzaBuilderProduct, setPizzaBuilderProduct] = useState<Produto | null>(null);
+  const [pizzaBuilderFlavorSeed, setPizzaBuilderFlavorSeed] = useState<{
+    id: string;
+    nome: string;
+  } | null>(null);
   const [showBuiltPizzasDrawer, setShowBuiltPizzasDrawer] = useState(false);
+  const [partnerPizzaWs, setPartnerPizzaWs] = useState<PartnerWorkspaceState | null>(null);
+  const [partnerOrderReceipt, setPartnerOrderReceipt] = useState<{
+    id: string;
+    codigoEntrega: string;
+    status: string;
+    total: number;
+    formaPagamento: string;
+    clienteNome: string;
+    enderecoResumo: string;
+    itens: Array<{ nome: string; quantidade: number; subtotal: number }>;
+  } | null>(null);
 
   // Identificação & Rastreio / Área Minha Conta (login rápido por telefone, isolado por empresa)
   const [lookupPhoneInput, setLookupPhoneInput] = useState('');
@@ -496,7 +521,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setDeliveryFees([]);
     setBuiltPizzas([]);
     setPizzaBuilderProduct(null);
+    setPizzaBuilderFlavorSeed(null);
     setShowBuiltPizzasDrawer(false);
+    setPartnerPizzaWs(null);
+    setPartnerOrderReceipt(null);
 
     // 1. Só executa a busca se slug && slug.trim().length > 0 (evita erro "query: Too small")
     if (!cleanSlug) {
@@ -679,6 +707,24 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           setTaxaLabel('taxa padrão');
           setBannerError(false);
           setLogoError(false);
+          if (partner.tipo_preview === 'pizzaria') {
+            const localPizzaWs = readPartnerWorkspace(partner.id, {
+              nome: partner.nome,
+              slug: partner.slug,
+              descricao: partner.descricao_curta,
+              tipo: 'pizzaria',
+            });
+            setPartnerPizzaWs(localPizzaWs);
+            void fetchRemotePartnerPizzaCatalog(partner.id, {
+              nome: partner.nome,
+              slug: partner.slug,
+              descricao: partner.descricao_curta,
+            }).then((syncedWs) => {
+              if (active) setPartnerPizzaWs(syncedWs);
+            });
+          } else {
+            setPartnerPizzaWs(null);
+          }
           if (!prodsRes.ok && prodsRes.error) {
             setLoadError(prodsRes.error);
           }
@@ -705,6 +751,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       active = false;
     };
   }, [sellerSlug, isResellerMode, empresaSlug, demoStore]);
+
+  // Mantém sabores/tamanhos/bordas sincronizados se o parceiro editar no painel
+  useEffect(() => {
+    if (!isPizzariaPartner || !resolvedPartner?.id) return;
+    return subscribePartnerWorkspace((changedId) => {
+      if (!changedId || changedId === resolvedPartner.id) {
+        setPartnerPizzaWs(
+          readPartnerWorkspace(resolvedPartner.id, {
+            nome: resolvedPartner.nome,
+            slug: resolvedPartner.slug,
+            descricao: resolvedPartner.descricao_curta,
+            tipo: 'pizzaria',
+          })
+        );
+      }
+    });
+  }, [isPizzariaPartner, resolvedPartner?.id, resolvedPartner?.nome, resolvedPartner?.slug, resolvedPartner?.descricao_curta]);
 
   const applyCustomerAccountToForm = (
     account: CustomerAccount,
@@ -1180,7 +1243,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setQuantities({});
     setBuiltPizzas([]);
     setPizzaBuilderProduct(null);
+    setPizzaBuilderFlavorSeed(null);
     setShowBuiltPizzasDrawer(false);
+    setPartnerOrderReceipt(null);
     setIsCheckoutOpen(false);
     setIsTrackerOpen(false);
     setTrackingTokenParam(null);
@@ -1459,6 +1524,102 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }));
   }, [isPizzariaPartner, products]);
 
+  // Seções agrupadas para a vitrine principal de qualquer parceiro `pizzaria`:
+  // 1. Pizzas Tradicionais -> 2. Pizzas Especiais -> 3. Pizzas Premium (+ customizadas)
+  const pizzariaCatalogSections = useMemo(() => {
+    if (!isPizzariaPartner || !resolvedPartner) return [];
+    const ws =
+      partnerPizzaWs ||
+      readPartnerWorkspace(resolvedPartner.id, {
+        nome: resolvedPartner.nome,
+        slug: resolvedPartner.slug,
+        descricao: resolvedPartner.descricao_curta,
+        tipo: 'pizzaria',
+      });
+    const activeTamanhos = (ws.pizza_tamanhos || []).filter((t) => t.ativo);
+    const mergedSabores: PizzaSabor[] = (ws.pizza_sabores || [])
+      .filter((s) => s.ativo)
+      .map((s) => ({
+        ...s,
+        categoria: normalizePizzaCategoryName(s.categoria),
+      }));
+
+    // Inclui também produtos do catálogo real que ainda não estejam na lista de sabores
+    products.filter(isPizzaMenuProduct).forEach((p) => {
+      const pName = String(p.nome || '').trim();
+      if (!pName) return;
+      const exists = mergedSabores.some(
+        (s) =>
+          s.id === p.id ||
+          s.nome.trim().toLowerCase() === pName.toLowerCase()
+      );
+      if (!exists) {
+        mergedSabores.push({
+          id: p.id,
+          parceiro_id: resolvedPartner.id,
+          nome: pName,
+          descricao: String((p as { descricao?: string | null }).descricao || p.variacao || '').trim(),
+          categoria: normalizePizzaCategoryName(
+            String((p as { categoria?: string | null }).categoria || 'Tradicional')
+          ),
+          preco_adicional: 0,
+          ativo: true,
+        });
+      }
+    });
+
+    const q = searchQuery.trim().toLowerCase();
+    const visibleSabores = q
+      ? mergedSabores.filter(
+          (s) =>
+            s.nome.toLowerCase().includes(q) ||
+            s.descricao.toLowerCase().includes(q) ||
+            s.categoria.toLowerCase().includes(q)
+        )
+      : mergedSabores;
+
+    const order = ['Tradicional', 'Especial', 'Premium'];
+    const map = new Map<string, PizzaSabor[]>();
+    order.forEach((c) => map.set(c, []));
+    (ws.pizza_categorias || []).forEach((c) => {
+      const norm = normalizePizzaCategoryName(c);
+      if (!map.has(norm)) map.set(norm, []);
+    });
+    visibleSabores.forEach((s) => {
+      const cat = normalizePizzaCategoryName(s.categoria);
+      if (!map.has(cat)) map.set(cat, []);
+      map.get(cat)!.push(s);
+    });
+
+    const labelFor = (cat: string) => {
+      const norm = normalizePizzaCategoryName(cat);
+      if (norm === 'Tradicional') return 'Pizzas Tradicionais';
+      if (norm === 'Especial') return 'Pizzas Especiais';
+      if (norm === 'Premium') return 'Pizzas Premium';
+      return `Pizzas ${norm}`;
+    };
+
+    return Array.from(map.entries())
+      .filter(([, items]) => items.length > 0)
+      .map(([categoria, items]) => {
+        const prices = activeTamanhos
+          .map((t) => getPizzaPriceForCategory(t, categoria))
+          .filter((v) => v > 0);
+        const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+        return {
+          categoria,
+          titulo: labelFor(categoria),
+          minPrice,
+          items,
+        };
+      });
+  }, [isPizzariaPartner, resolvedPartner, partnerPizzaWs, products, searchQuery]);
+
+  const nonPizzaProducts = useMemo(() => {
+    if (!isPizzariaPartner) return [];
+    return filteredProducts.filter((p) => !isPizzaMenuProduct(p));
+  }, [isPizzariaPartner, filteredProducts]);
+
   const builtPizzaSelectedItems = useMemo<
     Array<{ produto: Produto; quantidade: number }>
   >(() => {
@@ -1592,6 +1753,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       return [...prev, { key: signature, quantidade: 1, selection }];
     });
     setPizzaBuilderProduct(null);
+    setPizzaBuilderFlavorSeed(null);
     toast.success(`Pizza adicionada: ${formatBRL(selection.preco_total)}`);
   };
 
@@ -1680,12 +1842,120 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
     setSubmitting(true);
     try {
-      if (isPartnerStore) {
-        setSubmitError({
-          message:
-            'Esta loja parceira está com o catálogo em modo de visualização. Nenhum pedido foi enviado para outra empresa.',
+      if (isPartnerStore && resolvedPartner) {
+        const partnerFee = Math.max(0, Number(resolvedPartner.taxa_entrega_padrao) || 0);
+        setTaxaEntrega(partnerFee);
+        const enderecoResumo = [
+          [endereco.trim(), semNumero ? 'S/N' : numero.trim()].filter(Boolean).join(', '),
+          complemento.trim() ? `Comp: ${complemento.trim()}` : '',
+          bairro.trim(),
+          [cidade.trim(), finalUf].filter(Boolean).join(' - '),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+        const partnerItens = selectedItems.map((it) => {
+          const isBuilt = it.produto.id.startsWith(PIZZA_CART_PREFIX);
+          const unitPrice = Number(it.produto.preco_venda) || 0;
+          const matchedBuilt = isBuilt
+            ? builtPizzas.find((bp) => `${PIZZA_CART_PREFIX}${bp.key}` === it.produto.id)
+            : null;
+          return {
+            produto_id: isBuilt ? null : it.produto.id,
+            nome: it.produto.nome,
+            quantidade: it.quantidade,
+            preco_unitario: Number(unitPrice.toFixed(2)),
+            subtotal: Number((unitPrice * it.quantidade).toFixed(2)),
+            detalhes: matchedBuilt
+              ? {
+                  tamanho: matchedBuilt.selection.tamanho.nome,
+                  fatias: matchedBuilt.selection.tamanho.fatias,
+                  sabores: matchedBuilt.selection.sabores.map((s) => s.nome),
+                  borda: matchedBuilt.selection.borda.nome,
+                  exclusoes: matchedBuilt.selection.exclusoes,
+                  observacoes: matchedBuilt.selection.observacoes,
+                }
+              : null,
+          };
         });
-        toast.error('Pedidos online desta loja parceira ainda não estão habilitados.');
+
+        const finalSubtotal = Number(subtotal.toFixed(2));
+        const finalTotal = Number((finalSubtotal + partnerFee).toFixed(2));
+
+        // Envio REAL isolado em parceiro_portal via RPC portal_criar_pedido_parceiro (status em_analise)
+        const rpcRes = await portalCriarPedidoParceiro({
+          parceiro_id: resolvedPartner.id,
+          cliente_nome: nome.trim(),
+          cliente_telefone: normalizedPhone,
+          endereco_resumo: enderecoResumo,
+          itens: partnerItens,
+          forma_pagamento: formaPagamento,
+          subtotal: finalSubtotal,
+          taxa_entrega: partnerFee,
+          total: finalTotal,
+        });
+
+        if (!rpcRes.ok || !rpcRes.data) {
+          const errMsg =
+            rpcRes.error || 'Não foi possível enviar o pedido para a loja parceira.';
+          setSubmitError({ message: errMsg });
+          toast.error(errMsg);
+          return;
+        }
+
+        // Espelha na fila local de produção do parceiro (estritamente isolado por parceiro_id)
+        try {
+          createDemoOrder({
+            empresaId: resolvedPartner.id,
+            empresaSlug: resolvedPartner.slug,
+            empresaNome: resolvedPartner.nome,
+            clienteId: null,
+            clienteNome: nome.trim(),
+            clienteTelefone: normalizedPhone,
+            endereco: endereco.trim(),
+            numero: semNumero ? 'S/N' : numero.trim(),
+            bairro: bairro.trim(),
+            cidade: cidade.trim(),
+            estado: finalUf,
+            formaPagamento,
+            canal: 'portal',
+            itens: partnerItens.map((pi, idx) => ({
+              produto_id: pi.produto_id || `pizza-${Date.now()}-${idx}`,
+              nome: pi.nome,
+              quantidade: pi.quantidade,
+              preco_unitario: pi.preco_unitario,
+              subtotal: pi.subtotal,
+            })),
+            taxaEntrega: partnerFee,
+            observacoes: observacaoCliente.trim() || null,
+          });
+        } catch {
+          // espelhamento local é auxiliar; o pedido oficial já está salvo no Supabase via RPC
+        }
+
+        saveStorefrontPhone(empresaSlug, normalizedPhone);
+        setIdentifiedPhone(normalizedPhone);
+        setLookupPhoneInput(formatBrazilianWhatsAppMask(normalizedPhone));
+        setPartnerOrderReceipt({
+          id: rpcRes.data.id,
+          codigoEntrega: rpcRes.data.codigo_entrega,
+          status: rpcRes.data.status || 'em_analise',
+          total: finalTotal,
+          formaPagamento,
+          clienteNome: nome.trim(),
+          enderecoResumo,
+          itens: partnerItens.map((it) => ({
+            nome: it.nome,
+            quantidade: it.quantidade,
+            subtotal: it.subtotal,
+          })),
+        });
+        setQuantities({});
+        setBuiltPizzas([]);
+        setShowBuiltPizzasDrawer(false);
+        setIsCheckoutOpen(false);
+        toast.success(`Pedido enviado! Código de entrega: #${rpcRes.data.codigo_entrega}`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
 
@@ -2655,7 +2925,246 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 </div>
               )}
 
-              {filteredProducts.length === 0 ? (
+              {isPizzariaPartner ? (
+                <div className="space-y-5">
+                  {pizzariaCatalogSections.length === 0 && nonPizzaProducts.length === 0 ? (
+                    <div className="bg-white border border-[#E7E2D8] rounded-3xl p-8 text-center space-y-2 shadow-xs">
+                      <Pizza className="w-8 h-8 text-[#C2410C] mx-auto" />
+                      <p className="text-base font-extrabold text-[#1C211E]">
+                        Nenhum sabor encontrado
+                      </p>
+                      <p className="text-xs text-[#5C645E]">
+                        Limpe a busca para visualizar todo o cardápio.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {pizzariaCatalogSections.map((section) => (
+                        <section key={section.categoria} className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E7E2D8]">
+                            <h2 className="text-sm sm:text-base font-extrabold text-[#1C211E] flex items-center gap-1.5">
+                              <Pizza className="w-4 h-4 shrink-0" style={{ color: storePrimary }} />
+                              <span>{section.titulo}</span>
+                            </h2>
+                            {section.minPrice > 0 && (
+                              <span className="text-[11px] font-bold text-[#15803D] tabular-nums shrink-0">
+                                a partir de {formatBRL(section.minPrice)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {section.items.map((sabor) => {
+                              const flavorInCartCount = builtPizzas.reduce((sum, bp) => {
+                                const targetName = sabor.nome.trim().toLowerCase();
+                                const matched = bp.selection.sabores.some(
+                                  (s) =>
+                                    s.id === sabor.id ||
+                                    s.nome.trim().toLowerCase() === targetName
+                                );
+                                return matched ? sum + bp.quantidade : sum;
+                              }, 0);
+
+                              const matchingProd = products.find(
+                                (p) =>
+                                  p.id === sabor.id ||
+                                  p.nome.trim().toLowerCase() ===
+                                    sabor.nome.trim().toLowerCase()
+                              );
+                              const hasPhoto =
+                                Boolean(matchingProd?.imagem_url) &&
+                                !productImgErrors[matchingProd!.id];
+
+                              return (
+                                <article
+                                  key={sabor.id}
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-label={`Montar pizza com sabor ${sabor.nome}`}
+                                  onClick={() => {
+                                    setPizzaBuilderFlavorSeed({
+                                      id: sabor.id,
+                                      nome: sabor.nome,
+                                    });
+                                    setPizzaBuilderProduct(matchingProd || null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setPizzaBuilderFlavorSeed({
+                                        id: sabor.id,
+                                        nome: sabor.nome,
+                                      });
+                                      setPizzaBuilderProduct(matchingProd || null);
+                                    }
+                                  }}
+                                  className={`bg-white rounded-2xl p-3.5 border transition-all duration-150 flex items-center gap-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.04)] cursor-pointer hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(15,23,42,0.07)] active:scale-[0.99] ${
+                                    flavorInCartCount > 0
+                                      ? 'border-[#166534] ring-1 ring-[#166534]/20'
+                                      : 'border-[#E7E2D8]'
+                                  }`}
+                                >
+                                  <div className="w-[76px] h-[76px] sm:w-[88px] sm:h-[88px] rounded-xl overflow-hidden shrink-0 bg-[#FFF7ED] border border-orange-100 flex items-center justify-center">
+                                    {hasPhoto ? (
+                                      <img
+                                        src={matchingProd!.imagem_url!}
+                                        alt={sabor.nome}
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                        onError={() =>
+                                          setProductImgErrors((prev) => ({
+                                            ...prev,
+                                            [matchingProd!.id]: true,
+                                          }))
+                                        }
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <Pizza
+                                        className="w-8 h-8 opacity-80"
+                                        style={{ color: storePrimary }}
+                                      />
+                                    )}
+                                  </div>
+
+                                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                                    <div className="space-y-0.5">
+                                      <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#9A3412]">
+                                        {section.categoria}
+                                      </span>
+                                      <h3 className="text-[15px] sm:text-base font-bold text-[#1C211E] leading-snug line-clamp-1">
+                                        {sabor.nome}
+                                      </h3>
+                                      <p className="text-xs text-[#5C645E] leading-snug line-clamp-2">
+                                        {sabor.descricao || 'Toque para escolher tamanho, borda e sabores.'}
+                                      </p>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-sm font-extrabold tabular-nums text-[#15803D]">
+                                        {section.minPrice > 0
+                                          ? `A partir de ${formatBRL(section.minPrice)}`
+                                          : 'Montar pizza'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setPizzaBuilderFlavorSeed({
+                                            id: sabor.id,
+                                            nome: sabor.nome,
+                                          });
+                                          setPizzaBuilderProduct(matchingProd || null);
+                                        }}
+                                        className="h-8 px-3 rounded-full text-white text-xs font-extrabold inline-flex items-center gap-1 shadow-xs cursor-pointer hover:opacity-95 shrink-0"
+                                        style={{ backgroundColor: storePrimary }}
+                                      >
+                                        <Pizza className="w-3.5 h-3.5" />
+                                        <span>
+                                          {flavorInCartCount > 0
+                                            ? `Montar · ${flavorInCartCount}`
+                                            : 'Montar'}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      ))}
+
+                      {nonPizzaProducts.length > 0 && (
+                        <section className="space-y-2.5 pt-2">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E7E2D8]">
+                            <h2 className="text-sm sm:text-base font-extrabold text-[#1C211E] flex items-center gap-1.5">
+                              <Package className="w-4 h-4 shrink-0" style={{ color: storePrimary }} />
+                              <span>Bebidas & Outros</span>
+                            </h2>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            {nonPizzaProducts.map((p) => {
+                              const qty = quantities[p.id] || 0;
+                              const maxStock = getProductAvailableStock(p, allProducts);
+                              const hasPhoto = Boolean(p.imagem_url) && !productImgErrors[p.id];
+                              return (
+                                <article
+                                  key={p.id}
+                                  className={`bg-white rounded-2xl p-3.5 border transition-all duration-150 flex items-stretch gap-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.04)] ${
+                                    qty > 0
+                                      ? 'border-[#166534] ring-1 ring-[#166534]/20'
+                                      : 'border-[#E7E2D8]'
+                                  }`}
+                                >
+                                  <div className="w-[84px] h-[84px] rounded-xl overflow-hidden shrink-0 bg-[#F3F2EE] flex items-center justify-center">
+                                    {hasPhoto ? (
+                                      <img
+                                        src={p.imagem_url!}
+                                        alt={p.nome}
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                        onError={() =>
+                                          setProductImgErrors((prev) => ({
+                                            ...prev,
+                                            [p.id]: true,
+                                          }))
+                                        }
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <Package className="w-6 h-6 text-[#787F7A]" />
+                                    )}
+                                  </div>
+                                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                                    <div>
+                                      <h3 className="text-sm font-bold text-[#1C211E] line-clamp-2">
+                                        {p.nome}
+                                      </h3>
+                                      <p className="text-xs text-[#5C645E] line-clamp-1">
+                                        {(p as { descricao?: string | null }).descricao || p.variacao || 'Disponível'}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-base font-extrabold tabular-nums text-[#15803D]">
+                                        {formatBRL(p.preco_venda)}
+                                      </span>
+                                      <div className="inline-flex items-center h-8 bg-[#F6F5F2] border border-[#E2DDD3] rounded-full p-0.5 gap-0.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => updateQty(p, -1)}
+                                          disabled={qty <= 0}
+                                          className="w-7 h-7 rounded-full flex items-center justify-center text-[#1C211E] hover:bg-white disabled:opacity-35 cursor-pointer"
+                                        >
+                                          <Minus className="w-3 h-3" />
+                                        </button>
+                                        <span className="w-5 text-center tabular-nums text-xs font-extrabold text-[#1C211E]">
+                                          {qty}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => updateQty(p, 1)}
+                                          disabled={qty >= maxStock}
+                                          className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-35 ${
+                                            qty > 0 ? 'text-white' : 'text-[#1C211E] hover:bg-white'
+                                          }`}
+                                          style={qty > 0 ? { backgroundColor: storePrimary } : undefined}
+                                        >
+                                          <Plus className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : filteredProducts.length === 0 ? (
                 <div className="bg-white border border-[#E7E2D8] rounded-3xl p-8 sm:p-10 text-center space-y-3 shadow-xs">
                   <div
                     className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto text-white"
@@ -3405,16 +3914,85 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
             {isPizzariaPartner && resolvedPartner && (
               <PizzaBuilderModal
-                open={Boolean(pizzaBuilderProduct)}
+                open={Boolean(pizzaBuilderFlavorSeed || pizzaBuilderProduct)}
                 parceiroId={resolvedPartner.id}
                 parceiroNome={resolvedPartner.nome}
-                initialFlavorId={pizzaBuilderProduct?.id || null}
-                initialFlavorName={pizzaBuilderProduct?.nome || null}
+                permiteBorda={resolvedPartner.config_preview?.permite_borda ?? true}
+                permiteMeioAMeio={resolvedPartner.config_preview?.permite_meio_a_meio ?? true}
+                initialFlavorId={pizzaBuilderFlavorSeed?.id || pizzaBuilderProduct?.id || null}
+                initialFlavorName={pizzaBuilderFlavorSeed?.nome || pizzaBuilderProduct?.nome || null}
                 externalFlavors={externalPizzaFlavors}
                 confirmLabel="Adicionar ao carrinho"
-                onClose={() => setPizzaBuilderProduct(null)}
+                onClose={() => {
+                  setPizzaBuilderFlavorSeed(null);
+                  setPizzaBuilderProduct(null);
+                }}
                 onConfirm={handleConfirmBuiltPizza}
               />
+            )}
+
+            {/* Modal de confirmação real do pedido do parceiro (com código de entrega) */}
+            {partnerOrderReceipt && (
+              <div
+                className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Pedido enviado com sucesso"
+              >
+                <div className="w-full max-w-md bg-white rounded-3xl border border-[#EAE5DC] shadow-2xl p-6 space-y-4">
+                  <div className="text-center space-y-2">
+                    <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                      <CheckCircle2 className="w-7 h-7" />
+                    </div>
+                    <h2 className="text-lg font-extrabold text-[#1C211E]">
+                      Pedido recebido!
+                    </h2>
+                    <p className="text-xs text-[#5C645E]">
+                      Seu pedido foi enviado para <strong>{resolvedPartner?.nome || storeDisplayName}</strong> com status <strong>Em análise</strong>.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 text-center space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                      Código de entrega
+                    </p>
+                    <p className="text-2xl font-black text-emerald-950 font-mono tracking-wider tabular-nums">
+                      #{partnerOrderReceipt.codigoEntrega}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#FAF8F5] border border-[#EAE5DC] p-3.5 space-y-2 text-xs">
+                    <p className="font-bold text-[#1C211E]">
+                      {partnerOrderReceipt.clienteNome}
+                    </p>
+                    <p className="text-[#5C645E]">{partnerOrderReceipt.enderecoResumo}</p>
+                    <div className="pt-1.5 border-t border-[#EAE5DC] space-y-1">
+                      {partnerOrderReceipt.itens.map((it, idx) => (
+                        <div key={idx} className="flex justify-between gap-2">
+                          <span className="text-[#334155]">
+                            {it.quantidade}x {it.nome}
+                          </span>
+                          <span className="font-bold text-[#1C211E] tabular-nums shrink-0">
+                            {formatBRL(it.subtotal)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="pt-1.5 border-t border-[#EAE5DC] flex justify-between font-extrabold text-sm text-[#15803D]">
+                      <span>Total ({partnerOrderReceipt.formaPagamento.toUpperCase()})</span>
+                      <span className="tabular-nums">{formatBRL(partnerOrderReceipt.total)}</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPartnerOrderReceipt(null)}
+                    className="w-full h-11 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-sm cursor-pointer"
+                  >
+                    Voltar para a loja
+                  </button>
+                </div>
+              </div>
             )}
           </>
         )}

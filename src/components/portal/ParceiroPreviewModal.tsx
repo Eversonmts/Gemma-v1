@@ -667,6 +667,8 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
         open={isPizzaBuilderOpen}
         parceiroId={parceiro.id}
         parceiroNome={partnerName}
+        permiteBorda={parceiro.config_preview?.permite_borda ?? true}
+        permiteMeioAMeio={parceiro.config_preview?.permite_meio_a_meio ?? true}
         allowAdminCreate={false}
         confirmLabel="Confirmar montagem"
         onClose={() => setIsPizzaBuilderOpen(false)}
