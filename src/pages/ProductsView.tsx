@@ -1343,7 +1343,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </label>
             <input
               type="text"
-              placeholder="Ex: 4 galinhas caipiras legítimas limpas, prontas para preparo"
+              placeholder="Kit com 04 Galinhas Caipiras abatidas e limpas, prontas para o preparo."
               value={variacao}
               onChange={(e) => setVariacao(e.target.value)}
               className="w-full h-9 px-3 bg-surface-2 border border-border rounded-lg text-base sm:text-sm text-ink outline-none focus:border-primary"

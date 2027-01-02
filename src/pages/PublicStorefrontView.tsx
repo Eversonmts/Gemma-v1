@@ -43,6 +43,7 @@ import {
   calcularTaxaEntregaRPC,
   DeliveryFeeOrigin,
   getServedCitiesFromTaxas,
+  normalizeKitDisplayDescription,
   TaxaEntregaBairro,
 } from '../lib/publicChatApi';
 import {
@@ -85,6 +86,7 @@ import {
   CheckoutSavedAddress,
   isAddressComplete,
   persistCheckoutAddress,
+  readCheckoutAddressLocal,
   resolvePreferredSavedCheckoutAddress,
   saveCheckoutAddressLocal,
 } from '../lib/checkoutAddressStorage';
@@ -98,6 +100,7 @@ import {
   CustomerAddress,
   CustomerOrder,
   fetchClientAddressFromStoreRpc,
+  fetchClientByPhoneFromStoreRpc,
   fetchCustomerAccount,
   fetchCustomerOrders,
   getCustomerInitials,
@@ -837,8 +840,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       const currentCities = getServedCitiesFromTaxas(deliveryFees);
       const matchedCity = matchServedCityOption(addr.cidade, currentCities);
       const resolvedCity = matchedCity || addr.cidade || '';
-      if (addr.nome) setNome(addr.nome);
-      if (addr.telefone) setTelefone(formatBrazilianWhatsAppMask(addr.telefone));
+      setNome(addr.nome || '');
+      setTelefone(addr.telefone ? formatBrazilianWhatsAppMask(addr.telefone) : '');
       setEndereco(addr.rua || '');
       setSemNumero(Boolean(addr.sem_numero));
       setNumero(addr.sem_numero ? '' : addr.numero || '');
@@ -848,10 +851,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         setCidade(resolvedCity);
         setEstado(addr.estado || inferUfFromCity(resolvedCity) || '');
         setIsOtherCity(false);
+      } else {
+        setCidade('');
+        setEstado('');
       }
-      if (addr.cep) setCep(formatCepMask(addr.cep));
+      setCep(addr.cep ? formatCepMask(addr.cep) : '');
       setPontoReferencia(addr.referencia || '');
-      if (addr.observacoes !== undefined) setObservacaoCliente(addr.observacoes || '');
+      setObservacaoCliente(addr.observacoes || '');
     },
     [deliveryFees]
   );
@@ -2383,11 +2389,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     ).trim();
                     const unitBadge = isKit ? `Kit ${kitQty}un` : categoryLabel;
                     const description =
-                      p.variacao?.trim() ||
-                      String((p as { descricao?: string | null }).descricao || '').trim() ||
-                      (isKit
-                        ? `Conjunto com ${kitQty} unidades selecionadas.`
-                        : 'Disponível para pedido online.');
+                      normalizeKitDisplayDescription({
+                        nome: p.nome,
+                        variacao: p.variacao,
+                        descricao: (p as { descricao?: string | null }).descricao,
+                        tipo_produto: p.tipo_produto,
+                        quantidade_por_kit: p.quantidade_por_kit,
+                      }) || 'Disponível para pedido online.';
 
                     return (
                       <article
@@ -2619,10 +2627,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           account: customerAccount,
                           telefone: identifiedPhone || telefone,
                         });
-                        if (preferred) setSavedCheckoutAddress(preferred);
+                        if (preferred) {
+                          setSavedCheckoutAddress(preferred);
+                          if (isAddressComplete(preferred)) {
+                            applySavedCheckoutAddressToState(preferred);
+                          }
+                        }
                       }
-                      // Abre o checkout guiado em 8 etapas (P1)
-                      setIsCheckoutAddressEditing(true);
+                      // Fluxo de 3 cliques: com endereço salvo completo, abre direto no Resumo Final
+                      setIsCheckoutAddressEditing(false);
                       setIsCheckoutOpen(true);
                     }}
                     className="h-11 px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-sm inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0"
@@ -2799,7 +2812,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               </div>
             )}
 
-            {/* CHECKOUT GUIADO EM 8 ETAPAS (P1 + P2 + P3) */}
+            {/* Checkout rápido: 3 cliques com endereço salvo ou modo conversa leve */}
             <StorefrontCheckoutWizard
               open={isCheckoutOpen}
               onClose={() => setIsCheckoutOpen(false)}
@@ -2839,6 +2852,83 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               onApplySavedAddress={(addr) => {
                 applySavedCheckoutAddressToState(addr);
                 setSavedCheckoutAddress(addr);
+              }}
+              onLookupClientByPhone={async (phoneDigits) => {
+                const normTarget = normalizeBrazilianWhatsApp(phoneDigits);
+                if (normTarget.length < 10) return null;
+
+                // 1) Conta autenticada apenas se o telefone bater exatamente
+                if (
+                  customerAccount &&
+                  normalizeBrazilianWhatsApp(customerAccount.telefone || '') === normTarget
+                ) {
+                  const primary =
+                    (customerAccount.enderecos || []).find((a) => a.principal) ??
+                    (customerAccount.enderecos || [])[0] ??
+                    null;
+                  if (primary) {
+                    const parsed = parseConcatenatedAddress({
+                      endereco: primary.endereco,
+                      numero: primary.numero,
+                      bairro: primary.bairro,
+                      cidade: primary.cidade,
+                      estado: primary.estado,
+                    });
+                    const rawNum = String(parsed.numero || primary.numero || '').trim();
+                    const isSN = /^s\/?n\.?$/i.test(rawNum) || /^sem\s*n[uú]mero$/i.test(rawNum);
+                    return {
+                      nome: String(customerAccount.nome || '').trim(),
+                      telefone: normTarget,
+                      cidade: matchServedCityOption(parsed.cidade || primary.cidade, servedCities) || parsed.cidade || primary.cidade || '',
+                      rua: parsed.endereco || primary.endereco || '',
+                      numero: isSN ? '' : rawNum,
+                      sem_numero: isSN,
+                      complemento: String(primary.complemento || '').trim(),
+                      bairro: parsed.bairro || primary.bairro || '',
+                      referencia: String(primary.ponto_referencia || '').trim(),
+                      cep: primary.cep || undefined,
+                      estado: parsed.estado || primary.estado || undefined,
+                      observacoes: primary.observacoes || undefined,
+                      atualizado_em: new Date().toISOString(),
+                    };
+                  }
+                }
+
+                // 2) Banco da loja (isolado por empresa_slug + telefone)
+                if (empresaSlug && !demoStore) {
+                  const remote = await fetchClientByPhoneFromStoreRpc(empresaSlug, normTarget);
+                  if (remote) {
+                    const matchedCity = matchServedCityOption(remote.cidade, servedCities);
+                    const fromDb: CheckoutSavedAddress = {
+                      nome: remote.nome,
+                      telefone: remote.telefone,
+                      cidade: matchedCity || remote.cidade,
+                      rua: remote.endereco,
+                      numero: remote.numero,
+                      sem_numero: remote.sem_numero,
+                      complemento: remote.complemento,
+                      bairro: remote.bairro,
+                      referencia: '',
+                      estado: remote.estado || undefined,
+                      observacoes: remote.observacoes || undefined,
+                      atualizado_em: new Date().toISOString(),
+                    };
+                    if (empresaId && isAddressComplete(fromDb)) {
+                      saveCheckoutAddressLocal({ empresaId, address: fromDb });
+                    }
+                    return fromDb;
+                  }
+                }
+
+                // 3) Histórico local estritamente deste telefone nesta loja
+                if (empresaId) {
+                  return readCheckoutAddressLocal({
+                    empresaId,
+                    telefone: normTarget,
+                    strictByPhone: true,
+                  });
+                }
+                return null;
               }}
               selectedItems={selectedItems}
               allProducts={allProducts}

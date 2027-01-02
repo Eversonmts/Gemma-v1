@@ -151,6 +151,48 @@ export function sanitizeMediaUrl(url?: string | null): string | null {
   return isSafeMediaUrl(clean) ? clean : null;
 }
 
+export const KIT_04_GALINHAS_DESCRIPTION =
+  'Kit com 04 Galinhas Caipiras abatidas e limpas, prontas para o preparo.';
+
+export function normalizeKitDisplayDescription(input: {
+  nome?: string | null;
+  variacao?: string | null;
+  descricao?: string | null;
+  tipo_produto?: string | null;
+  quantidade_por_kit?: number | null;
+}): string {
+  const nomeLower = String(input.nome || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const rawDesc =
+    String(input.variacao || '').trim() ||
+    String(input.descricao || '').trim();
+  const descLower = rawDesc
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  const isKit4Galinhas =
+    (nomeLower.includes('galinha') &&
+      nomeLower.includes('caipira') &&
+      (/\b0?4\b/.test(nomeLower) || Number(input.quantidade_por_kit) === 4)) ||
+    (descLower.includes('galinha') &&
+      descLower.includes('caipira') &&
+      /\b0?4\b/.test(descLower));
+
+  if (isKit4Galinhas) {
+    return KIT_04_GALINHAS_DESCRIPTION;
+  }
+
+  if (rawDesc) return rawDesc;
+  if (input.tipo_produto === 'kit') {
+    const qty = Math.max(1, Number(input.quantidade_por_kit) || 1);
+    return `Kit com ${String(qty).padStart(2, '0')} unidades selecionadas.`;
+  }
+  return '';
+}
+
 export interface PublicChatOrderPayload {
   empresa_id?: string | null;
   empresa_slug?: string | null;

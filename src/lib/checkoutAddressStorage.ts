@@ -136,14 +136,48 @@ export function saveCheckoutAddressLocal(opts: {
   }
 }
 
+export function formatCompactAddressSummary(
+  addr: Partial<CheckoutSavedAddress> | null | undefined
+): string {
+  if (!addr) return '';
+  const rua = String(addr.rua || '').trim();
+  const numero = addr.sem_numero ? 'S/N' : String(addr.numero || '').trim();
+  const bairro = String(addr.bairro || '').trim();
+  const cidade = String(addr.cidade || '').trim();
+  const streetPart = [rua, numero].filter(Boolean).join(', ');
+  const placePart = [bairro, cidade].filter(Boolean).join(', ');
+  return [streetPart, placePart].filter(Boolean).join(' · ');
+}
+
 export function readCheckoutAddressLocal(opts: {
   empresaId?: string | null;
   telefone?: string | null;
   userId?: string | null;
+  strictByPhone?: boolean;
 }): CheckoutSavedAddress | null {
   if (typeof window === 'undefined') return null;
   const empresaId = String(opts.empresaId || '').trim();
   if (!empresaId) return null;
+
+  const phoneDigits = normalizeCheckoutPhoneDigits(opts.telefone);
+  if (opts.strictByPhone) {
+    if (phoneDigits.length < 10) return null;
+    try {
+      const strictKey = `${KEY_PREFIX}${empresaId}:${phoneDigits}`;
+      const raw = window.localStorage.getItem(strictKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<CheckoutSavedAddress>;
+      if (parsed && typeof parsed === 'object') {
+        const sanitized = sanitizeAddressPayload(parsed);
+        if (normalizeCheckoutPhoneDigits(sanitized.telefone) === phoneDigits) {
+          return sanitized;
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
 
   const candidates: string[] = [];
   const primaryKey = buildCheckoutAddressStorageKey({

@@ -46,6 +46,7 @@ import {
   fetchPublicChatContext,
   fetchServerGeminiStatus,
   getServedCitiesFromTaxas,
+  normalizeKitDisplayDescription,
   PublicChatCreatedOrderResult,
   resolveDeliveryFeeForBairro,
   sanitizeMediaUrl,
@@ -54,6 +55,7 @@ import {
 } from '../lib/publicChatApi';
 import {
   CustomerAddress,
+  fetchClientByPhoneFromStoreRpc,
   fetchCustomerAccount,
   matchServedCityOption,
   mergeCustomerAddresses,
@@ -62,6 +64,13 @@ import {
   readScopedCustomerAddresses,
   resolveCustomerAddressKey,
 } from '../lib/customerAccountApi';
+import {
+  CheckoutSavedAddress,
+  formatCompactAddressSummary,
+  isAddressComplete,
+  readCheckoutAddressLocal,
+  saveCheckoutAddressLocal,
+} from '../lib/checkoutAddressStorage';
 import { criarPedidoUnificado } from '../services/orderService';
 import { getActiveEmpresaSlug } from '../lib/empresaTenant';
 import { ensureOrderTrackingToken } from '../lib/orderTrackingLink';
@@ -102,30 +111,14 @@ interface ConfirmedOrderSummaryCard {
 }
 
 type GuidedStep =
-  | 'nome'
   | 'telefone'
+  | 'nome'
   | 'produto'
-  | 'rua'
-  | 'numero'
+  | 'cidade_rua_numero'
   | 'complemento'
-  | 'bairro_cidade'
+  | 'bairro_pagamento'
   | 'revisao'
   | 'concluido';
-
-const GUIDED_STEPPER_ITEMS: Array<{
-  key: GuidedStep;
-  label: string;
-  num: number;
-}> = [
-  { key: 'nome', label: 'Nome', num: 1 },
-  { key: 'telefone', label: 'Telefone', num: 2 },
-  { key: 'produto', label: 'Produto', num: 3 },
-  { key: 'rua', label: 'Rua', num: 4 },
-  { key: 'numero', label: 'Número', num: 5 },
-  { key: 'complemento', label: 'Compl.', num: 6 },
-  { key: 'bairro_cidade', label: 'Bairro', num: 7 },
-  { key: 'revisao', label: 'Confirmar', num: 8 },
-];
 
 function splitStreetAndNumber(raw: string): {
   street: string;
@@ -146,7 +139,7 @@ function splitStreetAndNumber(raw: string): {
 }
 
 const GUIDED_WELCOME_MESSAGE =
-  'Oi, tudo bem? 😊 Como você está? Para começar seu atendimento, qual é o seu nome?';
+  'Olá! Para começar rapidinho, qual é o seu WhatsApp com DDD? Se você já pediu aqui, eu puxo seu endereço automaticamente.';
 
 const PAYMENT_LABELS: Record<string, string> = {
   pix: 'Pix',
@@ -293,8 +286,8 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [inputText, setInputText] = useState('');
   const [sendingAi, setSendingAi] = useState(false);
 
-  // Guided Interactive Flow State (sequencial: nome -> telefone -> produto -> rua -> numero -> complemento -> bairro_cidade -> revisao -> concluido)
-  const [guidedStep, setGuidedStep] = useState<GuidedStep>('nome');
+  // Fluxo conversacional leve (telefone primeiro -> atalho para cliente recorrente)
+  const [guidedStep, setGuidedStep] = useState<GuidedStep>('telefone');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [guidedQty, setGuidedQty] = useState<number>(1);
   const [guidedNome, setGuidedNome] = useState('');
@@ -308,8 +301,12 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
   const [guidedOutraCidade, setGuidedOutraCidade] = useState(false);
   const [guidedOutroBairro, setGuidedOutroBairro] = useState(false);
   const [guidedTelefone, setGuidedTelefone] = useState('');
-  const [guidedPagamento, setGuidedPagamento] = useState<'pix' | 'dinheiro' | 'cartao' | ''>('');
+  const [guidedPagamento, setGuidedPagamento] = useState<'pix' | 'dinheiro' | 'cartao' | ''>('pix');
   const [guidedStepError, setGuidedStepError] = useState<string | null>(null);
+  const [lookingUpClientPhone, setLookingUpClientPhone] = useState(false);
+  const [matchedClientProfile, setMatchedClientProfile] =
+    useState<CheckoutSavedAddress | null>(null);
+  const lastPhoneLookupRef = useRef<string>('');
   const [reviewErrors, setReviewErrors] = useState<
     Array<{ key: string; label: string; step: GuidedStep; focusField: string }>
   >([]);
@@ -501,7 +498,7 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setHeaderMenuOpen(false);
       setConfirmedOrder(null);
       setConfirmedTrackingToken(null);
-      setGuidedStep('nome');
+      setGuidedStep('telefone');
       setSelectedProductId('');
       setGuidedQty(1);
       setGuidedNome('');
@@ -515,8 +512,11 @@ export const PublicChatOrderView: React.FC<PublicChatOrderViewProps> = ({
       setGuidedOutraCidade(false);
       setGuidedOutroBairro(false);
       setGuidedTelefone('');
-      setGuidedPagamento('');
+      setGuidedPagamento('pix');
       setGuidedStepError(null);
+      setMatchedClientProfile(null);
+      setLookingUpClientPhone(false);
+      lastPhoneLookupRef.current = '';
       setReviewErrors([]);
       setPendingFocusField(null);
       setShowEditMenu(false);
@@ -1032,17 +1032,17 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
 
   const switchToGuidedSilently = useCallback(() => {
     setEngineMode('guided');
-    if (guidedNome.trim()) {
+    if (guidedTelefone.trim() && normalizeBrazilianPhone(guidedTelefone).length >= 10) {
       setGuidedStep('produto');
       appendMessage(
         'assistant',
-        `Prazer, ${guidedNome.trim().split(/\s+/)[0]}! 😊 Escolha o kit ou produto desejado abaixo 👇`
+        `Escolha o kit ou produto desejado abaixo:`
       );
     } else {
-      setGuidedStep('nome');
+      setGuidedStep('telefone');
       appendMessage('assistant', GUIDED_WELCOME_MESSAGE);
     }
-  }, [appendMessage, guidedNome]);
+  }, [appendMessage, guidedTelefone]);
 
   const triggerHumanHandoff = useCallback(
     async (reasonMessage?: string) => {
@@ -1232,58 +1232,284 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     }
   };
 
-  // Passo 1: Nome -> Passo 2: Telefone
+  const lookupReturningClientByPhone = useCallback(
+    async (rawPhone: string): Promise<CheckoutSavedAddress | null> => {
+      const normalized = normalizeBrazilianPhone(rawPhone);
+      if (normalized.length < 10) return null;
+
+      // 1) Busca real no banco da loja ativa (isolado por empresa_slug + telefone)
+      if (targetStoreSlug) {
+        const remote = await fetchClientByPhoneFromStoreRpc(targetStoreSlug, normalized);
+        if (remote) {
+          const loadedCities = getServedCitiesFromTaxas(taxas);
+          const matchedCity = matchServedCityOption(remote.cidade, loadedCities);
+          const unified: CheckoutSavedAddress = {
+            nome: remote.nome,
+            telefone: remote.telefone,
+            cidade: matchedCity || remote.cidade,
+            rua: remote.endereco,
+            numero: remote.numero,
+            sem_numero: remote.sem_numero,
+            complemento: remote.complemento,
+            bairro: remote.bairro,
+            referencia: '',
+            estado: remote.estado || undefined,
+            observacoes: remote.observacoes || undefined,
+            atualizado_em: new Date().toISOString(),
+          };
+          if (storeEmpresaId && isAddressComplete(unified)) {
+            saveCheckoutAddressLocal({ empresaId: storeEmpresaId, address: unified });
+          }
+          return unified;
+        }
+      }
+
+      // 2) Endereço salvo localmente estritamente para ESTE telefone nesta empresa
+      if (storeEmpresaId) {
+        const localMatch = readCheckoutAddressLocal({
+          empresaId: storeEmpresaId,
+          telefone: normalized,
+          strictByPhone: true,
+        });
+        if (localMatch) return localMatch;
+      }
+
+      // 3) Sessão em cache apenas se o telefone bater exatamente
+      if (targetStoreSlug) {
+        const cached = readCachedStoreSession(targetStoreSlug);
+        if (
+          cached &&
+          normalizeBrazilianPhone(cached.telefone || '') === normalized &&
+          cached.endereco
+        ) {
+          const parsed = parseConcatenatedAddress({
+            endereco: cached.endereco.endereco,
+            numero: cached.endereco.numero,
+            bairro: cached.endereco.bairro,
+            cidade: cached.endereco.cidade,
+            estado: cached.endereco.estado,
+          });
+          const rawNum = String(parsed.numero || cached.endereco.numero || '').trim();
+          const isSN = /^s\/?n\.?$/i.test(rawNum) || /^sem\s*n[uú]mero$/i.test(rawNum);
+          const loadedCities = getServedCitiesFromTaxas(taxas);
+          const matchedCity = matchServedCityOption(parsed.cidade, loadedCities);
+          return {
+            nome: String(cached.nome || '').trim(),
+            telefone: normalized,
+            cidade: matchedCity || parsed.cidade || '',
+            rua: parsed.endereco || '',
+            numero: isSN ? '' : rawNum,
+            sem_numero: isSN,
+            complemento: String(cached.endereco.complemento || '').trim(),
+            bairro: parsed.bairro || '',
+            referencia: String(cached.endereco.ponto_referencia || '').trim(),
+            estado: parsed.estado || undefined,
+            observacoes: cached.endereco.observacoes || undefined,
+            atualizado_em: new Date().toISOString(),
+          };
+        }
+      }
+
+      return null;
+    },
+    [targetStoreSlug, storeEmpresaId, taxas]
+  );
+
+  const applyUnifiedClientObject = useCallback(
+    (profile: CheckoutSavedAddress) => {
+      const normalized = normalizeBrazilianPhone(profile.telefone);
+      const formatted = formatBrazilianPhoneMask(normalized);
+      setMatchedClientProfile({ ...profile, telefone: normalized });
+      setGuidedTelefone(formatted);
+      setGuidedNome(profile.nome || '');
+      setGuidedRua(profile.rua || '');
+      setGuidedSemNumero(Boolean(profile.sem_numero));
+      setGuidedNumero(profile.sem_numero ? '' : String(profile.numero || '').replace(/\D/g, ''));
+      setGuidedComplemento(profile.complemento || profile.referencia || '');
+      setGuidedBairro(profile.bairro || '');
+      setGuidedCidade(profile.cidade || '');
+      setGuidedOutraCidade(false);
+      setGuidedOutroBairro(false);
+      setGuidedPagamento((prev) => prev || 'pix');
+      setGuidedStepError(null);
+    },
+    []
+  );
+
+  const resetClientProfileExceptPhone = useCallback((phoneMasked: string) => {
+    setMatchedClientProfile(null);
+    setGuidedTelefone(phoneMasked);
+    setGuidedNome('');
+    setGuidedRua('');
+    setGuidedNumero('');
+    setGuidedSemNumero(false);
+    setGuidedComplemento('');
+    setGuidedBairro('');
+    setGuidedCidade('');
+    setGuidedOutraCidade(false);
+    setGuidedOutroBairro(false);
+    setGuidedStreetSplitHint(null);
+    setGuidedStepError(null);
+  }, []);
+
+  const executePhoneRecognition = useCallback(
+    async (rawPhone: string): Promise<boolean> => {
+      const normalized = normalizeBrazilianPhone(rawPhone);
+      if (normalized.length < 10) return false;
+      if (lastPhoneLookupRef.current === normalized) return false;
+      lastPhoneLookupRef.current = normalized;
+      setLookingUpClientPhone(true);
+      try {
+        const found = await lookupReturningClientByPhone(normalized);
+        if (found && isAddressComplete(found)) {
+          applyUnifiedClientObject(found);
+          const firstName = found.nome.trim().split(/\s+/)[0] || found.nome.trim();
+          const addrSummary = formatCompactAddressSummary(found);
+          const formatted = formatBrazilianPhoneMask(normalized);
+          void appendAndPersistMessage('user', formatted, {
+            clienteNome: found.nome,
+            clienteTelefone: normalized,
+          });
+          appendMessage(
+            'assistant',
+            `Olá, ${firstName}, que bom ter você por aqui! Já tenho seu endereço salvo (${addrSummary}).`
+          );
+          setGuidedStep('produto');
+          return true;
+        }
+        // Não encontrado ou endereço incompleto: garante que não mistura dados antigos
+        const formatted = formatBrazilianPhoneMask(normalized);
+        if (found && found.nome) {
+          setMatchedClientProfile(null);
+          setGuidedTelefone(formatted);
+          setGuidedNome(found.nome);
+          if (found.rua) setGuidedRua(found.rua);
+          if (found.sem_numero) {
+            setGuidedSemNumero(true);
+            setGuidedNumero('');
+          } else if (found.numero) {
+            setGuidedSemNumero(false);
+            setGuidedNumero(found.numero);
+          }
+          if (found.complemento) setGuidedComplemento(found.complemento);
+          if (found.bairro) setGuidedBairro(found.bairro);
+          if (found.cidade) setGuidedCidade(found.cidade);
+        } else {
+          resetClientProfileExceptPhone(formatted);
+        }
+        return false;
+      } finally {
+        setLookingUpClientPhone(false);
+      }
+    },
+    [
+      lookupReturningClientByPhone,
+      applyUnifiedClientObject,
+      resetClientProfileExceptPhone,
+      appendAndPersistMessage,
+      appendMessage,
+    ]
+  );
+
+  // Turno 1: WhatsApp com DDD (se já existir no banco/histórico -> pula para Produto + Confirmação Final)
+  const handleGuidedConfirmTelefone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeBrazilianPhone(guidedTelefone);
+    if (normalized.length < 10) {
+      setGuidedStepError('Informe um WhatsApp válido com DDD (10 ou 11 dígitos).');
+      return;
+    }
+    const formatted = formatBrazilianPhoneMask(normalized);
+    setGuidedTelefone(formatted);
+    setGuidedStepError(null);
+
+    // Se já reconhecemos este exato telefone com endereço completo, pula direto para produto
+    if (
+      matchedClientProfile &&
+      normalizeBrazilianPhone(matchedClientProfile.telefone) === normalized &&
+      isAddressComplete(matchedClientProfile)
+    ) {
+      setGuidedStep('produto');
+      return;
+    }
+
+    const skipped = await executePhoneRecognition(normalized);
+    if (skipped) return;
+
+    void appendAndPersistMessage('user', formatted, {
+      clienteTelefone: normalized,
+    });
+    if (guidedNome.trim()) {
+      appendMessage('assistant', `Escolha o kit ou produto que você deseja pedir:`);
+      setGuidedStep('produto');
+      return;
+    }
+    appendMessage('assistant', 'Não encontrei esse número ainda. Qual é o seu nome?');
+    setGuidedStep('nome');
+  };
+
+  // Turno 2: Nome (só se não encontrado) -> Turno 3: Produto
   const handleGuidedConfirmNome = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = guidedNome.trim();
-    if (!cleanName) return;
+    if (!cleanName) {
+      setGuidedStepError('Digite seu nome para continuar.');
+      return;
+    }
     setGuidedNome(cleanName);
+    setGuidedStepError(null);
     const firstName = cleanName.split(/\s+/)[0];
-    void appendAndPersistMessage('user', cleanName, { clienteNome: cleanName });
-    appendMessage(
-      'assistant',
-      `Prazer, ${firstName}! 😊 Qual é o seu WhatsApp com DDD?`
-    );
-    setGuidedStep('telefone');
-  };
-
-  // Passo 2: Telefone -> Passo 3: Produto
-  const handleGuidedConfirmTelefone = (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = normalizeBrazilianPhone(guidedTelefone);
-    if (normalized.length < 10) return;
-    const formatted = formatBrazilianPhoneMask(normalized);
-    setGuidedTelefone(formatted);
-    void appendAndPersistMessage('user', formatted, {
-      clienteNome: guidedNome.trim(),
-      clienteTelefone: normalized,
+    void appendAndPersistMessage('user', cleanName, {
+      clienteNome: cleanName,
+      clienteTelefone: normalizeBrazilianPhone(guidedTelefone) || null,
     });
-    appendMessage(
-      'assistant',
-      'Ótimo! Agora toque no kit ou produto que você deseja pedir:'
-    );
+    appendMessage('assistant', `Prazer, ${firstName}! Escolha o kit ou produto abaixo:`);
     setGuidedStep('produto');
   };
 
-  // Passo 3: Produto/Kit clicado -> Passo 4: Rua / Avenida
+  // Turno 3: Produto/Kit -> se cliente recorrente com endereço salvo, vai DIRETO para Resumo Final!
   const handleGuidedSelectProduct = (prod: CatalogoPublicoChatItem) => {
     setSelectedProductId(prod.id);
-    setGuidedQty(1);
-    appendMessage('user', `Quero o ${prod.nome} (${formatBRL(prod.preco_venda)})`);
-    appendMessage('assistant', 'Qual é o nome da sua rua ou avenida? (sem o número)');
-    setGuidedStep('rua');
+    if (selectedProductId !== prod.id) {
+      setGuidedQty(1);
+    }
+    setGuidedStepError(null);
+    const currentNormalized = normalizeBrazilianPhone(guidedTelefone);
+    const hasCompleteSaved =
+      Boolean(
+        matchedClientProfile &&
+          normalizeBrazilianPhone(matchedClientProfile.telefone) === currentNormalized &&
+          isAddressComplete(matchedClientProfile)
+      ) ||
+      Boolean(
+        guidedNome.trim() &&
+          currentNormalized.length >= 10 &&
+          guidedCidade.trim() &&
+          guidedRua.trim() &&
+          (guidedSemNumero || guidedNumero.replace(/\D/g, '')) &&
+          guidedBairro.trim()
+      );
+
+    appendMessage('user', `${selectedProductId === prod.id ? guidedQty : 1}x ${prod.nome}`);
+    if (hasCompleteSaved) {
+      setGuidedPagamento((prev) => prev || 'pix');
+      setShowEditMenu(false);
+      setReviewErrors([]);
+      setGuidedStep('revisao');
+      return;
+    }
+    appendMessage('assistant', 'Escolha a cidade e informe sua rua e número:');
+    setGuidedStep('cidade_rua_numero');
   };
 
-  // Passo 4: Rua / Avenida -> Passo 5: Número
+  // Helper de separação automática quando o usuário digita "Rua X, 123"
   const handleGuidedRuaChange = (rawVal: string) => {
     const parsed = splitStreetAndNumber(rawVal);
     if (parsed.number) {
       setGuidedRua(parsed.street);
       setGuidedNumero(parsed.number);
       setGuidedSemNumero(false);
-      setGuidedStreetSplitHint(
-        `Número ${parsed.number} separado automaticamente para a próxima etapa!`
-      );
+      setGuidedStreetSplitHint(`Número ${parsed.number} preenchido ao lado.`);
       return;
     }
     setGuidedRua(rawVal);
@@ -1292,22 +1518,58 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     }
   };
 
-  const handleGuidedConfirmRua = (e: React.FormEvent) => {
+  // Turno 4: Cidade + Rua e Número na mesma linha -> Turno 5: Complemento
+  const handleGuidedConfirmCityStreetNumber = (e: React.FormEvent) => {
     e.preventDefault();
+    setGuidedStepError(null);
+    if (guidedOutraCidade) {
+      setGuidedStepError('Entrega automática indisponível para esta cidade.');
+      return;
+    }
+    if (!guidedCidade.trim()) {
+      setGuidedStepError('Toque na sua cidade para continuar.');
+      return;
+    }
     const parsed = splitStreetAndNumber(guidedRua);
     const cleanRua = parsed.street.trim();
-    if (!cleanRua) return;
-    if (parsed.number) {
-      setGuidedNumero(parsed.number);
-      setGuidedSemNumero(false);
-      setGuidedStreetSplitHint(
-        `Número ${parsed.number} separado automaticamente!`
-      );
+    const numDigits = parsed.number || guidedNumero.replace(/\D/g, '');
+    if (!cleanRua) {
+      setGuidedStepError('Informe o nome da rua ou avenida.');
+      ruaInputRef.current?.focus();
+      return;
+    }
+    if (!guidedSemNumero && !numDigits) {
+      setGuidedStepError('Informe o número do endereço ou marque "S/N".');
+      numeroInputRef.current?.focus();
+      return;
     }
     setGuidedRua(cleanRua);
-    appendMessage('user', cleanRua);
-    appendMessage('assistant', 'Qual é o número da casa ou imóvel?');
-    setGuidedStep('numero');
+    setGuidedNumero(guidedSemNumero ? '' : numDigits);
+    appendMessage(
+      'user',
+      `${cleanRua}, ${guidedSemNumero ? 'S/N' : numDigits} · ${guidedCidade.trim()}`
+    );
+    appendMessage('assistant', 'Algum complemento ou ponto de referência?');
+    setGuidedStep('complemento');
+  };
+
+  const handleGuidedSwitchAddress = () => {
+    const keepTel = formatBrazilianPhoneMask(normalizeBrazilianPhone(guidedTelefone));
+    lastPhoneLookupRef.current = normalizeBrazilianPhone(guidedTelefone);
+    setMatchedClientProfile(null);
+    setGuidedTelefone(keepTel);
+    setGuidedRua('');
+    setGuidedNumero('');
+    setGuidedSemNumero(false);
+    setGuidedComplemento('');
+    setGuidedBairro('');
+    setGuidedCidade('');
+    setGuidedOutraCidade(false);
+    setGuidedOutroBairro(false);
+    setGuidedStreetSplitHint(null);
+    setShowEditMenu(false);
+    setGuidedStepError(null);
+    setGuidedStep('cidade_rua_numero');
   };
 
   const servedCities = useMemo(() => getServedCitiesFromTaxas(taxas), [taxas]);
@@ -1410,34 +1672,19 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     setGuidedStepError(null);
   };
 
-  // Passo 5: Número (somente dígitos ou S/N) -> Passo 6: Complemento (opcional)
-  const handleGuidedConfirmNumero = (e: React.FormEvent) => {
-    e.preventDefault();
-    const digitsOnly = guidedNumero.replace(/\D/g, '');
-    if (!guidedSemNumero && !digitsOnly) return;
-    const displayNum = guidedSemNumero ? 'S/N' : digitsOnly;
-    setGuidedNumero(guidedSemNumero ? '' : digitsOnly);
-    setGuidedStepError(null);
-    appendMessage('user', guidedSemNumero ? 'Sem número (S/N)' : `Nº ${displayNum}`);
-    appendMessage(
-      'assistant',
-      'Algum complemento ou ponto de referência? (Bloco, Apto, Casa — opcional)'
-    );
-    setGuidedStep('complemento');
-  };
-
-  // Passo 6: Complemento -> Passo 7: Bairro / Cidade / Pagamento
+  // Turno 5: Complemento -> Turno 6: Bairro + Pagamento
   const handleGuidedConfirmComplemento = (e: React.FormEvent, skip = false) => {
     e.preventDefault();
     const cleanComp = skip ? '' : guidedComplemento.trim();
     setGuidedComplemento(cleanComp);
     setGuidedStepError(null);
     appendMessage('user', cleanComp || 'Sem complemento');
-    appendMessage('assistant', 'Selecione abaixo a cidade, o bairro e a forma de pagamento:');
-    setGuidedStep('bairro_cidade');
+    appendMessage('assistant', 'Bairro e forma de pagamento:');
+    setGuidedPagamento((prev) => prev || 'pix');
+    setGuidedStep('bairro_pagamento');
   };
 
-  // Passo 7: Bairro / Cidade / Pagamento -> Passo 8: Revisão
+  // Turno 6: Bairro + Pagamento -> Turno 7: Resumo Final
   const handleGuidedConfirmBairroCidade = (e: React.FormEvent) => {
     e.preventDefault();
     setGuidedStepError(null);
@@ -1449,25 +1696,17 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     const cleanBairro = guidedBairro.trim();
     const normalizedTel = normalizeBrazilianPhone(guidedTelefone);
     if (!cleanCidade) {
-      setGuidedStepError('Selecione sua cidade para continuar.');
-      activeStepCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      jumpToValidationIssue('cidade_rua_numero', 'cidade', 'Selecione sua cidade para continuar.');
       return;
     }
     if (!cleanBairro) {
-      setGuidedStepError('Informe ou selecione o seu bairro para calcular a entrega.');
-      if (bairroInputRef.current) {
-        bairroInputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        bairroInputRef.current.focus();
-      } else {
-        bairroSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      setGuidedStepError('Informe ou toque no seu bairro para calcular a entrega.');
+      bairroInputRef.current?.focus();
       return;
     }
-    if (!guidedPagamento) {
-      setGuidedStepError('Escolha uma forma de pagamento (Pix, Dinheiro ou Cartão) para continuar.');
-      paymentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
-    }
+    const effectivePayment = guidedPagamento || 'pix';
+    if (!guidedPagamento) setGuidedPagamento('pix');
+
     if (normalizedTel.length < 10) {
       jumpToValidationIssue('telefone', 'telefone', 'Informe um WhatsApp válido com DDD.');
       return;
@@ -1479,24 +1718,20 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       config.taxa_entrega_padrao_fallback
     );
 
-    const summaryParts = [
-      `Cidade: ${cleanCidade}`,
-      `Bairro: ${cleanBairro}`,
-      `Pagamento: ${PAYMENT_LABELS[guidedPagamento] || guidedPagamento}`,
-      `Taxa: ${formatBRL(fee)}`,
-    ];
-
-    void appendAndPersistMessage('user', summaryParts.join(' · '), {
-      clienteNome: guidedNome.trim(),
-      clienteTelefone: normalizedTel,
-    });
-    appendMessage('assistant', 'Seus dados estão certos? Posso confirmar seu pedido?');
+    void appendAndPersistMessage(
+      'user',
+      `${cleanBairro} · ${PAYMENT_LABELS[effectivePayment] || effectivePayment} · Taxa ${formatBRL(fee)}`,
+      {
+        clienteNome: guidedNome.trim(),
+        clienteTelefone: normalizedTel,
+      }
+    );
     setShowEditMenu(false);
     setReviewErrors([]);
     setGuidedStep('revisao');
   };
 
-  // Passo 8: Confirmação final -> valida todos os campos obrigatórios antes de gravar no Supabase
+  // Turno 7: Confirmação final -> valida o MESMO objeto unificado antes do INSERT em em_analise
   const handleGuidedFinalSubmit = async () => {
     const cleanName = guidedNome.trim();
     const normalizedTel = normalizeBrazilianPhone(guidedTelefone);
@@ -1510,9 +1745,6 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
     const qty = Math.max(0, Math.round(guidedQty));
 
     const issues: Array<{ key: string; label: string; step: GuidedStep; focusField: string }> = [];
-    if (!cleanName) {
-      issues.push({ key: 'nome', label: 'Nome completo', step: 'nome', focusField: 'nome' });
-    }
     if (normalizedTel.length < 10) {
       issues.push({
         key: 'telefone',
@@ -1520,6 +1752,9 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         step: 'telefone',
         focusField: 'telefone',
       });
+    }
+    if (!cleanName) {
+      issues.push({ key: 'nome', label: 'Nome', step: 'nome', focusField: 'nome' });
     }
     if (!selectedProduct || qty < 1) {
       issues.push({
@@ -1529,39 +1764,31 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
         focusField: 'produto',
       });
     }
+    if (guidedOutraCidade || !cleanCidade) {
+      issues.push({
+        key: 'cidade',
+        label: 'Cidade atendida',
+        step: 'cidade_rua_numero',
+        focusField: 'cidade',
+      });
+    }
     if (!cleanRua) {
-      issues.push({ key: 'rua', label: 'Nome da rua / avenida', step: 'rua', focusField: 'rua' });
+      issues.push({ key: 'rua', label: 'Rua / avenida', step: 'cidade_rua_numero', focusField: 'rua' });
     }
     if (!cleanNumero) {
       issues.push({
         key: 'numero',
         label: 'Número do imóvel (ou marque S/N)',
-        step: 'numero',
+        step: 'cidade_rua_numero',
         focusField: 'numero',
-      });
-    }
-    if (guidedOutraCidade || !cleanCidade) {
-      issues.push({
-        key: 'cidade',
-        label: 'Cidade atendida',
-        step: 'bairro_cidade',
-        focusField: 'cidade',
       });
     }
     if (!cleanBairro) {
       issues.push({
         key: 'bairro',
         label: 'Bairro obrigatório',
-        step: 'bairro_cidade',
+        step: 'bairro_pagamento',
         focusField: 'bairro',
-      });
-    }
-    if (!guidedPagamento) {
-      issues.push({
-        key: 'pagamento',
-        label: 'Forma de pagamento (Pix, Dinheiro ou Cartão)',
-        step: 'bairro_cidade',
-        focusField: 'pagamento',
       });
     }
 
@@ -1577,7 +1804,26 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       return;
     }
 
-    if (!selectedProduct || !guidedPagamento) return;
+    const effectivePagamento = guidedPagamento || 'pix';
+    if (!selectedProduct) return;
+
+    // Salva snapshot localmente por empresa_id + telefone para reconhecimento instantâneo no próximo pedido
+    if (storeEmpresaId) {
+      saveCheckoutAddressLocal({
+        empresaId: storeEmpresaId,
+        address: {
+          nome: cleanName,
+          telefone: normalizedTel,
+          cidade: cleanCidade,
+          rua: cleanRua,
+          numero: guidedSemNumero ? '' : cleanNumero,
+          sem_numero: guidedSemNumero,
+          complemento: cleanComp,
+          bairro: cleanBairro,
+          referencia: '',
+        },
+      });
+    }
 
     setReviewErrors([]);
     setGuidedStepError(null);
@@ -1628,10 +1874,11 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       p_bairro: cleanBairro || null,
       p_itens: [{ produto_id: matchedProduto.id, quantidade: qty }],
       p_taxa_entrega: guidedDeliveryFee,
-      p_forma_pagamento: guidedPagamento,
+      p_forma_pagamento: effectivePagamento,
       p_slug_vendedor: slugVendedor,
       p_vendedor_id: null,
       p_observacoes: obsParaRpc || null,
+      p_status: 'em_analise',
     });
 
     setSubmittingOrder(false);
@@ -1689,7 +1936,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
       valor_produtos: valorProdutos,
       taxa_entrega: guidedDeliveryFee,
       valor_total: finalTotal,
-      forma_pagamento: guidedPagamento,
+      forma_pagamento: effectivePagamento,
     });
 
     if (conversaRef.current?.id) {
@@ -1959,63 +2206,7 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
           </div>
         </header>
 
-        {/* Stepper compacto do fluxo guiado (sempre visível para mostrar etapa atual e próximas) */}
-        {!loading &&
-          !loadError &&
-          engineMode === 'guided' &&
-          !confirmedOrder &&
-          !isHumanModeActive && (
-            <nav
-              aria-label="Progresso do pedido"
-              className="shrink-0 bg-white/95 border-b border-emerald-900/10 px-2.5 py-2 overflow-x-auto"
-            >
-              <ol className="flex items-center gap-1 min-w-max mx-auto justify-start sm:justify-center">
-                {(() => {
-                  const activeIdx = GUIDED_STEPPER_ITEMS.findIndex(
-                    (s) => s.key === guidedStep
-                  );
-                  return GUIDED_STEPPER_ITEMS.map((step, idx) => {
-                    const isDone = idx < activeIdx;
-                    const isActive = idx === activeIdx;
-                    return (
-                      <li key={step.key} className="flex items-center gap-1">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-bold transition-colors ${
-                            isActive
-                              ? 'bg-[#075E54] text-white shadow-xs'
-                              : isDone
-                                ? 'bg-[#DCFCE7] text-[#166534]'
-                                : 'bg-slate-100 text-slate-400'
-                          }`}
-                        >
-                          <span
-                            className={`w-3.5 h-3.5 rounded-full inline-flex items-center justify-center text-[9px] font-extrabold ${
-                              isActive
-                                ? 'bg-white/25 text-white'
-                                : isDone
-                                  ? 'bg-[#00A884] text-white'
-                                  : 'bg-slate-200 text-slate-500'
-                            }`}
-                          >
-                            {isDone ? '✓' : step.num}
-                          </span>
-                          <span>{step.label}</span>
-                        </span>
-                        {idx < GUIDED_STEPPER_ITEMS.length - 1 && (
-                          <span
-                            className={`w-2 h-px ${
-                              isDone ? 'bg-[#00A884]' : 'bg-slate-200'
-                            }`}
-                            aria-hidden="true"
-                          />
-                        )}
-                      </li>
-                    );
-                  });
-                })()}
-              </ol>
-            </nav>
-          )}
+        {/* Barra horizontal de 7/8 bolinhas removida intencionalmente para fluxo conversacional leve */}
 
         {/* Chat Area (centralizado no modo guiado para manter o campo ativo no centro sem rolagem) */}
         <div
@@ -2100,967 +2291,823 @@ Quando o cliente confirmar explicitamente o fechamento do pedido (após revisar 
                 </div>
               )}
 
-              {/* INTERACTIVE SEQUENTIAL GUIDED CARDS (centralizados na tela, sem forçar rolagem até o rodapé) */}
+              {/* MODO CONVERSA LEVE (1 bolha curta por turno, sem wizard de 8 telas) */}
               {engineMode === 'guided' && !confirmedOrder && !isHumanModeActive && (
-                <div
-                  className={`min-h-full flex flex-col ${
-                    guidedStep === 'produto' || guidedStep === 'revisao'
-                      ? 'justify-start sm:justify-center py-2'
-                      : 'justify-center py-4'
-                  }`}
-                >
-                  <div ref={activeStepCardRef} className="w-full max-w-md mx-auto space-y-3">
-                    {/* PASSO 1: NOME */}
-                    {guidedStep === 'nome' && (
-                      <form
-                        onSubmit={handleGuidedConfirmNome}
-                        className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3.5"
-                      >
-                        <div className="space-y-1 text-center">
-                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                            Etapa 1 de 8 · Nome
-                          </span>
-                          <h2 className="text-base font-extrabold text-slate-900">
-                            Oi! Para começar, qual é o seu nome?
-                          </h2>
-                          <p className="text-[11px] text-slate-500">
-                            Próximo passo: seu WhatsApp com DDD
-                          </p>
+                <div ref={activeStepCardRef} className="w-full max-w-md mx-auto space-y-2.5 pt-1 pb-2">
+                  {/* Saudação de cliente recorrente (quando telefone já existe no cadastro/histórico) */}
+                  {matchedClientProfile &&
+                    isAddressComplete(matchedClientProfile) &&
+                    guidedStep !== 'telefone' && (
+                      <div className="flex justify-start">
+                        <div className="max-w-[92%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2.5 text-[13px] leading-snug text-slate-800 border border-emerald-200/80">
+                          Olá, <strong>{matchedClientProfile.nome.trim().split(/\s+/)[0]}</strong>, que bom ter você por aqui! Já tenho seu endereço salvo (
+                          {formatCompactAddressSummary(matchedClientProfile)}).
                         </div>
+                      </div>
+                    )}
+
+                  {/* TURNO 1: WHATSAPP COM DDD PRIMEIRO */}
+                  {guidedStep === 'telefone' && (
+                    <div className="space-y-2">
+                      <div className="flex justify-start">
+                        <div className="max-w-[90%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2.5 text-[13px] leading-snug text-slate-800 border border-black/5">
+                          Olá! Para começar rapidinho, qual é o seu <strong>WhatsApp com DDD</strong>? Se você já pediu aqui, eu puxo seu endereço automaticamente.
+                        </div>
+                      </div>
+
+                      <form
+                        onSubmit={(e) => void handleGuidedConfirmTelefone(e)}
+                        className="rounded-2xl bg-white border border-emerald-900/10 p-3 space-y-2"
+                      >
                         <input
-                          ref={nomeInputRef}
-                          type="text"
+                          ref={telefoneInputRef}
+                          type="tel"
                           required
                           autoFocus
-                          placeholder="Digite seu nome completo"
-                          value={guidedNome}
+                          inputMode="tel"
+                          placeholder="(41) 99914-5829"
+                          value={guidedTelefone}
                           onChange={(e) => {
-                            setGuidedNome(e.target.value);
+                            const masked = formatBrazilianPhoneMask(e.target.value);
+                            setGuidedTelefone(masked);
                             if (guidedStepError) setGuidedStepError(null);
+                            const digits = normalizeBrazilianPhone(masked);
+                            if (digits !== lastPhoneLookupRef.current) {
+                              lastPhoneLookupRef.current = '';
+                            }
+                            if (digits.length === 11) {
+                              void executePhoneRecognition(digits);
+                            }
                           }}
-                          className="w-full h-12 px-4 bg-slate-50 border border-slate-300 rounded-xl text-base text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
+                          onBlur={() =>
+                            setGuidedTelefone((prev) =>
+                              formatNormalizedBrazilianPhone(prev)
+                            )
+                          }
+                          className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-base font-mono text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
                         />
-                        {guidedStepError && guidedStep === 'nome' && (
-                          <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                        {lookingUpClientPhone && (
+                          <p className="text-[11px] font-semibold text-[#075E54]">
+                            Verificando cadastro...
+                          </p>
+                        )}
+                        {guidedStepError && (
+                          <p className="text-xs font-semibold text-rose-700">
                             {guidedStepError}
                           </p>
                         )}
                         <button
                           type="submit"
-                          disabled={!guidedNome.trim()}
-                          className="w-full h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50 transition-colors"
+                          disabled={lookingUpClientPhone || normalizeBrazilianPhone(guidedTelefone).length < 10}
+                          className="w-full h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
                         >
-                          Continuar → Telefone
+                          {lookingUpClientPhone ? 'Verificando...' : 'Continuar'}
                         </button>
                       </form>
-                    )}
+                    </div>
+                  )}
 
-                    {/* PASSO 2: TELEFONE / WHATSAPP */}
-                    {guidedStep === 'telefone' && (
+                  {/* TURNO 2: NOME (apenas se telefone não encontrado) */}
+                  {guidedStep === 'nome' && (
+                    <div className="space-y-2">
+                      <div className="flex justify-start">
+                        <div className="max-w-[90%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2.5 text-[13px] leading-snug text-slate-800 border border-black/5">
+                          Não encontrei esse número ainda. Qual é o seu <strong>nome</strong>?
+                        </div>
+                      </div>
+
                       <form
-                        onSubmit={handleGuidedConfirmTelefone}
-                        className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3.5"
+                        onSubmit={handleGuidedConfirmNome}
+                        className="rounded-2xl bg-white border border-emerald-900/10 p-3 space-y-2"
                       >
-                        <div className="space-y-1 text-center">
-                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                            Etapa 2 de 8 · Telefone
-                          </span>
-                          <h2 className="text-base font-extrabold text-slate-900">
-                            Qual é o seu WhatsApp com DDD?
-                          </h2>
-                          <p className="text-[11px] text-slate-500">
-                            Pode colar direto do WhatsApp (+55 41 99914-5829)
+                        <input
+                          ref={nomeInputRef}
+                          type="text"
+                          required
+                          autoFocus
+                          placeholder="Digite seu nome"
+                          value={guidedNome}
+                          onChange={(e) => {
+                            setGuidedNome(e.target.value);
+                            if (guidedStepError) setGuidedStepError(null);
+                          }}
+                          className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-base text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
+                        />
+                        {guidedStepError && (
+                          <p className="text-xs font-semibold text-rose-700">
+                            {guidedStepError}
                           </p>
-                        </div>
-                        <div className="space-y-1.5">
-                          <input
-                            ref={telefoneInputRef}
-                            type="tel"
-                            required
-                            autoFocus
-                            inputMode="tel"
-                            placeholder="(41) 99914-5829"
-                            value={guidedTelefone}
-                            onChange={(e) => {
-                              setGuidedTelefone(formatBrazilianPhoneMask(e.target.value));
-                              if (guidedStepError) setGuidedStepError(null);
-                            }}
-                            onBlur={() =>
-                              setGuidedTelefone((prev) =>
-                                formatNormalizedBrazilianPhone(prev)
-                              )
-                            }
-                            className="w-full h-12 px-4 bg-slate-50 border border-slate-300 rounded-xl text-base font-mono text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
-                          />
-                          {guidedStepError && guidedStep === 'telefone' && (
-                            <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
-                              {guidedStepError}
-                            </p>
-                          )}
-                          {normalizeBrazilianPhone(guidedTelefone).length === 11 && (
-                            <p className="text-[11px] font-semibold text-[#166534] bg-[#DCFCE7]/60 border border-[#86EFAC] rounded-lg px-2.5 py-1.5 text-center">
-                              Será salvo como:{' '}
-                              <strong className="font-mono">
-                                {formatNormalizedBrazilianPhone(guidedTelefone)}
-                              </strong>
-                            </p>
-                          )}
-                        </div>
+                        )}
                         <div className="flex gap-2">
                           <button
                             type="button"
-                            onClick={() => setGuidedStep('nome')}
-                            className="h-11 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
+                            onClick={() => setGuidedStep('telefone')}
+                            className="h-11 px-3.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
                           >
                             Voltar
                           </button>
                           <button
                             type="submit"
-                            disabled={normalizeBrazilianPhone(guidedTelefone).length < 10}
+                            disabled={!guidedNome.trim()}
                             className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
                           >
-                            Continuar → Produto
+                            Continuar
                           </button>
                         </div>
                       </form>
-                    )}
+                    </div>
+                  )}
 
-                    {/* PASSO 3: PRODUTOS / KITS CLICÁVEIS COM IMAGEM */}
-                    {guidedStep === 'produto' && (
-                      <div className="p-4 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                              Etapa 3 de 8 · Produto
-                            </span>
-                            <h2 className="text-sm font-extrabold text-slate-900 mt-1 flex items-center gap-1.5">
-                              <Package className="w-4 h-4 text-[#075E54]" />
-                              Toque no kit ou produto desejado
-                            </h2>
-                          </div>
+                  {/* TURNO 3: KIT / PRODUTO (cards compactos com - 1 +) */}
+                  {guidedStep === 'produto' && (
+                    <div className="space-y-2">
+                      <div className="flex justify-start">
+                        <div className="max-w-[92%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2 text-[13px] leading-snug text-slate-800 border border-black/5">
+                          Escolha seu kit ou produto:
+                        </div>
+                      </div>
+
+                      {catalogo.length === 0 ? (
+                        <p className="text-xs text-slate-600 bg-white border border-slate-200 rounded-xl p-3">
+                          Nenhum produto ativo encontrado para esta loja no momento.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {catalogo.map((prod) => {
+                            const isKit = prod.tipo_produto === 'kit';
+                            const kitQty = Math.max(1, Number(prod.quantidade_por_kit) || 1);
+                            const hasPhoto = Boolean(prod.imagem_url) && !productImgErrors[prod.id];
+                            const isSelected = selectedProductId === prod.id;
+                            const descText = normalizeKitDisplayDescription({
+                              nome: prod.nome,
+                              variacao: prod.variacao,
+                              descricao: prod.descricao,
+                              tipo_produto: prod.tipo_produto,
+                              quantidade_por_kit: prod.quantidade_por_kit,
+                            });
+
+                            return (
+                              <div
+                                key={prod.id}
+                                className={`rounded-2xl border bg-white overflow-hidden flex items-stretch transition-colors ${
+                                  isSelected ? 'border-[#00A884] bg-[#F2FBF7]' : 'border-emerald-900/10'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleGuidedSelectProduct(prod)}
+                                  className="w-20 h-20 shrink-0 bg-slate-100 flex items-center justify-center overflow-hidden cursor-pointer"
+                                >
+                                  {hasPhoto ? (
+                                    <img
+                                      src={prod.imagem_url!}
+                                      alt={prod.nome}
+                                      loading="lazy"
+                                      onError={() =>
+                                        setProductImgErrors((prev) => ({
+                                          ...prev,
+                                          [prod.id]: true,
+                                        }))
+                                      }
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex flex-col items-center justify-center text-slate-400">
+                                      <Package className="w-6 h-6" />
+                                      <span className="text-[9px] font-bold uppercase">
+                                        {isKit ? `Kit ${kitQty}` : 'Item'}
+                                      </span>
+                                    </div>
+                                  )}
+                                </button>
+
+                                <div className="flex-1 min-w-0 p-2.5 flex flex-col justify-between gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleGuidedSelectProduct(prod)}
+                                    className="text-left cursor-pointer"
+                                  >
+                                    <p className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight line-clamp-1">
+                                      {prod.nome}
+                                    </p>
+                                    {descText && (
+                                      <p className="text-[11px] text-slate-600 leading-snug line-clamp-2 mt-0.5">
+                                        {descText}
+                                      </p>
+                                    )}
+                                  </button>
+
+                                  <div className="flex items-center justify-between gap-2">
+                                    <strong className="font-mono-num text-sm font-extrabold text-[#075E54]">
+                                      {formatBRL(prod.preco_venda)}
+                                    </strong>
+
+                                    <div className="flex items-center gap-1.5">
+                                      {isSelected && (
+                                        <div className="inline-flex items-center bg-white border border-emerald-200 rounded-full px-1 py-0.5">
+                                          <button
+                                            type="button"
+                                            aria-label="Diminuir quantidade"
+                                            onClick={() => setGuidedQty((q) => Math.max(1, q - 1))}
+                                            className="w-6 h-6 rounded-full flex items-center justify-center text-slate-700 cursor-pointer"
+                                          >
+                                            <Minus className="w-3 h-3" />
+                                          </button>
+                                          <span className="w-5 text-center font-mono-num text-xs font-bold text-slate-900">
+                                            {guidedQty}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            aria-label="Aumentar quantidade"
+                                            onClick={() => setGuidedQty((q) => q + 1)}
+                                            className="w-6 h-6 rounded-full flex items-center justify-center text-[#075E54] cursor-pointer"
+                                          >
+                                            <Plus className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleGuidedSelectProduct(prod)}
+                                        className="h-7 px-3 rounded-full bg-[#00A884] text-white text-[11px] font-bold cursor-pointer shrink-0"
+                                      >
+                                        Escolher
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGuidedStep(
+                              matchedClientProfile ? 'telefone' : 'nome'
+                            )
+                          }
+                          className="text-[11px] font-bold text-slate-600 cursor-pointer px-1"
+                        >
+                          ← Voltar
+                        </button>
+                        {matchedClientProfile && (
                           <button
                             type="button"
-                            onClick={() => setGuidedStep('telefone')}
-                            className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 cursor-pointer shrink-0"
+                            onClick={handleGuidedSwitchAddress}
+                            className="text-[11px] font-bold text-[#075E54] underline cursor-pointer px-1"
                           >
-                            ← Telefone
+                            Trocar endereço
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* TURNO 4: CIDADE + RUA E NÚMERO NA MESMA LINHA */}
+                  {guidedStep === 'cidade_rua_numero' && (
+                    <div className="space-y-2">
+                      <div className="flex justify-start">
+                        <div className="max-w-[92%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2 text-[13px] leading-snug text-slate-800 border border-black/5">
+                          Toque na sua <strong>cidade</strong> e informe <strong>rua e número</strong>:
+                        </div>
+                      </div>
+
+                      <form
+                        onSubmit={handleGuidedConfirmCityStreetNumber}
+                        className="rounded-2xl bg-white border border-emerald-900/10 p-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {servedCities.map((city) => {
+                            const active =
+                              !guidedOutraCidade &&
+                              normalizeCityComparisonKey(guidedCidade) ===
+                                normalizeCityComparisonKey(city);
+                            return (
+                              <button
+                                key={city}
+                                type="button"
+                                onClick={() => {
+                                  setGuidedOutraCidade(false);
+                                  setGuidedCidade(city);
+                                  setGuidedOutroBairro(false);
+                                  setGuidedBairro('');
+                                  setGuidedStepError(null);
+                                  window.setTimeout(() => {
+                                    if (!guidedRua.trim()) ruaInputRef.current?.focus();
+                                    else if (!guidedSemNumero && !guidedNumero.trim()) numeroInputRef.current?.focus();
+                                  }, 60);
+                                }}
+                                className={`min-h-[36px] px-2 py-1 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[#075E54] text-white border-[#075E54]'
+                                    : 'bg-slate-50 border-slate-300 text-slate-700'
+                                }`}
+                              >
+                                {city}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGuidedOutraCidade(true);
+                              setGuidedCidade('');
+                              setGuidedBairro('');
+                              setGuidedStepError(null);
+                            }}
+                            className={`min-h-[36px] px-2 py-1 rounded-xl border text-xs font-bold text-center cursor-pointer ${
+                              guidedOutraCidade
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-amber-50 border-amber-300 text-amber-800'
+                            }`}
+                          >
+                            Outra cidade
                           </button>
                         </div>
 
-                        {catalogo.length === 0 ? (
-                          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
-                            Nenhum produto ativo foi encontrado para esta loja no momento.
-                          </p>
-                        ) : (
-                          <div className="grid grid-cols-1 gap-2.5">
-                            {catalogo.map((prod) => {
-                              const isKit = prod.tipo_produto === 'kit';
-                              const kitQty = Math.max(1, Number(prod.quantidade_por_kit) || 1);
-                              const hasPhoto =
-                                Boolean(prod.imagem_url) && !productImgErrors[prod.id];
-
-                              return (
-                                <button
-                                  key={prod.id}
-                                  type="button"
-                                  onClick={() => handleGuidedSelectProduct(prod)}
-                                  className="w-full rounded-2xl border border-emerald-200/90 bg-[#F8FBF9] hover:border-[#00A884] hover:bg-[#E7FCEB] active:scale-[0.99] transition-all overflow-hidden text-left shadow-xs cursor-pointer flex items-stretch"
-                                >
-                                  <div className="w-24 h-24 sm:w-28 sm:h-28 shrink-0 bg-slate-100 flex items-center justify-center overflow-hidden border-r border-emerald-100">
-                                    {hasPhoto ? (
-                                      <img
-                                        src={prod.imagem_url!}
-                                        alt={prod.nome}
-                                        loading="lazy"
-                                        onError={() =>
-                                          setProductImgErrors((prev) => ({
-                                            ...prev,
-                                            [prod.id]: true,
-                                          }))
-                                        }
-                                        className="w-full h-full object-cover"
-                                      />
-                                    ) : (
-                                      <div className="flex flex-col items-center justify-center text-slate-400 gap-1">
-                                        <Package className="w-7 h-7" />
-                                        <span className="text-[10px] font-bold uppercase tracking-wide">
-                                          {isKit ? `Kit ${kitQty}un` : 'Produto'}
-                                        </span>
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  <div className="flex-1 min-w-0 p-3 flex flex-col justify-between gap-1">
-                                    <div className="space-y-1">
-                                      <p className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2">
-                                        {prod.nome}
-                                      </p>
-                                      {(prod.variacao || prod.descricao || isKit) && (
-                                        <p className="text-[11px] text-slate-600 line-clamp-2">
-                                          {prod.variacao ||
-                                            prod.descricao ||
-                                            `Kit com ${kitQty} unidades`}
-                                        </p>
-                                      )}
-                                    </div>
-
-                                    <div className="flex items-center justify-between gap-2 pt-1">
-                                      <strong className="font-mono-num text-base font-extrabold text-[#075E54]">
-                                        {formatBRL(prod.preco_venda)}
-                                      </strong>
-                                      <span className="px-2.5 py-1 rounded-full bg-[#00A884] text-white text-[11px] font-bold shrink-0">
-                                        Escolher
-                                      </span>
-                                    </div>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {supportWhatsappUrl ? (
-                          <div className="pt-1 border-t border-slate-100">
-                            <a
-                              href={supportWhatsappUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="w-full h-10 px-3 rounded-xl border border-[#25D366]/60 bg-[#E7FCEB] hover:bg-[#D9FDD3] text-[#075E54] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                            >
-                              <MessageCircle className="w-4 h-4 text-[#25D366]" />
-                              Falar no WhatsApp
-                            </a>
-                          </div>
-                        ) : !quickOrderOnly ? (
-                          <div className="pt-1 border-t border-slate-100">
-                            <button
-                              type="button"
-                              onClick={() => void handleRequestHumanClick()}
-                              className="w-full h-10 px-3 rounded-xl border border-[#25D366]/60 bg-[#E7FCEB] hover:bg-[#D9FDD3] text-[#075E54] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                            >
-                              <MessageCircle className="w-4 h-4 text-[#25D366]" />
-                              Falar no WhatsApp
-                            </button>
-                          </div>
-                        ) : null}
-                      </div>
-                    )}
-
-                    {/* PASSO 4: RUA / AVENIDA (sem misturar com número) */}
-                    {guidedStep === 'rua' && (
-                      <form
-                        onSubmit={handleGuidedConfirmRua}
-                        className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3.5"
-                      >
-                        <div className="space-y-1 text-center">
-                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                            Etapa 4 de 8 · Rua / Avenida
-                          </span>
-                          <h2 className="text-base font-extrabold text-slate-900 flex items-center justify-center gap-1.5">
-                            <MapPin className="w-4 h-4 text-[#075E54]" />
-                            Qual é o nome da rua ou avenida?
-                          </h2>
-                          <p className="text-[11px] text-slate-500">
-                            Digite apenas o logradouro. O número vai no próximo campo.
-                          </p>
-                        </div>
-                        {savedSessionAddresses.length > 0 && (
-                          <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
-                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#075E54]">
-                              Usar endereço salvo (sem alterar o principal)
+                        {guidedOutraCidade ? (
+                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+                            <p className="text-xs font-semibold text-amber-900">
+                              Essa cidade não está na área de entrega automática. Consulte pelo WhatsApp.
                             </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {savedSessionAddresses.map((addr) => {
-                                const isSel = selectedSavedAddressId === addr.id;
-                                return (
-                                  <button
-                                    key={addr.id}
-                                    type="button"
-                                    onClick={() => applySavedAddressToGuided(addr)}
-                                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                                      isSel
-                                        ? 'bg-[#075E54] text-white border-[#075E54]'
-                                        : 'bg-white border-emerald-300 text-[#075E54] hover:bg-emerald-100'
-                                    }`}
-                                  >
-                                    {addr.principal
-                                      ? 'Endereço principal'
-                                      : addr.apelido || 'Secundário'}
-                                  </button>
-                                );
-                              })}
-                              <button
-                                type="button"
-                                onClick={() => applySavedAddressToGuided('temp')}
-                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                                  selectedSavedAddressId === '__temp__'
-                                    ? 'bg-[#075E54] text-white border-[#075E54]'
-                                    : 'bg-white border-dashed border-emerald-400 text-[#075E54]'
-                                }`}
+                            {otherCityWhatsappUrl && (
+                              <a
+                                href={otherCityWhatsappUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full h-10 rounded-xl bg-[#25D366] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
                               >
-                                + Outro endereço
-                              </button>
-                            </div>
+                                <MessageCircle className="w-4 h-4" />
+                                Falar no WhatsApp
+                              </a>
+                            )}
                           </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-12 gap-2 items-start">
+                              <div className="col-span-8 space-y-1">
+                                <label className="block text-[11px] font-bold text-slate-700">
+                                  Rua / Avenida *
+                                </label>
+                                <input
+                                  ref={ruaInputRef}
+                                  type="text"
+                                  placeholder="Ex.: Rua das Flores"
+                                  value={guidedRua}
+                                  onChange={(e) => {
+                                    handleGuidedRuaChange(e.target.value);
+                                    if (guidedStepError) setGuidedStepError(null);
+                                  }}
+                                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
+                                />
+                              </div>
+
+                              <div className="col-span-4 space-y-1">
+                                <label className="block text-[11px] font-bold text-slate-700">
+                                  Número *
+                                </label>
+                                <input
+                                  ref={numeroInputRef}
+                                  type="text"
+                                  inputMode="numeric"
+                                  disabled={guidedSemNumero}
+                                  placeholder={guidedSemNumero ? 'S/N' : '120'}
+                                  value={guidedSemNumero ? '' : guidedNumero}
+                                  onChange={(e) => {
+                                    setGuidedNumero(e.target.value.replace(/\D/g, ''));
+                                    if (guidedStepError) setGuidedStepError(null);
+                                  }}
+                                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono text-slate-800 outline-none focus:border-[#00A884] focus:bg-white disabled:bg-slate-100"
+                                />
+                              </div>
+                            </div>
+
+                            {guidedStreetSplitHint && (
+                              <p className="text-[11px] font-semibold text-[#166534]">
+                                {guidedStreetSplitHint}
+                              </p>
+                            )}
+
+                            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={guidedSemNumero}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setGuidedSemNumero(checked);
+                                  if (checked) {
+                                    setGuidedNumero('');
+                                    setGuidedStepError(null);
+                                  }
+                                }}
+                                className="w-4 h-4 accent-[#075E54] rounded"
+                              />
+                              <span>Não tenho número (S/N)</span>
+                            </label>
+                          </>
                         )}
-                        <input
-                          ref={ruaInputRef}
-                          type="text"
-                          required
-                          autoFocus
-                          placeholder="Ex.: Rua das Flores"
-                          value={guidedRua}
-                          onChange={(e) => {
-                            handleGuidedRuaChange(e.target.value);
-                            if (guidedStepError) setGuidedStepError(null);
-                          }}
-                          className="w-full h-12 px-4 bg-slate-50 border border-slate-300 rounded-xl text-base text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
-                        />
-                        {guidedStepError && guidedStep === 'rua' && (
-                          <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+
+                        {guidedStepError && (
+                          <p role="alert" className="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                             {guidedStepError}
                           </p>
                         )}
-                        {guidedStreetSplitHint && (
-                          <p className="text-[11px] font-semibold text-[#166534] bg-[#DCFCE7]/60 border border-[#86EFAC] rounded-lg px-2.5 py-1.5 text-center">
-                            {guidedStreetSplitHint}
-                          </p>
-                        )}
+
                         <div className="flex gap-2">
                           <button
                             type="button"
                             onClick={() => setGuidedStep('produto')}
-                            className="h-11 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
+                            className="h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
                           >
                             Voltar
                           </button>
                           <button
                             type="submit"
-                            disabled={!guidedRua.trim()}
-                            className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
+                            disabled={guidedOutraCidade}
+                            className="flex-1 h-10 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
                           >
-                            Continuar → Número
+                            Continuar
                           </button>
                         </div>
                       </form>
-                    )}
+                    </div>
+                  )}
 
-                    {/* PASSO 5: NÚMERO (SOMENTE NÚMEROS OU S/N) */}
-                    {guidedStep === 'numero' && (
-                      <form
-                        onSubmit={handleGuidedConfirmNumero}
-                        className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3.5"
-                      >
-                        <div className="space-y-1 text-center">
-                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                            Etapa 5 de 8 · Número
-                          </span>
-                          <h2 className="text-base font-extrabold text-slate-900">
-                            Qual é o número da casa / imóvel?
-                          </h2>
-                          <p className="text-[11px] text-slate-500">
-                            Apenas números. Se não tiver número, marque <strong>S/N</strong>.
-                          </p>
+                  {/* TURNO 5: COMPLEMENTO/REFERÊNCIA ("Pular" no mesmo lugar de "Continuar") */}
+                  {guidedStep === 'complemento' && (
+                    <div className="space-y-2">
+                      <div className="flex justify-start">
+                        <div className="max-w-[92%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2 text-[13px] leading-snug text-slate-800 border border-black/5">
+                          Algum complemento ou ponto de referência? (opcional)
                         </div>
-                        <input
-                          ref={numeroInputRef}
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          disabled={guidedSemNumero}
-                          required={!guidedSemNumero}
-                          autoFocus={!guidedSemNumero}
-                          placeholder={guidedSemNumero ? 'S/N (Sem número)' : 'Ex.: 208'}
-                          value={guidedSemNumero ? '' : guidedNumero}
-                          onChange={(e) => {
-                            setGuidedNumero(e.target.value.replace(/\D/g, ''));
-                            if (guidedStepError) setGuidedStepError(null);
-                          }}
-                          onPaste={(e) => {
-                            e.preventDefault();
-                            const digits = e.clipboardData
-                              .getData('text')
-                              .replace(/\D/g, '');
-                            setGuidedNumero(digits);
-                          }}
-                          className="w-full h-12 px-4 bg-slate-50 border border-slate-300 rounded-xl text-base font-mono text-slate-800 outline-none focus:border-[#00A884] focus:bg-white disabled:opacity-60 disabled:bg-slate-100"
-                        />
-                        {guidedStepError && guidedStep === 'numero' && (
-                          <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
-                            {guidedStepError}
-                          </p>
-                        )}
-                        <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={guidedSemNumero}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setGuidedSemNumero(checked);
-                              if (checked) setGuidedNumero('');
-                            }}
-                            className="w-4 h-4 accent-[#075E54] rounded"
-                          />
-                          <span className="text-xs font-bold text-slate-800">
-                            S/N — Este endereço não possui número
-                          </span>
-                        </label>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setGuidedStep('rua')}
-                            className="h-11 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
-                          >
-                            Voltar
-                          </button>
-                          <button
-                            type="submit"
-                            disabled={!guidedSemNumero && !guidedNumero.replace(/\D/g, '')}
-                            className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
-                          >
-                            Continuar → Complemento
-                          </button>
-                        </div>
-                      </form>
-                    )}
+                      </div>
 
-                    {/* PASSO 6: COMPLEMENTO (OPCIONAL — SEPARADO DA RUA E NÚMERO) */}
-                    {guidedStep === 'complemento' && (
                       <form
-                        onSubmit={(e) => handleGuidedConfirmComplemento(e, false)}
-                        className="p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3.5"
+                        onSubmit={(e) =>
+                          handleGuidedConfirmComplemento(e, !guidedComplemento.trim())
+                        }
+                        className="rounded-2xl bg-white border border-emerald-900/10 p-3 space-y-2"
                       >
-                        <div className="space-y-1 text-center">
-                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                            Etapa 6 de 8 · Complemento (opcional)
-                          </span>
-                          <h2 className="text-base font-extrabold text-slate-900">
-                            Bloco, Apartamento, Casa ou Referência?
-                          </h2>
-                          <p className="text-[11px] text-slate-500">
-                            Enviado separado da rua e do número para facilitar a entrega.
-                          </p>
-                        </div>
                         <input
                           type="text"
                           autoFocus
                           placeholder="Ex.: Bloco B, Apto 302, portão verde"
                           value={guidedComplemento}
                           onChange={(e) => setGuidedComplemento(e.target.value)}
-                          className="w-full h-12 px-4 bg-slate-50 border border-slate-300 rounded-xl text-base text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
+                          className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
                         />
                         <div className="flex gap-2">
                           <button
                             type="button"
-                            onClick={() => setGuidedStep('numero')}
+                            onClick={() => setGuidedStep('cidade_rua_numero')}
                             className="h-11 px-3.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
                           >
                             Voltar
                           </button>
                           <button
-                            type="button"
-                            onClick={(e) => handleGuidedConfirmComplemento(e, true)}
-                            className="h-11 px-3.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                          >
-                            Pular
-                          </button>
-                          <button
                             type="submit"
-                            className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer"
+                            className={`flex-1 h-11 rounded-xl text-sm font-extrabold cursor-pointer ${
+                              guidedComplemento.trim()
+                                ? 'bg-[#00A884] hover:bg-[#008f70] text-white'
+                                : 'bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800'
+                            }`}
                           >
-                            Continuar
+                            {guidedComplemento.trim() ? 'Continuar' : 'Pular'}
                           </button>
                         </div>
                       </form>
-                    )}
+                    </div>
+                  )}
 
-                    {/* PASSO 7: CIDADE (SELEÇÃO FECHADA) / BAIRRO / PAGAMENTO */}
-                    {guidedStep === 'bairro_cidade' && (
+                  {/* TURNO 6: BAIRRO + PAGAMENTO (tudo cabendo em 1 viewport) */}
+                  {guidedStep === 'bairro_pagamento' && (
+                    <div className="space-y-2">
+                      <div className="flex justify-start">
+                        <div className="max-w-[92%] rounded-2xl rounded-tl-none bg-white px-3.5 py-2 text-[13px] leading-snug text-slate-800 border border-black/5">
+                          Bairro em <strong>{guidedCidade || 'sua cidade'}</strong> e forma de pagamento:
+                        </div>
+                      </div>
+
                       <form
                         onSubmit={handleGuidedConfirmBairroCidade}
-                        className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-md space-y-3.5"
+                        className="rounded-2xl bg-white border border-emerald-900/10 p-3 space-y-2.5"
                       >
-                        <div className="space-y-1 text-center">
-                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase tracking-wider">
-                            Etapa 7 de 8 · Bairro e Cidade
-                          </span>
-                          <h2 className="text-base font-extrabold text-slate-900 flex items-center justify-center gap-1.5">
-                            <MapPin className="w-4 h-4 text-[#075E54]" />
-                            Onde vamos entregar?
-                          </h2>
+                        <div ref={bairroSectionRef} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-slate-700">Bairro *</span>
+                            <span className="font-bold text-[#075E54] tabular-nums">
+                              Taxa: {formatBRL(guidedDeliveryFee)}
+                            </span>
+                          </div>
+
+                          <input
+                            ref={bairroInputRef}
+                            type="text"
+                            placeholder="Digite ou toque no bairro abaixo"
+                            value={guidedBairro}
+                            onChange={(e) => {
+                              setGuidedBairro(e.target.value);
+                              setGuidedOutroBairro(true);
+                              if (guidedStepError) setGuidedStepError(null);
+                            }}
+                            className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-800 outline-none focus:border-[#00A884] focus:bg-white"
+                          />
+
+                          {taxasForSelectedCity.length > 0 && (
+                            <div className="flex flex-wrap gap-1 max-h-[76px] overflow-y-auto">
+                              {taxasForSelectedCity.map((t) => {
+                                const label = t.bairro || t.bairro_ou_regiao;
+                                const active =
+                                  !guidedOutroBairro &&
+                                  guidedBairro.toLowerCase() === label.toLowerCase();
+                                return (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setGuidedOutroBairro(false);
+                                      setGuidedBairro(label);
+                                      setGuidedStepError(null);
+                                    }}
+                                    className={`h-7 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                      active
+                                        ? 'bg-[#075E54] text-white border-[#075E54]'
+                                        : 'bg-slate-50 border-slate-300 text-slate-700'
+                                    }`}
+                                  >
+                                    {label} · {formatBRL(t.valor_taxa)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
 
-                        <div className="space-y-1.5">
-                          <p className="text-xs font-bold text-slate-800">
-                            Selecione sua cidade *
-                          </p>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {servedCities.map((city) => {
-                              const active =
-                                !guidedOutraCidade &&
-                                normalizeCityComparisonKey(guidedCidade) ===
-                                  normalizeCityComparisonKey(city);
+                        <div ref={paymentSectionRef} className="space-y-1.5 pt-1 border-t border-slate-100">
+                          <span className="block text-[11px] font-bold text-slate-700">
+                            Pagamento na entrega
+                          </span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                { id: 'pix', label: 'Pix', badge: 'Mais rápido' },
+                                { id: 'cartao', label: 'Cartão' },
+                                { id: 'dinheiro', label: 'Dinheiro' },
+                              ] as Array<{ id: 'pix' | 'cartao' | 'dinheiro'; label: string; badge?: string }>
+                            ).map((pm) => {
+                              const active = (guidedPagamento || 'pix') === pm.id;
                               return (
                                 <button
-                                  key={city}
+                                  key={pm.id}
                                   type="button"
                                   onClick={() => {
-                                    setGuidedOutraCidade(false);
-                                    setGuidedCidade(city);
-                                    setGuidedOutroBairro(false);
-                                    setGuidedBairro('');
+                                    setGuidedPagamento(pm.id);
                                     setGuidedStepError(null);
-                                    // Rola suavemente para centralizar Bairro, Complemento e Pagamento na tela
-                                    window.requestAnimationFrame(() => {
-                                      window.setTimeout(() => {
-                                        bairroSectionRef.current?.scrollIntoView({
-                                          behavior: 'smooth',
-                                          block: 'center',
-                                        });
-                                      }, 80);
-                                    });
                                   }}
-                                  className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
+                                  className={`py-2 px-1 rounded-xl border text-center cursor-pointer transition-colors ${
                                     active
-                                      ? 'bg-[#075E54] text-white border-[#075E54] shadow-xs'
-                                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-[#00A884] hover:bg-[#E7FCEB]'
+                                      ? 'bg-[#075E54] text-white border-[#075E54]'
+                                      : 'bg-slate-50 border-slate-300 text-slate-700'
                                   }`}
                                 >
-                                  {city}
+                                  <span className="block text-xs font-extrabold">{pm.label}</span>
+                                  {pm.badge && (
+                                    <span
+                                      className={`block text-[9px] font-bold uppercase ${
+                                        active ? 'text-emerald-200' : 'text-[#075E54]'
+                                      }`}
+                                    >
+                                      {pm.badge}
+                                    </span>
+                                  )}
                                 </button>
                               );
                             })}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setGuidedOutraCidade(true);
-                                setGuidedCidade('');
-                                setGuidedBairro('');
-                                setGuidedStepError(null);
-                              }}
-                              className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold text-center cursor-pointer transition-colors ${
-                                guidedOutraCidade
-                                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                                  : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-                              }`}
-                            >
-                              Outra cidade
-                            </button>
                           </div>
                         </div>
 
-                        {guidedOutraCidade ? (
-                          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
-                            <div className="flex items-start gap-2 text-amber-900">
-                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                              <p className="text-xs leading-relaxed font-semibold">
-                                Essa cidade não está na nossa área de entrega automática no momento. Fale com nossa equipe no WhatsApp para consultar disponibilidade!
-                              </p>
-                            </div>
-                            {otherCityWhatsappUrl ? (
-                              <a
-                                href={otherCityWhatsappUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="w-full h-10 px-3 rounded-xl bg-[#25D366] hover:opacity-95 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-opacity"
-                              >
-                                <MessageCircle className="w-4 h-4" />
-                                Falar no WhatsApp
-                              </a>
-                            ) : !quickOrderOnly ? (
-                              <button
-                                type="button"
-                                onClick={() => void handleRequestHumanClick()}
-                                className="w-full h-10 px-3 rounded-xl bg-[#25D366] hover:opacity-95 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-opacity"
-                              >
-                                <MessageCircle className="w-4 h-4" />
-                                Falar no WhatsApp
-                              </button>
-                            ) : (
-                              <p className="text-[11px] font-semibold text-amber-800 bg-white/70 rounded-lg px-2.5 py-2 border border-amber-200">
-                                WhatsApp da loja não configurado no momento.
-                              </p>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setGuidedStep('complemento')}
-                              className="w-full h-9 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-600 cursor-pointer"
-                            >
-                              Voltar
-                            </button>
-                          </div>
-                        ) : guidedCidade ? (
-                          <div ref={bairroSectionRef} className="space-y-3.5 scroll-mt-4">
-                            {taxasForSelectedCity.length > 0 && (
-                              <div className="space-y-1.5">
-                                <span className="block text-[11px] font-bold text-slate-700">
-                                  Bairro em {guidedCidade} *
-                                </span>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {taxasForSelectedCity.map((t) => {
-                                    const label = t.bairro || t.bairro_ou_regiao;
-                                    const active =
-                                      !guidedOutroBairro &&
-                                      guidedBairro.toLowerCase() === label.toLowerCase();
-                                    return (
-                                      <button
-                                        key={t.id}
-                                        type="button"
-                                        onClick={() => {
-                                          setGuidedOutroBairro(false);
-                                          setGuidedBairro(label);
-                                          setGuidedStepError(null);
-                                        }}
-                                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
-                                          active
-                                            ? 'bg-[#075E54] text-white border-[#075E54]'
-                                            : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-[#00A884]'
-                                        }`}
-                                      >
-                                        {label} · {formatBRL(t.valor_taxa)}
-                                      </button>
-                                    );
-                                  })}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setGuidedOutroBairro(true);
-                                      setGuidedBairro('');
-                                      setGuidedStepError(null);
-                                      window.setTimeout(() => bairroInputRef.current?.focus(), 60);
-                                    }}
-                                    className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                                      guidedOutroBairro
-                                        ? 'bg-[#075E54] text-white border-[#075E54]'
-                                        : 'bg-slate-50 border-slate-300 text-slate-600'
-                                    }`}
-                                  >
-                                    Outro bairro
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            {(taxasForSelectedCity.length === 0 || guidedOutroBairro) && (
-                              <div className="space-y-1">
-                                <label className="block text-[11px] font-bold text-slate-700">
-                                  Digite seu bairro *
-                                </label>
-                                <input
-                                  ref={bairroInputRef}
-                                  type="text"
-                                  required
-                                  placeholder="Ex.: Centro, Jardim Paulista..."
-                                  value={guidedBairro}
-                                  onChange={(e) => {
-                                    setGuidedBairro(e.target.value);
-                                    if (guidedStepError) setGuidedStepError(null);
-                                  }}
-                                  className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm text-slate-800 outline-none focus:border-[#00A884]"
-                                />
-                              </div>
-                            )}
-
-                            <div ref={paymentSectionRef} className="space-y-2 scroll-mt-4">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="block text-[11px] font-bold text-slate-700">
-                                  Escolha a forma de pagamento *
-                                </span>
-                                {!guidedPagamento && (
-                                  <span className="text-[10px] font-semibold text-amber-700">
-                                    Obrigatório
-                                  </span>
-                                )}
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setGuidedPagamento('pix');
-                                  setGuidedStepError(null);
-                                }}
-                                className={`w-full p-3 rounded-2xl border text-left cursor-pointer transition-all flex items-center justify-between gap-2 ${
-                                  guidedPagamento === 'pix'
-                                    ? 'bg-[#075E54] text-white border-[#075E54] ring-2 ring-[#00A884]/40 shadow-sm'
-                                    : 'bg-emerald-50/80 border-emerald-400 text-slate-900 hover:bg-emerald-100/80'
-                                }`}
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-sm font-extrabold">Pix</span>
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide ${
-                                        guidedPagamento === 'pix'
-                                          ? 'bg-white/20 text-white'
-                                          : 'bg-[#075E54] text-white'
-                                      }`}
-                                    >
-                                      Mais rápido
-                                    </span>
-                                  </div>
-                                  <p
-                                    className={`text-[11px] leading-snug mt-0.5 ${
-                                      guidedPagamento === 'pix' ? 'text-emerald-100' : 'text-[#075E54]'
-                                    }`}
-                                  >
-                                    Pagando no Pix você agiliza a separação e a saída da sua entrega.
-                                  </p>
-                                </div>
-                                <span
-                                  className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                                    guidedPagamento === 'pix'
-                                      ? 'border-white bg-white text-[#075E54]'
-                                      : 'border-emerald-500 bg-white'
-                                  }`}
-                                >
-                                  {guidedPagamento === 'pix' && (
-                                    <span className="w-2.5 h-2.5 rounded-full bg-[#075E54]" />
-                                  )}
-                                </span>
-                              </button>
-
-                              <div className="grid grid-cols-2 gap-1.5">
-                                {(
-                                  [
-                                    { id: 'dinheiro', label: 'Dinheiro' },
-                                    { id: 'cartao', label: 'Cartão' },
-                                  ] as Array<{ id: 'dinheiro' | 'cartao'; label: string }>
-                                ).map((pm) => (
-                                  <button
-                                    key={pm.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setGuidedPagamento(pm.id);
-                                      setGuidedStepError(null);
-                                    }}
-                                    className={`h-10 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
-                                      guidedPagamento === pm.id
-                                        ? 'bg-[#075E54] text-white border-[#075E54]'
-                                        : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-[#00A884]'
-                                    }`}
-                                  >
-                                    {pm.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {guidedStepError && guidedStep === 'bairro_cidade' && (
-                              <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 flex items-start gap-1.5">
-                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                                <span>{guidedStepError}</span>
-                              </p>
-                            )}
-
-                            <div className="flex items-center justify-between text-xs bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
-                              <span className="text-slate-600">Taxa de entrega:</span>
-                              <strong className="font-mono-num text-slate-900">
-                                {formatBRL(guidedDeliveryFee)}
-                              </strong>
-                            </div>
-
-                            <div className="flex gap-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setGuidedStepError(null);
-                                  setGuidedStep('complemento');
-                                }}
-                                className="h-11 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
-                              >
-                                Voltar
-                              </button>
-                              <button
-                                type="submit"
-                                className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
-                              >
-                                Revisar Pedido
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setGuidedStep('complemento')}
-                            className="w-full h-10 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
-                          >
-                            Voltar
-                          </button>
-                        )}
-                      </form>
-                    )}
-
-                    {/* PASSO 8: RESUMO E CONFIRMAÇÃO */}
-                    {guidedStep === 'revisao' && selectedProduct && (
-                      <div className="p-4 rounded-3xl bg-white border border-[#00A884]/60 shadow-md space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <ShoppingBag className="w-4 h-4 text-[#075E54]" />
-                            <p className="text-sm font-extrabold text-slate-900">
-                              Resumo do seu Pedido
-                            </p>
-                          </div>
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[#075E54] text-[10px] font-extrabold uppercase">
-                            Etapa 8 de 8
-                          </span>
-                        </div>
-
-                        <div className="rounded-xl bg-[#F4F7F5] border border-emerald-100 p-3 text-xs space-y-1.5 text-slate-700">
-                          <p>
-                            <strong className="text-slate-900">Nome:</strong> {guidedNome}
+                        {guidedStepError && (
+                          <p role="alert" className="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            {guidedStepError}
                           </p>
-                          <p>
-                            <strong className="text-slate-900">WhatsApp:</strong>{' '}
-                            {formatNormalizedBrazilianPhone(guidedTelefone) || guidedTelefone}
-                          </p>
-                          <div className="flex items-center justify-between gap-2 pt-0.5">
-                            <div className="min-w-0">
-                              <strong className="text-slate-900">Produto:</strong>{' '}
-                              {selectedProduct.nome}
-                            </div>
-                            <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-full px-1 py-0.5 shrink-0">
-                              <button
-                                type="button"
-                                aria-label="Diminuir quantidade"
-                                onClick={() => setGuidedQty((q) => Math.max(1, q - 1))}
-                                className="w-6 h-6 rounded-full flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
-                              >
-                                <Minus className="w-3 h-3" />
-                              </button>
-                              <span className="w-5 text-center font-mono-num font-bold text-slate-900">
-                                {guidedQty}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label="Aumentar quantidade"
-                                onClick={() => setGuidedQty((q) => q + 1)}
-                                className="w-6 h-6 rounded-full flex items-center justify-center text-[#075E54] hover:bg-emerald-50 cursor-pointer"
-                              >
-                                <Plus className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                          <p>
-                            <strong className="text-slate-900">Endereço:</strong>{' '}
-                            {guidedRua}, {guidedSemNumero ? 'S/N' : guidedNumero}
-                            {guidedComplemento.trim() ? ` — ${guidedComplemento.trim()}` : ''}
-                            , {guidedBairro}
-                            {guidedCidade.trim() ? ` (${guidedCidade.trim()})` : ''}
-                          </p>
-                          <p>
-                            <strong className="text-slate-900">Pagamento:</strong>{' '}
-                            {guidedPagamento ? (
-                              PAYMENT_LABELS[guidedPagamento] || guidedPagamento
-                            ) : (
-                              <span className="text-rose-700 font-bold">Não selecionado</span>
-                            )}
-                          </p>
-                          <div className="pt-1.5 border-t border-emerald-200/70 space-y-0.5">
-                            <p className="flex justify-between">
-                              <span>Produtos:</span>
-                              <span className="font-mono-num">
-                                {formatBRL(selectedProduct.preco_venda * guidedQty)}
-                              </span>
-                            </p>
-                            <p className="flex justify-between">
-                              <span>Taxa de entrega:</span>
-                              <span className="font-mono-num">
-                                {formatBRL(guidedDeliveryFee)}
-                              </span>
-                            </p>
-                            <p className="flex justify-between text-sm font-extrabold text-[#075E54] pt-0.5">
-                              <span>Total:</span>
-                              <span className="font-mono-num">
-                                {formatBRL(
-                                  selectedProduct.preco_venda * guidedQty + guidedDeliveryFee
-                                )}
-                              </span>
-                            </p>
-                          </div>
-                        </div>
-
-                        {reviewErrors.length > 0 && (
-                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2 text-xs text-rose-900">
-                            <p className="font-extrabold flex items-center gap-1.5">
-                              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                              Revise os campos abaixo antes de confirmar:
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {reviewErrors.map((err) => (
-                                <button
-                                  key={err.key}
-                                  type="button"
-                                  onClick={() =>
-                                    jumpToValidationIssue(
-                                      err.step,
-                                      err.focusField,
-                                      `Complete o campo: ${err.label}.`
-                                    )
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-[11px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
-                                >
-                                  Ir para {err.label} →
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        <p className="text-xs font-bold text-slate-800 text-center">
-                          Seus dados estão certos? Posso confirmar seu pedido?
-                        </p>
-
-                        {showEditMenu && (
-                          <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
-                            {[
-                              { label: 'Nome', step: 'nome' as GuidedStep, focus: 'nome' },
-                              { label: 'Telefone', step: 'telefone' as GuidedStep, focus: 'telefone' },
-                              { label: 'Produto/Kit', step: 'produto' as GuidedStep, focus: 'produto' },
-                              { label: 'Rua', step: 'rua' as GuidedStep, focus: 'rua' },
-                              { label: 'Número', step: 'numero' as GuidedStep, focus: 'numero' },
-                              { label: 'Complemento', step: 'complemento' as GuidedStep, focus: 'complemento' },
-                              { label: 'Bairro/Cidade', step: 'bairro_cidade' as GuidedStep, focus: 'bairro' },
-                              { label: 'Pagamento', step: 'bairro_cidade' as GuidedStep, focus: 'pagamento' },
-                            ].map((opt) => (
-                              <button
-                                key={`${opt.step}-${opt.focus}`}
-                                type="button"
-                                onClick={() => {
-                                  setShowEditMenu(false);
-                                  jumpToValidationIssue(opt.step, opt.focus);
-                                }}
-                                className="h-8 px-2.5 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 hover:border-[#00A884] cursor-pointer"
-                              >
-                                Editar {opt.label}
-                              </button>
-                            ))}
-                          </div>
                         )}
 
                         <div className="flex gap-2">
                           <button
                             type="button"
-                            disabled={submittingOrder}
-                            onClick={() => setShowEditMenu((v) => !v)}
-                            className="h-11 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer inline-flex items-center gap-1"
+                            onClick={() => setGuidedStep('complemento')}
+                            className="h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
-                            Corrigir
+                            Voltar
                           </button>
                           <button
-                            type="button"
-                            disabled={submittingOrder}
-                            onClick={() => void handleGuidedFinalSubmit()}
-                            className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60 shadow-xs"
+                            type="submit"
+                            className="flex-1 h-10 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-sm font-extrabold cursor-pointer"
                           >
-                            {submittingOrder
-                              ? 'Confirmando pedido...'
-                              : 'Sim, confirmar pedido'}
+                            Ver Resumo
                           </button>
                         </div>
+                      </form>
+                    </div>
+                  )}
+
+                  {/* TURNO 7: RESUMO FINAL ÚNICO */}
+                  {guidedStep === 'revisao' && selectedProduct && (
+                    <div className="rounded-2xl bg-white border border-[#00A884]/60 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <ShoppingBag className="w-4 h-4 text-[#075E54]" />
+                          <p className="text-sm font-extrabold text-slate-900">
+                            Resumo do seu Pedido
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleGuidedSwitchAddress}
+                          className="text-[11px] font-bold text-[#075E54] underline cursor-pointer"
+                        >
+                          Trocar endereço
+                        </button>
                       </div>
-                    )}
-                  </div>
+
+                      <div className="rounded-xl bg-[#F4F7F5] border border-emerald-100 p-3 text-xs space-y-1.5 text-slate-700">
+                        <p>
+                          <strong className="text-slate-900">Cliente:</strong> {guidedNome} ·{' '}
+                          <span className="font-mono">
+                            {formatNormalizedBrazilianPhone(guidedTelefone) || guidedTelefone}
+                          </span>
+                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <strong className="text-slate-900">Item:</strong>{' '}
+                            {selectedProduct.nome}
+                          </div>
+                          <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-full px-1 py-0.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-label="Diminuir quantidade"
+                              onClick={() => setGuidedQty((q) => Math.max(1, q - 1))}
+                              className="w-6 h-6 rounded-full flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="w-5 text-center font-mono-num font-bold text-slate-900">
+                              {guidedQty}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Aumentar quantidade"
+                              onClick={() => setGuidedQty((q) => q + 1)}
+                              className="w-6 h-6 rounded-full flex items-center justify-center text-[#075E54] hover:bg-emerald-50 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                        <p>
+                          <strong className="text-slate-900">Endereço:</strong>{' '}
+                          {guidedRua}, {guidedSemNumero ? 'S/N' : guidedNumero}
+                          {guidedComplemento.trim() ? ` — ${guidedComplemento.trim()}` : ''}
+                          {' · '}{guidedBairro}
+                          {guidedCidade.trim() ? `, ${guidedCidade.trim()}` : ''}
+                        </p>
+                        <div className="pt-1.5 border-t border-emerald-200/70 space-y-0.5">
+                          <p className="flex justify-between">
+                            <span>Produtos:</span>
+                            <span className="font-mono-num">
+                              {formatBRL(selectedProduct.preco_venda * guidedQty)}
+                            </span>
+                          </p>
+                          <p className="flex justify-between">
+                            <span>Taxa de entrega:</span>
+                            <span className="font-mono-num">
+                              {formatBRL(guidedDeliveryFee)}
+                            </span>
+                          </p>
+                          <p className="flex justify-between text-sm font-extrabold text-[#075E54] pt-0.5">
+                            <span>Total:</span>
+                            <span className="font-mono-num">
+                              {formatBRL(
+                                selectedProduct.preco_venda * guidedQty + guidedDeliveryFee
+                              )}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Pagamento inline: Pix "Mais rápido" pré-marcado, troca em 1 toque */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'pix', label: 'Pix', badge: 'Mais rápido' },
+                            { id: 'cartao', label: 'Cartão' },
+                            { id: 'dinheiro', label: 'Dinheiro' },
+                          ] as Array<{ id: 'pix' | 'cartao' | 'dinheiro'; label: string; badge?: string }>
+                        ).map((pm) => {
+                          const active = (guidedPagamento || 'pix') === pm.id;
+                          return (
+                            <button
+                              key={pm.id}
+                              type="button"
+                              onClick={() => setGuidedPagamento(pm.id)}
+                              className={`py-1.5 px-1 rounded-xl border text-center cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-[#075E54] text-white border-[#075E54]'
+                                  : 'bg-slate-50 border-slate-300 text-slate-700'
+                              }`}
+                            >
+                              <span className="block text-xs font-extrabold">{pm.label}</span>
+                              {pm.badge && (
+                                <span
+                                  className={`block text-[9px] font-bold uppercase ${
+                                    active ? 'text-emerald-200' : 'text-[#075E54]'
+                                  }`}
+                                >
+                                  {pm.badge}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {reviewErrors.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5 text-xs text-rose-900">
+                          <div className="flex flex-wrap gap-1.5">
+                            {reviewErrors.map((err) => (
+                              <button
+                                key={err.key}
+                                type="button"
+                                onClick={() =>
+                                  jumpToValidationIssue(
+                                    err.step,
+                                    err.focusField,
+                                    `Complete o campo: ${err.label}.`
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-[11px] font-bold text-rose-800 cursor-pointer"
+                              >
+                                {err.label} →
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {showEditMenu && (
+                        <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+                          {[
+                            { label: 'WhatsApp', step: 'telefone' as GuidedStep, focus: 'telefone' },
+                            { label: 'Nome', step: 'nome' as GuidedStep, focus: 'nome' },
+                            { label: 'Produto/Kit', step: 'produto' as GuidedStep, focus: 'produto' },
+                            { label: 'Cidade/Rua/Nº', step: 'cidade_rua_numero' as GuidedStep, focus: 'rua' },
+                            { label: 'Complemento', step: 'complemento' as GuidedStep, focus: 'complemento' },
+                            { label: 'Bairro', step: 'bairro_pagamento' as GuidedStep, focus: 'bairro' },
+                          ].map((opt) => (
+                            <button
+                              key={`${opt.step}-${opt.focus}`}
+                              type="button"
+                              onClick={() => {
+                                setShowEditMenu(false);
+                                jumpToValidationIssue(opt.step, opt.focus);
+                              }}
+                              className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                            >
+                              Editar {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={submittingOrder}
+                          onClick={() => setShowEditMenu((v) => !v)}
+                          className="h-11 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Corrigir
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submittingOrder}
+                          onClick={() => void handleGuidedFinalSubmit()}
+                          className="flex-1 h-11 rounded-xl bg-[#00A884] hover:bg-[#008f70] text-white text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-60"
+                        >
+                          {submittingOrder
+                            ? 'Confirmando...'
+                            : 'Sim, confirmar pedido'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

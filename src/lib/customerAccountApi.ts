@@ -1570,3 +1570,64 @@ export async function fetchClientAddressFromStoreRpc(
   }
 }
 
+export interface StorePhoneClientMatch {
+  id: string | null;
+  nome: string;
+  telefone: string;
+  endereco: string;
+  numero: string;
+  sem_numero: boolean;
+  complemento: string;
+  bairro: string;
+  cidade: string;
+  estado: string;
+  observacoes: string;
+}
+
+/**
+ * Busca um cliente recorrente da empresa ativa exclusivamente via RPC segura
+ * (`rpc_obter_endereco_cliente_loja`), retornando sempre o mesmo objeto consistente
+ * com nome, telefone normalizado e endereço real do banco.
+ */
+export async function fetchClientByPhoneFromStoreRpc(
+  empresaSlug: string,
+  rawTelefone: string
+): Promise<StorePhoneClientMatch | null> {
+  const slug = normalizeSlug(empresaSlug);
+  const telefone = normalizeBrazilianWhatsApp(rawTelefone);
+  if (!slug || telefone.length < 10) return null;
+
+  try {
+    const { data, error } = await supabase.rpc('rpc_obter_endereco_cliente_loja', {
+      p_empresa_slug: slug,
+      p_telefone: telefone,
+    });
+    if (error || !data || typeof data !== 'object') return null;
+    const payload = data as Record<string, any>;
+    if (!payload.ok || !payload.found || !payload.cliente) return null;
+    const cli = payload.cliente as Record<string, any>;
+    const parsed = parseConcatenatedAddress({
+      endereco: cli.endereco,
+      numero: cli.numero,
+      bairro: cli.bairro,
+      cidade: cli.cidade,
+    });
+    const rawNum = String(parsed.numero || cli.numero || '').trim();
+    const isSemNumero = /^s\/?n\.?$/i.test(rawNum) || /^sem\s*n[uú]mero$/i.test(rawNum);
+    return {
+      id: cli.id ? String(cli.id) : null,
+      nome: String(cli.nome || '').trim(),
+      telefone: normalizeBrazilianWhatsApp(cli.telefone || telefone) || telefone,
+      endereco: parsed.endereco || '',
+      numero: isSemNumero ? '' : rawNum,
+      sem_numero: isSemNumero,
+      complemento: String(cli.complemento || '').trim(),
+      bairro: parsed.bairro || '',
+      cidade: parsed.cidade || '',
+      estado: parsed.estado || '',
+      observacoes: String(cli.observacoes || '').trim(),
+    };
+  } catch {
+    return null;
+  }
+}
