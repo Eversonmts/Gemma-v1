@@ -10,7 +10,12 @@ import {
 import toast from 'react-hot-toast';
 import { formatBRL } from '../../lib/format';
 import {
+  calculatePizzaPriceByHighestCategory,
+  DEFAULT_PIZZA_CATEGORIAS,
   EXCLUSION_CHIPS,
+  getPizzaPriceForCategory,
+  getSegmentPlaceholders,
+  normalizePizzaCategoryName,
   readPartnerWorkspace,
   savePizzaSabor,
   type PizzaBorda,
@@ -19,12 +24,22 @@ import {
   type PizzaTamanho,
 } from '../../lib/partnerConfigApi';
 
+export interface ExternalPizzaFlavorInput {
+  id: string;
+  nome: string;
+  descricao?: string | null;
+  categoria?: string | null;
+}
+
 interface PizzaBuilderModalProps {
   open: boolean;
   parceiroId: string;
   parceiroNome: string;
   allowAdminCreate?: boolean;
   confirmLabel?: string;
+  initialFlavorId?: string | null;
+  initialFlavorName?: string | null;
+  externalFlavors?: ExternalPizzaFlavorInput[];
   onClose: () => void;
   onConfirm: (selection: PizzaBuildSelection) => void;
 }
@@ -34,18 +49,25 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
   parceiroId,
   parceiroNome,
   allowAdminCreate = false,
-  confirmLabel = 'Confirmar pizza',
+  confirmLabel = 'Adicionar ao carrinho',
+  initialFlavorId = null,
+  initialFlavorName = null,
+  externalFlavors,
   onClose,
   onConfirm,
 }) => {
+  const placeholders = useMemo(() => getSegmentPlaceholders('pizzaria'), []);
+  // Ordem guiada solicitada: 1. Tamanho -> 2. Quantos sabores -> 3. Borda -> 4. Sabores
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [categorias, setCategorias] = useState<string[]>([...DEFAULT_PIZZA_CATEGORIAS]);
   const [tamanhos, setTamanhos] = useState<PizzaTamanho[]>([]);
   const [sabores, setSabores] = useState<PizzaSabor[]>([]);
   const [bordas, setBordas] = useState<PizzaBorda[]>([]);
 
   const [selectedTamanhoId, setSelectedTamanhoId] = useState<string>('');
-  const [selectedSaborIds, setSelectedSaborIds] = useState<string[]>([]);
+  const [qtdSabores, setQtdSabores] = useState<number>(1);
   const [selectedBordaId, setSelectedBordaId] = useState<string>('');
+  const [selectedSaborIds, setSelectedSaborIds] = useState<string[]>([]);
   const [selectedExclusoes, setSelectedExclusoes] = useState<string[]>([]);
   const [observacoes, setObservacoes] = useState('');
 
@@ -53,29 +75,84 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
   const [showNewFlavor, setShowNewFlavor] = useState(false);
   const [newFlavorName, setNewFlavorName] = useState('');
   const [newFlavorDesc, setNewFlavorDesc] = useState('');
-  const [newFlavorPrice, setNewFlavorPrice] = useState('0');
+  const [newFlavorCategoria, setNewFlavorCategoria] = useState<string>('Tradicional');
 
   useEffect(() => {
     if (!open) return;
     const ws = readPartnerWorkspace(parceiroId, { nome: parceiroNome, tipo: 'pizzaria' });
     const activeTamanhos = ws.pizza_tamanhos.filter((t) => t.ativo);
-    const activeSabores = ws.pizza_sabores.filter((s) => s.ativo);
     const activeBordas = ws.pizza_bordas.filter((b) => b.ativo);
+    const wsCats =
+      Array.isArray(ws.pizza_categorias) && ws.pizza_categorias.length > 0
+        ? ws.pizza_categorias
+        : [...DEFAULT_PIZZA_CATEGORIAS];
 
-    setTamanhos(activeTamanhos);
-    setSabores(activeSabores);
-    setBordas(activeBordas);
-    setStep(1);
-    setSelectedTamanhoId(activeTamanhos[2]?.id || activeTamanhos[0]?.id || '');
-    setSelectedSaborIds([]);
+    // Mescla sabores cadastrados no workspace com sabores vindos do catálogo real (portal_listar_produtos_parceiro)
+    const wsSabores = ws.pizza_sabores.filter((s) => s.ativo);
+    const mergedSabores: PizzaSabor[] = [...wsSabores];
+    if (Array.isArray(externalFlavors) && externalFlavors.length > 0) {
+      externalFlavors.forEach((ext) => {
+        const extName = String(ext.nome || '').trim();
+        if (!extName) return;
+        const already = mergedSabores.some(
+          (s) =>
+            s.id === ext.id ||
+            s.nome.trim().toLowerCase() === extName.toLowerCase()
+        );
+        if (!already) {
+          mergedSabores.push({
+            id: ext.id,
+            parceiro_id: parceiroId,
+            nome: extName,
+            descricao: String(ext.descricao || '').trim(),
+            categoria: normalizePizzaCategoryName(ext.categoria),
+            preco_adicional: 0,
+            ativo: true,
+          });
+        }
+      });
+    }
+
+    const defaultTamanho =
+      activeTamanhos.find((t) => t.nome.toLowerCase().includes('grande')) ||
+      activeTamanhos[2] ||
+      activeTamanhos[0] ||
+      null;
     const semBorda = activeBordas.find(
       (b) => b.nome.trim().toLowerCase() === 'sem borda'
     );
+
+    // Pré-seleciona o sabor clicado na vitrine (se houver)
+    let initialIds: string[] = [];
+    if (initialFlavorId) {
+      const byId = mergedSabores.find((s) => s.id === initialFlavorId);
+      if (byId) initialIds = [byId.id];
+    }
+    if (initialIds.length === 0 && initialFlavorName) {
+      const target = initialFlavorName.trim().toLowerCase();
+      const byName = mergedSabores.find(
+        (s) =>
+          s.nome.trim().toLowerCase() === target ||
+          s.nome.trim().toLowerCase().includes(target) ||
+          target.includes(s.nome.trim().toLowerCase())
+      );
+      if (byName) initialIds = [byName.id];
+    }
+
+    setCategorias(wsCats);
+    setNewFlavorCategoria(wsCats[0] || 'Tradicional');
+    setTamanhos(activeTamanhos);
+    setSabores(mergedSabores);
+    setBordas(activeBordas);
+    setStep(1);
+    setSelectedTamanhoId(defaultTamanho?.id || '');
+    setQtdSabores(Math.max(1, Math.min(defaultTamanho?.max_sabores ?? 1, initialIds.length > 0 ? 1 : 1)));
     setSelectedBordaId(semBorda?.id || activeBordas[0]?.id || '');
+    setSelectedSaborIds(initialIds);
     setSelectedExclusoes([]);
     setObservacoes('');
     setShowNewFlavor(false);
-  }, [open, parceiroId, parceiroNome]);
+  }, [open, parceiroId, parceiroNome, initialFlavorId, initialFlavorName, externalFlavors]);
 
   const selectedTamanho = useMemo(
     () => tamanhos.find((t) => t.id === selectedTamanhoId) || tamanhos[0] || null,
@@ -95,32 +172,52 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
     [bordas, selectedBordaId]
   );
 
-  const maxSabores = selectedTamanho?.max_sabores ?? 1;
+  const maxSaboresTamanho = selectedTamanho?.max_sabores ?? 1;
 
-  // Ao trocar tamanho, corta sabores excedentes
+  // Ao trocar tamanho, limita qtdSabores e sabores selecionados
   useEffect(() => {
-    if (selectedSaborIds.length > maxSabores) {
-      setSelectedSaborIds((prev) => prev.slice(0, maxSabores));
+    if (qtdSabores > maxSaboresTamanho) {
+      setQtdSabores(maxSaboresTamanho);
     }
-  }, [maxSabores, selectedSaborIds.length]);
+  }, [maxSaboresTamanho, qtdSabores]);
 
-  const totalPrice = useMemo(() => {
-    const base = selectedTamanho?.preco_base ?? 0;
-    const adicionalMax =
-      selectedSabores.length > 0
-        ? Math.max(...selectedSabores.map((s) => s.preco_adicional || 0))
-        : 0;
-    const bordaPreco = selectedBorda?.preco ?? 0;
-    return Number((base + adicionalMax + bordaPreco).toFixed(2));
-  }, [selectedTamanho, selectedSabores, selectedBorda]);
+  useEffect(() => {
+    if (selectedSaborIds.length > qtdSabores) {
+      setSelectedSaborIds((prev) => prev.slice(0, qtdSabores));
+    }
+  }, [qtdSabores, selectedSaborIds.length]);
+
+  // Cálculo em tempo real pela REGRA DO SABOR MAIS CARO (Categoria × Tamanho) + Borda
+  const priceCalc = useMemo(
+    () =>
+      calculatePizzaPriceByHighestCategory(
+        selectedTamanho,
+        selectedSabores,
+        selectedBorda
+      ),
+    [selectedTamanho, selectedSabores, selectedBorda]
+  );
+
+  const hasMixedCategories = useMemo(() => {
+    if (selectedSabores.length < 2) return false;
+    const uniqueCats = new Set(
+      selectedSabores.map((s) => normalizePizzaCategoryName(s.categoria))
+    );
+    return uniqueCats.size > 1;
+  }, [selectedSabores]);
 
   if (!open) return null;
 
   const toggleSabor = (saborId: string) => {
     setSelectedSaborIds((prev) => {
       if (prev.includes(saborId)) return prev.filter((id) => id !== saborId);
-      if (prev.length >= maxSabores) {
-        toast.error(`O tamanho ${selectedTamanho?.nome} permite até ${maxSabores} sabor(es).`);
+      if (prev.length >= qtdSabores) {
+        if (qtdSabores === 1) {
+          return [saborId];
+        }
+        toast.error(
+          `Você escolheu ${qtdSabores} sabor(es). Remova um sabor ou volte para aumentar a quantidade.`
+        );
         return prev;
       }
       return [...prev, saborId];
@@ -142,39 +239,42 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
     const created = savePizzaSabor(parceiroId, {
       nome: newFlavorName.trim(),
       descricao: newFlavorDesc.trim() || 'Sabor cadastrado pelo lojista.',
-      categoria: 'Cardápio',
-      preco_adicional: Math.max(0, Number(newFlavorPrice.replace(',', '.')) || 0),
+      categoria: newFlavorCategoria || categorias[0] || 'Tradicional',
+      preco_adicional: 0,
       ativo: true,
     });
     setSabores((prev) => [...prev, created]);
-    if (selectedSaborIds.length < maxSabores) {
+    if (selectedSaborIds.length < qtdSabores) {
       setSelectedSaborIds((prev) => [...prev, created.id]);
     }
     setNewFlavorName('');
     setNewFlavorDesc('');
-    setNewFlavorPrice('0');
     setShowNewFlavor(false);
     toast.success(`Sabor "${created.nome}" adicionado!`);
   };
 
   const canGoNext = () => {
     if (step === 1) return Boolean(selectedTamanho);
-    if (step === 2) return selectedSabores.length > 0;
+    if (step === 2) return qtdSabores >= 1 && qtdSabores <= maxSaboresTamanho;
     if (step === 3) return Boolean(selectedBorda);
-    return true;
+    return selectedSabores.length > 0;
   };
 
   const handleFinish = () => {
     if (!selectedTamanho || !selectedBorda || selectedSabores.length === 0) {
-      toast.error('Complete o tamanho e ao menos 1 sabor.');
+      toast.error('Selecione pelo menos 1 sabor para confirmar.');
       return;
     }
     const frac =
       selectedSabores.length > 1 ? `1/${selectedSabores.length} ` : '';
     const saboresResumo = selectedSabores
       .map((s) => `${frac}${s.nome}`)
-      .join(' + ');
-    const resumo = `Pizza ${selectedTamanho.nome} (${saboresResumo}) · Borda: ${selectedBorda.nome}`;
+      .join(', ');
+    const bordaLabel =
+      selectedBorda.nome.toLowerCase() === 'sem borda'
+        ? 'Sem borda'
+        : `Borda ${selectedBorda.nome}`;
+    const resumo = `${selectedTamanho.nome} · ${selectedTamanho.fatias} fatias · ${saboresResumo} · ${bordaLabel}`;
 
     onConfirm({
       tamanho: selectedTamanho,
@@ -182,7 +282,7 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
       borda: selectedBorda,
       exclusoes: selectedExclusoes,
       observacoes: observacoes.trim(),
-      preco_total: totalPrice,
+      preco_total: priceCalc.total,
       resumo_cozinha: resumo,
     });
     onClose();
@@ -190,14 +290,30 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
 
   const stepsMeta = [
     { num: 1, title: 'Tamanho' },
-    { num: 2, title: 'Sabores' },
+    { num: 2, title: 'Quantos' },
     { num: 3, title: 'Borda' },
-    { num: 4, title: 'Observações' },
+    { num: 4, title: 'Sabores' },
   ] as const;
+
+  const categoryBadgeClass = (cat: string) => {
+    const low = cat.toLowerCase();
+    if (low.includes('premium') || low.includes('gourmet')) {
+      return 'bg-amber-100 text-amber-900 border-amber-300';
+    }
+    if (low.includes('especial')) {
+      return 'bg-orange-100 text-orange-900 border-orange-300';
+    }
+    return 'bg-emerald-50 text-emerald-900 border-emerald-200';
+  };
+
+  const flavorCountOptions = Array.from(
+    { length: Math.max(1, maxSaboresTamanho) },
+    (_, i) => i + 1
+  );
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Montador guiado de pizza"
@@ -211,10 +327,13 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
           <div className="min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-wider text-orange-100 flex items-center gap-1">
               <Flame className="w-3.5 h-3.5" />
-              <span>Montador Guiado · {parceiroNome}</span>
+              <span>Montador de Pizza · {parceiroNome}</span>
             </p>
             <h2 className="text-lg font-extrabold truncate">
-              Passo {step} de 4 — {stepsMeta[step - 1].title}
+              {step === 1 && '1. Escolha o tamanho'}
+              {step === 2 && '2. Quantos sabores?'}
+              {step === 3 && '3. Escolha a borda'}
+              {step === 4 && '4. Escolha os sabores'}
             </h2>
           </div>
           <button
@@ -228,7 +347,7 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
         </div>
 
         {/* Barra de passos */}
-        <div className="px-5 py-3 bg-[#FFF7ED] border-b border-orange-100 grid grid-cols-4 gap-2 shrink-0">
+        <div className="px-5 py-2.5 bg-[#FFF7ED] border-b border-orange-100 grid grid-cols-4 gap-2 shrink-0">
           {stepsMeta.map((st) => {
             const active = step === st.num;
             const done = step > st.num;
@@ -237,7 +356,7 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                 key={st.num}
                 type="button"
                 onClick={() => {
-                  if (st.num <= step || (st.num === 2 && selectedTamanho) || (st.num >= 3 && selectedSabores.length > 0)) {
+                  if (st.num <= step || selectedTamanho) {
                     setStep(st.num);
                   }
                 }}
@@ -250,7 +369,7 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                 }`}
               >
                 {done ? <Check className="w-3 h-3" /> : <span>{st.num}.</span>}
-                <span className="hidden sm:inline">{st.title}</span>
+                <span className="truncate">{st.title}</span>
               </button>
             );
           })}
@@ -263,12 +382,19 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {tamanhos.map((tam) => {
                 const selected = tam.id === selectedTamanho?.id;
+                const prices = categorias.map((c) => getPizzaPriceForCategory(tam, c));
+                const minPrice = prices.length > 0 ? Math.min(...prices) : tam.preco_base;
                 return (
                   <button
                     key={tam.id}
                     type="button"
-                    onClick={() => setSelectedTamanhoId(tam.id)}
-                    className={`p-4 rounded-2xl border text-left cursor-pointer transition-all space-y-1.5 ${
+                    onClick={() => {
+                      setSelectedTamanhoId(tam.id);
+                      if (qtdSabores > tam.max_sabores) {
+                        setQtdSabores(tam.max_sabores);
+                      }
+                    }}
+                    className={`p-4 rounded-2xl border text-left cursor-pointer transition-all space-y-2 ${
                       selected
                         ? 'bg-orange-50 border-orange-500 ring-2 ring-orange-200'
                         : 'bg-white border-[#E6E9EF] hover:border-orange-300'
@@ -278,8 +404,8 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                       <span className="text-base font-extrabold text-[#0F172A]">
                         {tam.nome}
                       </span>
-                      <span className="text-sm font-extrabold text-[#15803D] tabular-nums">
-                        {formatBRL(tam.preco_base)}
+                      <span className="text-xs font-extrabold text-[#15803D] tabular-nums">
+                        a partir de {formatBRL(minPrice)}
                       </span>
                     </div>
                     <p className="text-xs text-[#64748B] tabular-nums">
@@ -288,125 +414,53 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                         {tam.max_sabores} {tam.max_sabores === 1 ? 'sabor' : 'sabores'}
                       </strong>
                     </p>
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {categorias.map((cat) => (
+                        <span
+                          key={cat}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold tabular-nums ${categoryBadgeClass(cat)}`}
+                        >
+                          {cat}: {formatBRL(getPizzaPriceForCategory(tam, cat))}
+                        </span>
+                      ))}
+                    </div>
                   </button>
                 );
               })}
             </div>
           )}
 
-          {/* PASSO 2: SABORES */}
+          {/* PASSO 2: QUANTOS SABORES */}
           {step === 2 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <p className="text-xs font-bold text-[#334155]">
-                  Escolha de 1 até{' '}
-                  <strong className="text-orange-700">
-                    {maxSabores} {maxSabores === 1 ? 'sabor' : 'sabores'}
-                  </strong>{' '}
-                  ({selectedSaborIds.length}/{maxSabores} selecionado
-                  {selectedSaborIds.length === 1 ? '' : 's'})
-                </p>
+            <div className="space-y-4">
+              <p className="text-xs text-[#475569]">
+                Tamanho <strong>{selectedTamanho?.nome}</strong> ({selectedTamanho?.fatias} fatias) permite até{' '}
+                <strong className="text-orange-700">
+                  {maxSaboresTamanho} {maxSaboresTamanho === 1 ? 'sabor' : 'sabores'}
+                </strong>
+                . Se combinar categorias diferentes, prevalece o valor da categoria mais cara.
+              </p>
 
-                {allowAdminCreate && (
-                  <button
-                    type="button"
-                    onClick={() => setShowNewFlavor((v) => !v)}
-                    className="h-8 px-3 rounded-lg bg-[#0F172A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Cadastrar novo sabor</span>
-                  </button>
-                )}
-              </div>
-
-              {showNewFlavor && allowAdminCreate && (
-                <form
-                  onSubmit={handleQuickAddFlavor}
-                  className="p-3.5 rounded-2xl bg-white border border-orange-200 space-y-2.5"
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      required
-                      value={newFlavorName}
-                      onChange={(e) => setNewFlavorName(e.target.value)}
-                      placeholder="Nome do sabor"
-                      className="sm:col-span-2 h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs"
-                    />
-                    <input
-                      type="number"
-                      step="0.50"
-                      min="0"
-                      value={newFlavorPrice}
-                      onChange={(e) => setNewFlavorPrice(e.target.value)}
-                      placeholder="Adicional R$"
-                      className="h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
-                    />
-                  </div>
-                  <input
-                    type="text"
-                    value={newFlavorDesc}
-                    onChange={(e) => setNewFlavorDesc(e.target.value)}
-                    placeholder="Ingredientes (ex: mussarela, bacon, milho)"
-                    className="w-full h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowNewFlavor(false)}
-                      className="h-8 px-3 rounded-lg border border-[#DCE2EC] text-xs font-bold cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="submit"
-                      className="h-8 px-3 rounded-lg bg-orange-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Salvar sabor
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {sabores.map((sabor) => {
-                  const selected = selectedSaborIds.includes(sabor.id);
-                  const fracLabel =
-                    selected && selectedSaborIds.length > 1
-                      ? `1/${selectedSaborIds.length}`
-                      : selected
-                        ? 'Inteira'
-                        : null;
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {flavorCountOptions.map((n) => {
+                  const selected = qtdSabores === n;
                   return (
                     <button
-                      key={sabor.id}
+                      key={n}
                       type="button"
-                      onClick={() => toggleSabor(sabor.id)}
-                      className={`p-3.5 rounded-2xl border text-left cursor-pointer transition-all space-y-1 ${
+                      onClick={() => setQtdSabores(n)}
+                      className={`p-5 rounded-2xl border text-center cursor-pointer transition-all space-y-1 ${
                         selected
-                          ? 'bg-orange-50 border-orange-500 ring-1 ring-orange-200'
+                          ? 'bg-orange-50 border-orange-500 ring-2 ring-orange-200'
                           : 'bg-white border-[#E6E9EF] hover:border-orange-300'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-sm font-extrabold text-[#0F172A]">
-                          {sabor.nome}
-                        </span>
-                        {fracLabel ? (
-                          <span className="px-2 py-0.5 rounded-md bg-orange-600 text-white text-[10px] font-extrabold shrink-0">
-                            {fracLabel}
-                          </span>
-                        ) : (
-                          sabor.preco_adicional > 0 && (
-                            <span className="text-[11px] font-bold text-[#15803D] tabular-nums shrink-0">
-                              + {formatBRL(sabor.preco_adicional)}
-                            </span>
-                          )
-                        )}
-                      </div>
-                      <p className="text-[11.5px] text-[#64748B] line-clamp-2">
-                        {sabor.descricao}
-                      </p>
+                      <span className="text-2xl font-extrabold text-[#0F172A] tabular-nums block">
+                        {n}
+                      </span>
+                      <span className="text-xs font-bold text-[#475569] block">
+                        {n === 1 ? '1 sabor (inteira)' : n === 2 ? '2 sabores (meio a meio)' : `${n} sabores (1/${n} cada)`}
+                      </span>
                     </button>
                   );
                 })}
@@ -434,7 +488,7 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                       {borda.nome}
                     </span>
                     <span className="text-sm font-extrabold text-[#15803D] tabular-nums">
-                      {borda.preco === 0 ? 'R$ 0,00' : `+ ${formatBRL(borda.preco)}`}
+                      {borda.preco === 0 ? 'Grátis' : `+ ${formatBRL(borda.preco)}`}
                     </span>
                   </button>
                 );
@@ -442,14 +496,140 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
             </div>
           )}
 
-          {/* PASSO 4: OBSERVAÇÕES & EXCLUSÕES */}
+          {/* PASSO 4: SABORES + OBSERVAÇÕES */}
           {step === 4 && (
             <div className="space-y-4">
-              <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <p className="text-xs font-bold text-[#334155]">
-                  Exclusões e ponto da massa (toque para marcar)
+                  Selecione{' '}
+                  <strong className="text-orange-700">
+                    {qtdSabores} {qtdSabores === 1 ? 'sabor' : 'sabores'}
+                  </strong>{' '}
+                  ({selectedSaborIds.length}/{qtdSabores})
                 </p>
-                <div className="flex flex-wrap gap-2">
+
+                {allowAdminCreate && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewFlavor((v) => !v)}
+                    className="h-8 px-3 rounded-lg bg-[#0F172A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Cadastrar novo sabor</span>
+                  </button>
+                )}
+              </div>
+
+              {showNewFlavor && allowAdminCreate && (
+                <form
+                  onSubmit={handleQuickAddFlavor}
+                  className="p-3.5 rounded-2xl bg-white border border-orange-200 space-y-2.5"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={newFlavorName}
+                      onChange={(e) => setNewFlavorName(e.target.value)}
+                      placeholder={placeholders.nome}
+                      className="h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs"
+                    />
+                    <select
+                      value={newFlavorCategoria}
+                      onChange={(e) => setNewFlavorCategoria(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs font-semibold"
+                    >
+                      {categorias.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    value={newFlavorDesc}
+                    onChange={(e) => setNewFlavorDesc(e.target.value)}
+                    placeholder={placeholders.descricao}
+                    className="w-full h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowNewFlavor(false)}
+                      className="h-8 px-3 rounded-lg border border-[#DCE2EC] text-xs font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="h-8 px-3 rounded-lg bg-orange-600 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Salvar sabor
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {sabores.map((sabor) => {
+                  const selected = selectedSaborIds.includes(sabor.id);
+                  const cat = normalizePizzaCategoryName(sabor.categoria);
+                  const catPrice = getPizzaPriceForCategory(selectedTamanho, cat);
+                  const fracLabel =
+                    selected && qtdSabores > 1
+                      ? `1/${qtdSabores}`
+                      : selected
+                        ? 'Inteira'
+                        : null;
+                  return (
+                    <button
+                      key={sabor.id}
+                      type="button"
+                      onClick={() => toggleSabor(sabor.id)}
+                      className={`p-3.5 rounded-2xl border text-left cursor-pointer transition-all space-y-1.5 ${
+                        selected
+                          ? 'bg-orange-50 border-orange-500 ring-1 ring-orange-200'
+                          : 'bg-white border-[#E6E9EF] hover:border-orange-300'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-extrabold text-[#0F172A]">
+                          {sabor.nome}
+                        </span>
+                        {fracLabel ? (
+                          <span className="px-2 py-0.5 rounded-md bg-orange-600 text-white text-[10px] font-extrabold shrink-0">
+                            {fracLabel}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-extrabold text-[#15803D] tabular-nums shrink-0">
+                            {formatBRL(catPrice)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${categoryBadgeClass(cat)}`}
+                        >
+                          {cat} · {formatBRL(catPrice)}
+                        </span>
+                      </div>
+                      {sabor.descricao && (
+                        <p className="text-[11px] text-[#64748B] line-clamp-2">
+                          {sabor.descricao}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Exclusões rápidas e observação */}
+              <div className="space-y-2 pt-2 border-t border-[#E6E9EF]">
+                <p className="text-[11px] font-bold text-[#475569]">
+                  Observações rápidas (opcional)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
                   {EXCLUSION_CHIPS.map((chip) => {
                     const active = selectedExclusoes.includes(chip);
                     return (
@@ -457,7 +637,7 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                         key={chip}
                         type="button"
                         onClick={() => toggleExclusao(chip)}
-                        className={`h-8 px-3 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
+                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
                           active
                             ? 'bg-rose-600 text-white border-rose-600'
                             : 'bg-white text-[#475569] border-[#DCE2EC] hover:bg-rose-50'
@@ -468,49 +648,43 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
                     );
                   })}
                 </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[#334155]">
-                  Observações adicionais para a cozinha
-                </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={observacoes}
                   onChange={(e) => setObservacoes(e.target.value)}
-                  placeholder="Ex: Cortar em quadradinhos, metade sem cebola, caprichar no orégano..."
-                  className="w-full p-3 rounded-xl border border-[#CBD5E1] bg-white text-sm focus:outline-none focus:border-orange-500 resize-none"
+                  placeholder="Ex: Cortar em quadradinhos, metade sem cebola..."
+                  className="w-full p-2.5 rounded-xl border border-[#CBD5E1] bg-white text-xs focus:outline-none focus:border-orange-500 resize-none"
                 />
               </div>
 
-              {/* Resumo */}
-              <div className="p-4 rounded-2xl bg-white border border-orange-200 space-y-1.5 text-xs">
-                <p className="font-extrabold text-orange-950 uppercase tracking-wider text-[10.5px]">
-                  Resumo do pedido
+              {/* Resumo em tempo real */}
+              <div className="p-3.5 rounded-2xl bg-white border border-orange-200 space-y-1 text-xs">
+                <p className="font-extrabold text-orange-950 uppercase tracking-wider text-[10px]">
+                  Resumo da sua pizza
                 </p>
-                <p>
-                  <strong>Tamanho:</strong> {selectedTamanho?.nome} ({selectedTamanho?.fatias} fatias)
+                <p className="font-bold text-[#0F172A]">
+                  {selectedTamanho?.nome} · {selectedTamanho?.fatias} fatias
+                  {selectedSabores.length > 0
+                    ? ` · ${selectedSabores
+                        .map((s) =>
+                          selectedSabores.length > 1
+                            ? `1/${selectedSabores.length} ${s.nome}`
+                            : s.nome
+                        )
+                        .join(', ')}`
+                    : ''}
+                  {selectedBorda
+                    ? ` · ${
+                        selectedBorda.nome.toLowerCase() === 'sem borda'
+                          ? 'Sem borda'
+                          : `Borda ${selectedBorda.nome}`
+                      }`
+                    : ''}
                 </p>
-                <p>
-                  <strong>Sabores:</strong>{' '}
-                  {selectedSabores
-                    .map((s) =>
-                      selectedSabores.length > 1
-                        ? `1/${selectedSabores.length} ${s.nome}`
-                        : s.nome
-                    )
-                    .join(' + ')}
-                </p>
-                <p>
-                  <strong>Borda:</strong> {selectedBorda?.nome} (
-                  {selectedBorda?.preco === 0
-                    ? 'R$ 0,00'
-                    : formatBRL(selectedBorda?.preco || 0)}
-                  )
-                </p>
-                {selectedExclusoes.length > 0 && (
-                  <p>
-                    <strong>Exclusões:</strong> {selectedExclusoes.join(', ')}
+                {hasMixedCategories && (
+                  <p className="text-[11px] text-amber-800 font-semibold">
+                    Regra do sabor mais caro aplicada: categoria <strong>{priceCalc.winningCategory}</strong> ({formatBRL(priceCalc.basePrice)})
+                    {priceCalc.bordaPrice > 0 ? ` + borda ${formatBRL(priceCalc.bordaPrice)}` : ''}
                   </p>
                 )}
               </div>
@@ -521,9 +695,11 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
         {/* Rodapé */}
         <div className="px-5 py-3.5 border-t border-[#E6E9EF] bg-white flex items-center justify-between gap-3 shrink-0">
           <div>
-            <p className="text-[10.5px] font-bold uppercase text-[#64748B]">Total estimado</p>
+            <p className="text-[10.5px] font-bold uppercase text-[#64748B]">
+              Total{selectedSabores.length > 0 ? ` (${priceCalc.winningCategory})` : ''}
+            </p>
             <p className="text-lg font-extrabold text-[#15803D] tabular-nums">
-              {formatBRL(totalPrice)}
+              {formatBRL(priceCalc.total)}
             </p>
           </div>
 
@@ -551,8 +727,9 @@ export const PizzaBuilderModal: React.FC<PizzaBuilderModalProps> = ({
             ) : (
               <button
                 type="button"
+                disabled={selectedSabores.length === 0}
                 onClick={handleFinish}
-                className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
                 <span>{confirmLabel}</span>

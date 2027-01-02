@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Edit3,
@@ -19,17 +19,28 @@ import {
   addOrUpdateCombo,
   CATEGORY_FLOW_OPTIONS,
   createInlinePartnerCategory,
+  DEFAULT_PIZZA_CATEGORIAS,
   deleteCombo,
+  deletePizzaBorda,
+  deletePizzaSabor,
+  deletePizzaTamanho,
   getCategoryFlowLabel,
+  getPizzaPriceForCategory,
   getPrintDestinationLabel,
+  getSegmentPlaceholders,
+  normalizePizzaCategoryName,
   PRINT_DESTINATION_OPTIONS,
   savePizzaBorda,
+  savePizzaCategoria,
   savePizzaSabor,
   savePizzaTamanho,
   type CategoryFlowType,
   type PartnerCombo,
   type PartnerComboItem,
   type PartnerWorkspaceState,
+  type PizzaBorda,
+  type PizzaSabor,
+  type PizzaTamanho,
   type PrintDestination,
 } from '../../lib/partnerConfigApi';
 import {
@@ -38,6 +49,7 @@ import {
   portalExcluirProdutoParceiro,
   portalListarProdutosParceiro,
   type PortalProduto,
+  type PortalTipoPreview,
 } from '../../lib/portalApi';
 import { AutoCropImageUploader } from './AutoCropImageUploader';
 
@@ -45,6 +57,7 @@ interface PartnerCatalogTabProps {
   parceiroId: string;
   workspace: PartnerWorkspaceState;
   isPizzaria: boolean;
+  tipoPreview?: PortalTipoPreview;
   onChanged: () => void;
 }
 
@@ -52,8 +65,24 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
   parceiroId,
   workspace,
   isPizzaria,
+  tipoPreview,
   onChanged,
 }) => {
+  const effectiveTipo: PortalTipoPreview =
+    tipoPreview || (isPizzaria ? 'pizzaria' : 'padrao');
+  const placeholders = useMemo(
+    () => getSegmentPlaceholders(effectiveTipo),
+    [effectiveTipo]
+  );
+
+  const pizzaCategorias = useMemo<string[]>(() => {
+    const raw =
+      Array.isArray(workspace.pizza_categorias) && workspace.pizza_categorias.length > 0
+        ? workspace.pizza_categorias
+        : [...DEFAULT_PIZZA_CATEGORIAS];
+    return Array.from(new Set(raw.map((c) => normalizePizzaCategoryName(c)).filter(Boolean)));
+  }, [workspace.pizza_categorias]);
+
   const [subTab, setSubTab] = useState<'produtos' | 'combos' | 'categorias' | 'pizza'>('produtos');
 
   // Produtos REAIS do banco via portal_listar_produtos_parceiro(parceiro_id)
@@ -94,24 +123,50 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
     { nome: '', quantidade: 1 },
   ]);
 
-  // Criação inline de categoria
+  // Criação inline de categoria geral
   const [showInlineCat, setShowInlineCat] = useState(false);
   const [inlineCatNome, setInlineCatNome] = useState('');
   const [inlineCatFluxo, setInlineCatFluxo] = useState<CategoryFlowType>('padrao');
   const [inlineCatDest, setInlineCatDest] = useState<PrintDestination>('cozinha');
 
-  // Pizza admin inputs
+  // Nova categoria de preço (tabela pizza)
+  const [newPizzaCatName, setNewPizzaCatName] = useState('');
+
+  // Pizza admin: Tamanhos (criar / editar)
+  const [editingTamanhoId, setEditingTamanhoId] = useState<string | null>(null);
   const [tamNome, setTamNome] = useState('');
   const [tamFatias, setTamFatias] = useState('8');
   const [tamMaxSabores, setTamMaxSabores] = useState('2');
-  const [tamPreco, setTamPreco] = useState('56');
+  const [tamPrecos, setTamPrecos] = useState<Record<string, string>>({});
 
+  // Pizza admin: Sabores (criar / editar — por categoria, sem preço avulso)
+  const [editingSaborId, setEditingSaborId] = useState<string | null>(null);
+  const [saborNome, setSaborNome] = useState('');
+  const [saborDesc, setSaborDesc] = useState('');
+  const [saborCategoria, setSaborCategoria] = useState<string>('Tradicional');
+
+  // Pizza admin: Bordas (criar / editar)
+  const [editingBordaId, setEditingBordaId] = useState<string | null>(null);
   const [bordaNome, setBordaNome] = useState('');
   const [bordaPreco, setBordaPreco] = useState('8');
 
-  const [saborNome, setSaborNome] = useState('');
-  const [saborDesc, setSaborDesc] = useState('');
-  const [saborAdicional, setSaborAdicional] = useState('0');
+  // Sincroniza inputs de preço por categoria quando novas categorias são adicionadas
+  useEffect(() => {
+    setTamPrecos((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      pizzaCategorias.forEach((cat) => {
+        if (next[cat] === undefined) {
+          next[cat] = '';
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+    if (!pizzaCategorias.includes(saborCategoria) && pizzaCategorias[0]) {
+      setSaborCategoria(pizzaCategorias[0]);
+    }
+  }, [pizzaCategorias, saborCategoria]);
 
   const loadRealProdutos = useCallback(async () => {
     setLoadingProdutos(true);
@@ -296,49 +351,157 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
     toast.success('Combo promocional salvo!');
   };
 
-  const handleAddTamanho = (e: React.FormEvent) => {
+  // ==================== PIZZA CRUD ====================
+  const handleAddPizzaCategoria = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newPizzaCatName.trim();
+    if (!clean) return;
+    const created = savePizzaCategoria(parceiroId, clean);
+    if (!created) return;
+    setSaborCategoria(created);
+    setNewPizzaCatName('');
+    onChanged();
+    toast.success(`Categoria de preço "${created}" pronta na tabela!`);
+  };
+
+  const resetTamanhoForm = () => {
+    setEditingTamanhoId(null);
+    setTamNome('');
+    setTamFatias('8');
+    setTamMaxSabores('2');
+    const empty: Record<string, string> = {};
+    pizzaCategorias.forEach((cat) => {
+      empty[cat] = '';
+    });
+    setTamPrecos(empty);
+  };
+
+  const startEditTamanho = (t: PizzaTamanho) => {
+    setEditingTamanhoId(t.id);
+    setTamNome(t.nome);
+    setTamFatias(String(t.fatias));
+    setTamMaxSabores(String(t.max_sabores));
+    const filled: Record<string, string> = {};
+    pizzaCategorias.forEach((cat) => {
+      filled[cat] = String(getPizzaPriceForCategory(t, cat));
+    });
+    setTamPrecos(filled);
+  };
+
+  const handleSaveTamanho = (e: React.FormEvent) => {
     e.preventDefault();
     if (!tamNome.trim()) return;
+    const precosNum: Record<string, number> = {};
+    pizzaCategorias.forEach((cat) => {
+      const parsed = Number(String(tamPrecos[cat] ?? '').replace(',', '.'));
+      precosNum[cat] = Number.isFinite(parsed) && parsed >= 0 ? Number(parsed.toFixed(2)) : 0;
+    });
+    const base = precosNum[pizzaCategorias[0]] ?? 0;
+
     savePizzaTamanho(parceiroId, {
-      nome: tamNome,
-      fatias: Number(tamFatias) || 8,
-      max_sabores: Number(tamMaxSabores) || 2,
-      preco_base: Number(tamPreco.replace(',', '.')) || 0,
+      id: editingTamanhoId || undefined,
+      nome: tamNome.trim(),
+      fatias: Math.max(1, Number(tamFatias) || 8),
+      max_sabores: Math.max(1, Math.min(4, Number(tamMaxSabores) || 2)),
+      preco_base: base,
+      precos_por_categoria: precosNum,
       ativo: true,
     });
-    setTamNome('');
+    const wasEdit = Boolean(editingTamanhoId);
+    resetTamanhoForm();
     onChanged();
-    toast.success('Tamanho adicionado!');
+    toast.success(wasEdit ? 'Tamanho atualizado!' : 'Tamanho adicionado!');
   };
 
-  const handleAddBorda = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!bordaNome.trim()) return;
-    savePizzaBorda(parceiroId, {
-      nome: bordaNome,
-      preco: Number(bordaPreco.replace(',', '.')) || 0,
-      ativo: true,
-    });
-    setBordaNome('');
+  const handleDeleteTamanho = (t: PizzaTamanho) => {
+    deletePizzaTamanho(parceiroId, t.id);
+    if (editingTamanhoId === t.id) resetTamanhoForm();
     onChanged();
-    toast.success('Borda adicionada!');
+    toast.success(`Tamanho "${t.nome}" excluído.`);
   };
 
-  const handleAddSabor = (e: React.FormEvent) => {
+  const resetSaborForm = () => {
+    setEditingSaborId(null);
+    setSaborNome('');
+    setSaborDesc('');
+    setSaborCategoria(pizzaCategorias[0] || 'Tradicional');
+  };
+
+  const startEditSabor = (s: PizzaSabor) => {
+    setEditingSaborId(s.id);
+    setSaborNome(s.nome);
+    setSaborDesc(s.descricao || '');
+    setSaborCategoria(normalizePizzaCategoryName(s.categoria));
+  };
+
+  const handleSaveSabor = (e: React.FormEvent) => {
     e.preventDefault();
     if (!saborNome.trim()) return;
     savePizzaSabor(parceiroId, {
-      nome: saborNome,
-      descricao: saborDesc,
-      categoria: 'Cardápio',
-      preco_adicional: Number(saborAdicional.replace(',', '.')) || 0,
+      id: editingSaborId || undefined,
+      nome: saborNome.trim(),
+      descricao: saborDesc.trim(),
+      categoria: saborCategoria || pizzaCategorias[0] || 'Tradicional',
+      preco_adicional: 0,
       ativo: true,
     });
-    setSaborNome('');
-    setSaborDesc('');
-    setSaborAdicional('0');
+    const wasEdit = Boolean(editingSaborId);
+    resetSaborForm();
     onChanged();
-    toast.success('Sabor adicionado!');
+    toast.success(wasEdit ? 'Sabor atualizado!' : 'Sabor adicionado!');
+  };
+
+  const handleDeleteSabor = (s: PizzaSabor) => {
+    deletePizzaSabor(parceiroId, s.id);
+    if (editingSaborId === s.id) resetSaborForm();
+    onChanged();
+    toast.success(`Sabor "${s.nome}" excluído.`);
+  };
+
+  const resetBordaForm = () => {
+    setEditingBordaId(null);
+    setBordaNome('');
+    setBordaPreco('8');
+  };
+
+  const startEditBorda = (b: PizzaBorda) => {
+    setEditingBordaId(b.id);
+    setBordaNome(b.nome);
+    setBordaPreco(String(b.preco));
+  };
+
+  const handleSaveBorda = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bordaNome.trim()) return;
+    const val = Number(bordaPreco.replace(',', '.'));
+    savePizzaBorda(parceiroId, {
+      id: editingBordaId || undefined,
+      nome: bordaNome.trim(),
+      preco: Number.isFinite(val) && val >= 0 ? Number(val.toFixed(2)) : 0,
+      ativo: true,
+    });
+    const wasEdit = Boolean(editingBordaId);
+    resetBordaForm();
+    onChanged();
+    toast.success(wasEdit ? 'Borda atualizada!' : 'Borda adicionada!');
+  };
+
+  const handleDeleteBorda = (b: PizzaBorda) => {
+    deletePizzaBorda(parceiroId, b.id);
+    if (editingBordaId === b.id) resetBordaForm();
+    onChanged();
+    toast.success(`Borda "${b.nome}" excluída.`);
+  };
+
+  const categoryBadgeClass = (cat: string) => {
+    const low = cat.toLowerCase();
+    if (low.includes('premium') || low.includes('gourmet')) {
+      return 'bg-amber-100 text-amber-900 border-amber-300';
+    }
+    if (low.includes('especial')) {
+      return 'bg-orange-100 text-orange-900 border-orange-300';
+    }
+    return 'bg-emerald-50 text-emerald-900 border-emerald-200';
   };
 
   return (
@@ -619,7 +782,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                 type="text"
                 value={inlineCatNome}
                 onChange={(e) => setInlineCatNome(e.target.value)}
-                placeholder="Ex: Botijões, Galões, Pizzas Doces"
+                placeholder={placeholders.categoria}
                 className="sm:col-span-2 h-9 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs"
               />
               <select
@@ -674,174 +837,399 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
         </div>
       )}
 
-      {/* PIZZA ADMIN */}
+      {/* PIZZA ADMIN: TABELA CATEGORIA × TAMANHO + EDITAR/EXCLUIR EM TUDO */}
       {subTab === 'pizza' && isPizzaria && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
-              Tamanhos (pizza_tamanhos)
-            </h3>
-            <div className="space-y-2">
-              {workspace.pizza_tamanhos.map((t) => (
-                <div
-                  key={t.id}
-                  className="p-2.5 rounded-xl bg-[#FFF7ED] border border-orange-200/70 flex items-center justify-between text-xs"
-                >
-                  <div>
-                    <p className="font-extrabold text-[#0F172A]">{t.nome}</p>
-                    <p className="text-[10.5px] text-[#64748B] tabular-nums">
-                      {t.fatias} fatias · até {t.max_sabores} sabor(es)
-                    </p>
-                  </div>
-                  <span className="font-extrabold text-[#15803D] tabular-nums">
-                    {formatBRL(t.preco_base)}
+        <div className="space-y-4">
+          {/* Categorias de Preço (Tabela) */}
+          <div className="bg-[#FFF7ED] border border-orange-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-orange-950">
+                Categorias de Preço (Tabela × Tamanho)
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {pizzaCategorias.map((cat) => (
+                  <span
+                    key={cat}
+                    className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-bold ${categoryBadgeClass(cat)}`}
+                  >
+                    {cat}
                   </span>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-            <form onSubmit={handleAddTamanho} className="space-y-2 pt-2 border-t border-[#E6E9EF]">
+            <form onSubmit={handleAddPizzaCategoria} className="flex items-center gap-1.5 shrink-0">
               <input
                 type="text"
-                required
-                value={tamNome}
-                onChange={(e) => setTamNome(e.target.value)}
-                placeholder="Nome (ex: Gigante)"
-                className="w-full h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
+                value={newPizzaCatName}
+                onChange={(e) => setNewPizzaCatName(e.target.value)}
+                placeholder="Nova categoria (ex: Doce)"
+                className="h-8 w-44 px-2.5 rounded-lg border border-orange-300 bg-white text-xs"
               />
-              <div className="grid grid-cols-3 gap-1.5">
-                <input
-                  type="number"
-                  value={tamFatias}
-                  onChange={(e) => setTamFatias(e.target.value)}
-                  placeholder="Fatias"
-                  className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
-                />
-                <input
-                  type="number"
-                  min="1"
-                  max="4"
-                  value={tamMaxSabores}
-                  onChange={(e) => setTamMaxSabores(e.target.value)}
-                  placeholder="Máx"
-                  className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
-                />
-                <input
-                  type="number"
-                  step="0.50"
-                  value={tamPreco}
-                  onChange={(e) => setTamPreco(e.target.value)}
-                  placeholder="R$"
-                  className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
-                />
-              </div>
               <button
                 type="submit"
-                className="w-full h-8 rounded-lg bg-orange-600 text-white text-xs font-bold cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
               >
-                + Adicionar tamanho
+                <Plus className="w-3.5 h-3.5" />
+                <span>Criar</span>
               </button>
             </form>
           </div>
 
-          <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
-              Sabores ({workspace.pizza_sabores.length})
-            </h3>
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {workspace.pizza_sabores.map((s) => (
-                <div
-                  key={s.id}
-                  className="p-2.5 rounded-xl bg-[#FAFBFD] border border-[#E6E9EF] flex items-center justify-between text-xs gap-2"
-                >
-                  <div className="min-w-0">
-                    <p className="font-extrabold text-[#0F172A] truncate">{s.nome}</p>
-                    <p className="text-[10.5px] text-[#64748B] truncate">{s.descricao}</p>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* TAMANHOS (PIZZA_TAMANHOS) */}
+            <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
+                  Tamanhos ({workspace.pizza_tamanhos.length})
+                </h3>
+                {editingTamanhoId && (
+                  <button
+                    type="button"
+                    onClick={resetTamanhoForm}
+                    className="text-[11px] font-bold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                  >
+                    Cancelar edição
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {workspace.pizza_tamanhos.map((t) => (
+                  <div
+                    key={t.id}
+                    className={`p-3 rounded-xl border text-xs space-y-2 ${
+                      editingTamanhoId === t.id
+                        ? 'bg-orange-100/70 border-orange-500'
+                        : 'bg-[#FFF7ED] border-orange-200/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-extrabold text-[#0F172A]">{t.nome}</p>
+                        <p className="text-[10.5px] text-[#64748B] tabular-nums">
+                          {t.fatias} fatias · até {t.max_sabores}{' '}
+                          {t.max_sabores === 1 ? 'sabor' : 'sabores'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditTamanho(t)}
+                          title={`Editar ${t.nome}`}
+                          aria-label={`Editar tamanho ${t.nome}`}
+                          className="h-7 w-7 rounded-lg bg-white border border-orange-200 text-[#0F172A] hover:border-orange-500 hover:text-orange-700 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTamanho(t)}
+                          title={`Excluir ${t.nome}`}
+                          aria-label={`Excluir tamanho ${t.nome}`}
+                          className="h-7 w-7 rounded-lg bg-white border border-orange-200 text-[#94A3B8] hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {pizzaCategorias.map((cat) => (
+                        <span
+                          key={cat}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold tabular-nums ${categoryBadgeClass(cat)}`}
+                        >
+                          {cat}: {formatBRL(getPizzaPriceForCategory(t, cat))}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <span className="font-bold text-[#15803D] tabular-nums shrink-0">
-                    {s.preco_adicional > 0 ? `+${formatBRL(s.preco_adicional)}` : 'Base'}
-                  </span>
+                ))}
+              </div>
+
+              <form onSubmit={handleSaveTamanho} className="space-y-2 pt-2 border-t border-[#E6E9EF]">
+                <input
+                  type="text"
+                  required
+                  value={tamNome}
+                  onChange={(e) => setTamNome(e.target.value)}
+                  placeholder="Nome (ex: Grande, Gigante)"
+                  className="w-full h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="number"
+                    min="1"
+                    value={tamFatias}
+                    onChange={(e) => setTamFatias(e.target.value)}
+                    placeholder="Fatias"
+                    className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    min="1"
+                    max="4"
+                    value={tamMaxSabores}
+                    onChange={(e) => setTamMaxSabores(e.target.value)}
+                    placeholder="Máx sabores"
+                    className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
+                  />
                 </div>
-              ))}
+                <div className="space-y-1">
+                  <p className="text-[10px] font-bold uppercase text-[#64748B]">
+                    Preços por categoria (R$)
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {pizzaCategorias.map((cat) => (
+                      <label key={cat} className="flex flex-col gap-0.5 text-[10.5px] font-semibold text-[#475569]">
+                        <span className="truncate">{cat}</span>
+                        <input
+                          type="number"
+                          step="0.50"
+                          min="0"
+                          value={tamPrecos[cat] ?? ''}
+                          onChange={(e) =>
+                            setTamPrecos((prev) => ({ ...prev, [cat]: e.target.value }))
+                          }
+                          placeholder="0,00"
+                          className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums font-bold text-[#0F172A]"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex gap-1.5">
+                  {editingTamanhoId && (
+                    <button
+                      type="button"
+                      onClick={resetTamanhoForm}
+                      className="h-8 px-3 rounded-lg border border-[#DCE2EC] bg-white text-xs font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="flex-1 h-8 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {editingTamanhoId ? 'Salvar tamanho' : '+ Adicionar tamanho'}
+                  </button>
+                </div>
+              </form>
             </div>
-            <form onSubmit={handleAddSabor} className="space-y-2 pt-2 border-t border-[#E6E9EF]">
-              <input
-                type="text"
-                required
-                value={saborNome}
-                onChange={(e) => setSaborNome(e.target.value)}
-                placeholder="Nome do sabor"
-                className="w-full h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
-              />
-              <div className="grid grid-cols-3 gap-1.5">
+
+            {/* SABORES (POR CATEGORIA DE PREÇO — SEM PREÇO AVULSO) */}
+            <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
+                  Sabores ({workspace.pizza_sabores.length})
+                </h3>
+                {editingSaborId && (
+                  <button
+                    type="button"
+                    onClick={resetSaborForm}
+                    className="text-[11px] font-bold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                  >
+                    Cancelar edição
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {workspace.pizza_sabores.map((s) => {
+                  const cat = normalizePizzaCategoryName(s.categoria);
+                  return (
+                    <div
+                      key={s.id}
+                      className={`p-2.5 rounded-xl border flex items-start justify-between text-xs gap-2 ${
+                        editingSaborId === s.id
+                          ? 'bg-orange-100/70 border-orange-500'
+                          : 'bg-[#FAFBFD] border-[#E6E9EF]'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-extrabold text-[#0F172A] truncate">{s.nome}</p>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${categoryBadgeClass(cat)}`}
+                          >
+                            {cat}
+                          </span>
+                        </div>
+                        {s.descricao && (
+                          <p className="text-[10.5px] text-[#64748B] line-clamp-2">
+                            {s.descricao}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditSabor(s)}
+                          title={`Editar ${s.nome}`}
+                          aria-label={`Editar sabor ${s.nome}`}
+                          className="h-7 w-7 rounded-lg bg-white border border-[#DCE2EC] text-[#0F172A] hover:border-orange-500 hover:text-orange-700 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSabor(s)}
+                          title={`Excluir ${s.nome}`}
+                          aria-label={`Excluir sabor ${s.nome}`}
+                          className="h-7 w-7 rounded-lg bg-white border border-[#DCE2EC] text-[#94A3B8] hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <form onSubmit={handleSaveSabor} className="space-y-2 pt-2 border-t border-[#E6E9EF]">
+                <input
+                  type="text"
+                  required
+                  value={saborNome}
+                  onChange={(e) => setSaborNome(e.target.value)}
+                  placeholder={placeholders.nome}
+                  className="w-full h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
+                />
                 <input
                   type="text"
                   value={saborDesc}
                   onChange={(e) => setSaborDesc(e.target.value)}
-                  placeholder="Ingredientes"
-                  className="col-span-2 h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs"
+                  placeholder={placeholders.descricao}
+                  className="w-full h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
                 />
-                <input
-                  type="number"
-                  step="0.50"
-                  value={saborAdicional}
-                  onChange={(e) => setSaborAdicional(e.target.value)}
-                  placeholder="+R$"
-                  className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full h-8 rounded-lg bg-orange-600 text-white text-xs font-bold cursor-pointer"
-              >
-                + Adicionar sabor
-              </button>
-            </form>
-          </div>
-
-          <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
-              Bordas (pizza_bordas)
-            </h3>
-            <div className="space-y-2">
-              {workspace.pizza_bordas.map((b) => (
-                <div
-                  key={b.id}
-                  className="p-2.5 rounded-xl bg-[#FAFBFD] border border-[#E6E9EF] flex items-center justify-between text-xs"
+                <select
+                  value={saborCategoria}
+                  onChange={(e) => setSaborCategoria(e.target.value)}
+                  className="w-full h-8 px-2 rounded-lg border border-[#CBD5E1] bg-white text-xs font-semibold"
                 >
-                  <span className="font-extrabold text-[#0F172A]">{b.nome}</span>
-                  <span className="font-extrabold text-[#15803D] tabular-nums">
-                    {b.preco === 0 ? 'R$ 0,00' : `+ ${formatBRL(b.preco)}`}
-                  </span>
+                  {pizzaCategorias.map((cat) => (
+                    <option key={cat} value={cat}>
+                      Categoria de preço: {cat}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-1.5">
+                  {editingSaborId && (
+                    <button
+                      type="button"
+                      onClick={resetSaborForm}
+                      className="h-8 px-3 rounded-lg border border-[#DCE2EC] bg-white text-xs font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="flex-1 h-8 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {editingSaborId ? 'Salvar sabor' : '+ Adicionar sabor'}
+                  </button>
                 </div>
-              ))}
+              </form>
             </div>
-            <form onSubmit={handleAddBorda} className="space-y-2 pt-2 border-t border-[#E6E9EF]">
-              <div className="grid grid-cols-3 gap-1.5">
-                <input
-                  type="text"
-                  required
-                  value={bordaNome}
-                  onChange={(e) => setBordaNome(e.target.value)}
-                  placeholder="Ex: Alho poró"
-                  className="col-span-2 h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
-                />
-                <input
-                  type="number"
-                  step="0.50"
-                  min="0"
-                  value={bordaPreco}
-                  onChange={(e) => setBordaPreco(e.target.value)}
-                  placeholder="R$"
-                  className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
-                />
+
+            {/* BORDAS (PIZZA_BORDAS) */}
+            <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
+                  Bordas ({workspace.pizza_bordas.length})
+                </h3>
+                {editingBordaId && (
+                  <button
+                    type="button"
+                    onClick={resetBordaForm}
+                    className="text-[11px] font-bold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                  >
+                    Cancelar edição
+                  </button>
+                )}
               </div>
-              <button
-                type="submit"
-                className="w-full h-8 rounded-lg bg-orange-600 text-white text-xs font-bold cursor-pointer"
-              >
-                + Adicionar borda
-              </button>
-            </form>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {workspace.pizza_bordas.map((b) => (
+                  <div
+                    key={b.id}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between text-xs gap-2 ${
+                      editingBordaId === b.id
+                        ? 'bg-orange-100/70 border-orange-500'
+                        : 'bg-[#FAFBFD] border-[#E6E9EF]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-[#0F172A] truncate">{b.nome}</p>
+                      <p className="font-bold text-[#15803D] tabular-nums text-[11px]">
+                        {b.preco === 0 ? 'R$ 0,00' : `+ ${formatBRL(b.preco)}`}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditBorda(b)}
+                        title={`Editar ${b.nome}`}
+                        aria-label={`Editar borda ${b.nome}`}
+                        className="h-7 w-7 rounded-lg bg-white border border-[#DCE2EC] text-[#0F172A] hover:border-orange-500 hover:text-orange-700 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBorda(b)}
+                        title={`Excluir ${b.nome}`}
+                        aria-label={`Excluir borda ${b.nome}`}
+                        className="h-7 w-7 rounded-lg bg-white border border-[#DCE2EC] text-[#94A3B8] hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleSaveBorda} className="space-y-2 pt-2 border-t border-[#E6E9EF]">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={bordaNome}
+                    onChange={(e) => setBordaNome(e.target.value)}
+                    placeholder="Ex: Catupiry"
+                    className="col-span-2 h-8 px-2.5 rounded-lg border border-[#CBD5E1] text-xs"
+                  />
+                  <input
+                    type="number"
+                    step="0.50"
+                    min="0"
+                    value={bordaPreco}
+                    onChange={(e) => setBordaPreco(e.target.value)}
+                    placeholder="R$"
+                    className="h-8 px-2 rounded-lg border border-[#CBD5E1] text-xs tabular-nums"
+                  />
+                </div>
+                <div className="flex gap-1.5">
+                  {editingBordaId && (
+                    <button
+                      type="button"
+                      onClick={resetBordaForm}
+                      className="h-8 px-3 rounded-lg border border-[#DCE2EC] bg-white text-xs font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="flex-1 h-8 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {editingBordaId ? 'Salvar borda' : '+ Adicionar borda'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}
@@ -901,7 +1289,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                     required
                     value={prodNome}
                     onChange={(e) => setProdNome(e.target.value)}
-                    placeholder="Ex: Botijão P13"
+                    placeholder={placeholders.nome}
                     className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF]"
                   />
                 </div>
@@ -911,7 +1299,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                     type="text"
                     value={prodSku}
                     onChange={(e) => setProdSku(e.target.value)}
-                    placeholder="Ex: GAS-P13"
+                    placeholder={placeholders.sku}
                     className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm font-mono focus:outline-none focus:border-[#0052FF]"
                   />
                 </div>
@@ -938,7 +1326,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                     required
                     value={prodUnidade}
                     onChange={(e) => setProdUnidade(e.target.value)}
-                    placeholder="un, kg, L, kit"
+                    placeholder={placeholders.unidade}
                     className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm"
                   />
                 </div>
@@ -1031,7 +1419,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                   rows={2}
                   value={prodDesc}
                   onChange={(e) => setProdDesc(e.target.value)}
-                  placeholder="Descrição curta do produto"
+                  placeholder={placeholders.descricao}
                   className="w-full p-3 rounded-xl border border-[#CBD5E1] text-sm resize-none"
                 />
               </div>
@@ -1221,7 +1609,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                           )
                         )
                       }
-                      placeholder="Ex: Botijão P13"
+                      placeholder={placeholders.comboItem}
                       className="flex-1 h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs"
                     />
                   </div>

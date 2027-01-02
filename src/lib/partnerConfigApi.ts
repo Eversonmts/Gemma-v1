@@ -115,6 +115,12 @@ export interface PartnerCombo {
   ativo: boolean;
 }
 
+export const DEFAULT_PIZZA_CATEGORIAS = [
+  'Tradicional',
+  'Especial',
+  'Premium',
+] as const;
+
 export interface PizzaTamanho {
   id: string;
   parceiro_id: string;
@@ -122,6 +128,7 @@ export interface PizzaTamanho {
   fatias: number;
   max_sabores: number;
   preco_base: number;
+  precos_por_categoria?: Record<string, number>;
   ativo: boolean;
 }
 
@@ -131,7 +138,7 @@ export interface PizzaSabor {
   nome: string;
   descricao: string;
   categoria: string;
-  preco_adicional: number;
+  preco_adicional: number; // mantido por compatibilidade legado; precificação oficial usa categoria × tamanho
   ativo: boolean;
 }
 
@@ -172,10 +179,148 @@ export interface PartnerWorkspaceState {
   categorias: PartnerCategory[];
   produtos: PartnerCatalogItem[];
   combos: PartnerCombo[];
+  pizza_categorias?: string[];
   pizza_tamanhos: PizzaTamanho[];
   pizza_sabores: PizzaSabor[];
   pizza_bordas: PizzaBorda[];
   fila_impressao: PrintQueueTicket[];
+}
+
+export interface SegmentPlaceholders {
+  sku: string;
+  nome: string;
+  descricao: string;
+  unidade: string;
+  comboItem: string;
+  categoria: string;
+}
+
+export function getSegmentPlaceholders(
+  tipo?: PortalTipoPreview | string | null
+): SegmentPlaceholders {
+  switch (tipo) {
+    case 'pizzaria':
+      return {
+        sku: 'Ex: PIZ-CAL-G',
+        nome: 'Ex: Calabresa',
+        descricao: 'Ex: Molho, mussarela, calabresa e cebola',
+        unidade: 'Ex: un',
+        comboItem: 'Ex: Pizza Grande + Refri 2L',
+        categoria: 'Ex: Pizzas Especiais, Doces, Bebidas',
+      };
+    case 'distribuidora_gas':
+      return {
+        sku: 'Ex: GAS-P13',
+        nome: 'Ex: Botijão P13',
+        descricao: 'Ex: Botijão 13kg com lacre de segurança',
+        unidade: 'Ex: un',
+        comboItem: 'Ex: Botijão P13',
+        categoria: 'Ex: Botijões, Galões, Água',
+      };
+    case 'aviario':
+      return {
+        sku: 'Ex: KIT-04',
+        nome: 'Ex: Kit 04 Galinhas Caipiras',
+        descricao: 'Ex: Kit com 04 Galinhas Caipiras abatidas e limpas, prontas para o preparo.',
+        unidade: 'Ex: kit',
+        comboItem: 'Ex: Kit 04 Galinhas Caipiras',
+        categoria: 'Ex: Kits, Cortes, Temperos',
+      };
+    default:
+      return {
+        sku: 'Ex: PROD-001',
+        nome: 'Ex: Nome do produto',
+        descricao: 'Ex: Descrição curta do produto',
+        unidade: 'Ex: un',
+        comboItem: 'Ex: Nome do item',
+        categoria: 'Ex: Destaques, Promoções, Geral',
+      };
+  }
+}
+
+export function normalizePizzaCategoryName(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return 'Tradicional';
+  const low = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (low === 'tradicionais' || low === 'tradicional' || low === 'cardapio' || low === 'pizzas') {
+    return 'Tradicional';
+  }
+  if (low === 'especiais' || low === 'especial') {
+    return 'Especial';
+  }
+  if (low === 'premium' || low === 'premiums' || low === 'gourmet' || low === 'nobre') {
+    return 'Premium';
+  }
+  return clean;
+}
+
+export function getPizzaPriceForCategory(
+  tamanho: PizzaTamanho | null | undefined,
+  categoria?: string | null
+): number {
+  if (!tamanho) return 0;
+  const target = normalizePizzaCategoryName(categoria);
+  const map = tamanho.precos_por_categoria || {};
+  const exact = map[target];
+  if (typeof exact === 'number' && Number.isFinite(exact) && exact >= 0) {
+    return Number(exact.toFixed(2));
+  }
+  const lowerTarget = target.toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (normalizePizzaCategoryName(k).toLowerCase() === lowerTarget) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) return Number(n.toFixed(2));
+    }
+  }
+  return Number((Number(tamanho.preco_base) || 0).toFixed(2));
+}
+
+export function calculatePizzaPriceByHighestCategory(
+  tamanho: PizzaTamanho | null | undefined,
+  sabores: PizzaSabor[],
+  borda?: PizzaBorda | null
+): {
+  basePrice: number;
+  winningCategory: string;
+  bordaPrice: number;
+  total: number;
+} {
+  if (!tamanho) {
+    return { basePrice: 0, winningCategory: 'Tradicional', bordaPrice: 0, total: 0 };
+  }
+
+  let basePrice = Number((Number(tamanho.preco_base) || 0).toFixed(2));
+  let winningCategory = 'Tradicional';
+
+  if (sabores.length > 0) {
+    basePrice = -1;
+    for (const s of sabores) {
+      const cat = normalizePizzaCategoryName(s.categoria);
+      const p = getPizzaPriceForCategory(tamanho, cat);
+      if (p > basePrice) {
+        basePrice = p;
+        winningCategory = cat;
+      }
+    }
+    if (basePrice < 0) basePrice = 0;
+  } else if (tamanho.precos_por_categoria) {
+    const firstEntry = Object.entries(tamanho.precos_por_categoria)[0];
+    if (firstEntry && Number.isFinite(Number(firstEntry[1]))) {
+      winningCategory = normalizePizzaCategoryName(firstEntry[0]);
+      basePrice = Number(Number(firstEntry[1]).toFixed(2));
+    }
+  }
+
+  const bordaPrice = Math.max(0, Number((Number(borda?.preco) || 0).toFixed(2)));
+  return {
+    basePrice: Number(basePrice.toFixed(2)),
+    winningCategory,
+    bordaPrice,
+    total: Number((basePrice + bordaPrice).toFixed(2)),
+  };
 }
 
 export const EXCLUSION_CHIPS = [
@@ -365,20 +510,58 @@ export function buildDefaultWorkspace(
   const produtos: PartnerCatalogItem[] = [];
   const combos: PartnerCombo[] = [];
 
+  const pizza_categorias = [...DEFAULT_PIZZA_CATEGORIAS];
+
   const pizza_tamanhos: PizzaTamanho[] = [
-    { id: `${parceiroId}-tam-p`, parceiro_id: parceiroId, nome: 'Broto', fatias: 4, max_sabores: 1, preco_base: 34, ativo: true },
-    { id: `${parceiroId}-tam-m`, parceiro_id: parceiroId, nome: 'Média', fatias: 6, max_sabores: 2, preco_base: 46, ativo: true },
-    { id: `${parceiroId}-tam-g`, parceiro_id: parceiroId, nome: 'Grande', fatias: 8, max_sabores: 2, preco_base: 56, ativo: true },
-    { id: `${parceiroId}-tam-gg`, parceiro_id: parceiroId, nome: 'Família', fatias: 12, max_sabores: 3, preco_base: 72, ativo: true },
+    {
+      id: `${parceiroId}-tam-p`,
+      parceiro_id: parceiroId,
+      nome: 'Broto',
+      fatias: 4,
+      max_sabores: 1,
+      preco_base: 34,
+      precos_por_categoria: { Tradicional: 34, Especial: 40, Premium: 46 },
+      ativo: true,
+    },
+    {
+      id: `${parceiroId}-tam-m`,
+      parceiro_id: parceiroId,
+      nome: 'Média',
+      fatias: 6,
+      max_sabores: 2,
+      preco_base: 46,
+      precos_por_categoria: { Tradicional: 46, Especial: 54, Premium: 62 },
+      ativo: true,
+    },
+    {
+      id: `${parceiroId}-tam-g`,
+      parceiro_id: parceiroId,
+      nome: 'Grande',
+      fatias: 8,
+      max_sabores: 2,
+      preco_base: 56,
+      precos_por_categoria: { Tradicional: 56, Especial: 66, Premium: 76 },
+      ativo: true,
+    },
+    {
+      id: `${parceiroId}-tam-gg`,
+      parceiro_id: parceiroId,
+      nome: 'Família',
+      fatias: 12,
+      max_sabores: 3,
+      preco_base: 72,
+      precos_por_categoria: { Tradicional: 72, Especial: 84, Premium: 96 },
+      ativo: true,
+    },
   ];
 
   const pizza_sabores: PizzaSabor[] = [
-    { id: `${parceiroId}-sab-calabresa`, parceiro_id: parceiroId, nome: 'Calabresa', descricao: 'Molho, mussarela, calabresa fatiada e cebola.', categoria: 'Tradicionais', preco_adicional: 0, ativo: true },
-    { id: `${parceiroId}-sab-marguerita`, parceiro_id: parceiroId, nome: 'Marguerita', descricao: 'Mussarela, tomate em rodelas e manjericão fresco.', categoria: 'Tradicionais', preco_adicional: 0, ativo: true },
-    { id: `${parceiroId}-sab-frango`, parceiro_id: parceiroId, nome: 'Frango c/ Catupiry', descricao: 'Frango desfiado temperado e Catupiry original.', categoria: 'Especiais', preco_adicional: 4, ativo: true },
-    { id: `${parceiroId}-sab-quatroq`, parceiro_id: parceiroId, nome: 'Quatro Queijos', descricao: 'Mussarela, provolone, parmesão e gorgonzola.', categoria: 'Especiais', preco_adicional: 6, ativo: true },
-    { id: `${parceiroId}-sab-portuguesa`, parceiro_id: parceiroId, nome: 'Portuguesa', descricao: 'Presunto, ovo, cebola, ervilha e azeitonas.', categoria: 'Tradicionais', preco_adicional: 3, ativo: true },
-    { id: `${parceiroId}-sab-lombo`, parceiro_id: parceiroId, nome: 'Lombo Canadense', descricao: 'Lombo defumado, requeijão cremoso e orégano.', categoria: 'Especiais', preco_adicional: 6, ativo: true },
+    { id: `${parceiroId}-sab-calabresa`, parceiro_id: parceiroId, nome: 'Calabresa', descricao: 'Molho, mussarela, calabresa fatiada e cebola.', categoria: 'Tradicional', preco_adicional: 0, ativo: true },
+    { id: `${parceiroId}-sab-marguerita`, parceiro_id: parceiroId, nome: 'Marguerita', descricao: 'Mussarela, tomate em rodelas e manjericão fresco.', categoria: 'Tradicional', preco_adicional: 0, ativo: true },
+    { id: `${parceiroId}-sab-portuguesa`, parceiro_id: parceiroId, nome: 'Portuguesa', descricao: 'Presunto, ovo, cebola, ervilha e azeitonas.', categoria: 'Tradicional', preco_adicional: 0, ativo: true },
+    { id: `${parceiroId}-sab-frango`, parceiro_id: parceiroId, nome: 'Frango c/ Catupiry', descricao: 'Frango desfiado temperado e Catupiry original.', categoria: 'Especial', preco_adicional: 0, ativo: true },
+    { id: `${parceiroId}-sab-lombo`, parceiro_id: parceiroId, nome: 'Lombo Canadense', descricao: 'Lombo defumado, requeijão cremoso e orégano.', categoria: 'Especial', preco_adicional: 0, ativo: true },
+    { id: `${parceiroId}-sab-quatroq`, parceiro_id: parceiroId, nome: 'Quatro Queijos', descricao: 'Mussarela, provolone, parmesão e gorgonzola.', categoria: 'Premium', preco_adicional: 0, ativo: true },
   ];
 
   const pizza_bordas: PizzaBorda[] = [
@@ -394,6 +577,7 @@ export function buildDefaultWorkspace(
     categorias,
     produtos,
     combos,
+    pizza_categorias,
     pizza_tamanhos,
     pizza_sabores,
     pizza_bordas,
@@ -485,6 +669,63 @@ export function readPartnerWorkspace(
           ...bordas,
         ];
 
+    const rawSabores =
+      Array.isArray(parsed.pizza_sabores) && parsed.pizza_sabores.length > 0
+        ? parsed.pizza_sabores
+        : def.pizza_sabores;
+    const normalizedSabores: PizzaSabor[] = rawSabores.map((s) => ({
+      ...s,
+      categoria: normalizePizzaCategoryName(s.categoria),
+    }));
+
+    const catSet = new Set<string>(DEFAULT_PIZZA_CATEGORIAS);
+    if (Array.isArray(parsed.pizza_categorias)) {
+      parsed.pizza_categorias.forEach((c) => {
+        const norm = normalizePizzaCategoryName(c);
+        if (norm) catSet.add(norm);
+      });
+    }
+    normalizedSabores.forEach((s) => {
+      if (s.categoria) catSet.add(normalizePizzaCategoryName(s.categoria));
+    });
+    const rawTamanhos =
+      Array.isArray(parsed.pizza_tamanhos) && parsed.pizza_tamanhos.length > 0
+        ? parsed.pizza_tamanhos
+        : def.pizza_tamanhos;
+    rawTamanhos.forEach((t) => {
+      if (t.precos_por_categoria) {
+        Object.keys(t.precos_por_categoria).forEach((k) => {
+          const norm = normalizePizzaCategoryName(k);
+          if (norm) catSet.add(norm);
+        });
+      }
+    });
+    const pizzaCategorias = Array.from(catSet);
+
+    const normalizedTamanhos: PizzaTamanho[] = rawTamanhos.map((t) => {
+      const defMatch = def.pizza_tamanhos.find(
+        (dt) => dt.nome.toLowerCase() === t.nome.toLowerCase() || dt.id === t.id
+      );
+      const base = Math.max(0, Number(t.preco_base) || defMatch?.preco_base || 0);
+      const nextMap: Record<string, number> = {};
+      pizzaCategorias.forEach((cat, idx) => {
+        const existing = t.precos_por_categoria?.[cat];
+        if (typeof existing === 'number' && Number.isFinite(existing) && existing >= 0) {
+          nextMap[cat] = Number(existing.toFixed(2));
+        } else if (defMatch?.precos_por_categoria?.[cat] !== undefined) {
+          nextMap[cat] = defMatch.precos_por_categoria[cat];
+        } else {
+          const bump = cat === 'Especial' ? 8 : cat === 'Premium' ? 16 : idx * 6;
+          nextMap[cat] = Number((base + bump).toFixed(2));
+        }
+      });
+      return {
+        ...t,
+        preco_base: nextMap.Tradicional ?? base,
+        precos_por_categoria: nextMap,
+      };
+    });
+
     return {
       config: { ...def.config, ...(parsed.config || {}), parceiro_id: parceiroId },
       categorias:
@@ -493,14 +734,9 @@ export function readPartnerWorkspace(
           : def.categorias,
       produtos: Array.isArray(parsed.produtos) ? parsed.produtos : def.produtos,
       combos: Array.isArray(parsed.combos) ? parsed.combos : def.combos,
-      pizza_tamanhos:
-        Array.isArray(parsed.pizza_tamanhos) && parsed.pizza_tamanhos.length > 0
-          ? parsed.pizza_tamanhos
-          : def.pizza_tamanhos,
-      pizza_sabores:
-        Array.isArray(parsed.pizza_sabores) && parsed.pizza_sabores.length > 0
-          ? parsed.pizza_sabores
-          : def.pizza_sabores,
+      pizza_categorias: pizzaCategorias,
+      pizza_tamanhos: normalizedTamanhos,
+      pizza_sabores: normalizedSabores,
       pizza_bordas: normalizedBordas,
       fila_impressao: Array.isArray(parsed.fila_impressao)
         ? parsed.fila_impressao
@@ -665,28 +901,98 @@ export function deleteCombo(parceiroId: string, comboId: string): void {
   });
 }
 
+function syncPizzaCatalogBestEffort(parceiroId: string, ws: PartnerWorkspaceState): void {
+  if (!isUuid(parceiroId)) return;
+  void supabase
+    .schema('parceiro_portal')
+    .from('parceiro_configuracoes')
+    .upsert(
+      {
+        parceiro_id: parceiroId,
+        nome_exibicao: ws.config.nome_exibicao,
+        pizza_categorias: ws.pizza_categorias || [...DEFAULT_PIZZA_CATEGORIAS],
+        pizza_tamanhos: ws.pizza_tamanhos,
+        pizza_sabores: ws.pizza_sabores,
+        pizza_bordas: ws.pizza_bordas,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'parceiro_id' }
+    )
+    .then(() => {});
+}
+
+export function savePizzaCategoria(parceiroId: string, rawNome: string): string | null {
+  const clean = normalizePizzaCategoryName(rawNome);
+  if (!clean) return null;
+  const ws = readPartnerWorkspace(parceiroId);
+  const currentCats = ws.pizza_categorias || [...DEFAULT_PIZZA_CATEGORIAS];
+  if (currentCats.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+    return currentCats.find((c) => c.toLowerCase() === clean.toLowerCase()) || clean;
+  }
+  const nextCats = [...currentCats, clean];
+  const nextTamanhos = ws.pizza_tamanhos.map((t) => ({
+    ...t,
+    precos_por_categoria: {
+      ...(t.precos_por_categoria || {}),
+      [clean]: t.precos_por_categoria?.[clean] ?? t.preco_base,
+    },
+  }));
+  const nextWs: PartnerWorkspaceState = {
+    ...ws,
+    pizza_categorias: nextCats,
+    pizza_tamanhos: nextTamanhos,
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
+  return clean;
+}
+
 export function savePizzaTamanho(
   parceiroId: string,
   item: Omit<PizzaTamanho, 'id' | 'parceiro_id'> & { id?: string }
 ): PizzaTamanho {
   const ws = readPartnerWorkspace(parceiroId);
+  const cats = ws.pizza_categorias || [...DEFAULT_PIZZA_CATEGORIAS];
+  const precosMap: Record<string, number> = {};
+  cats.forEach((cat) => {
+    const rawVal = item.precos_por_categoria?.[cat];
+    const parsed = Number(rawVal);
+    precosMap[cat] = Number.isFinite(parsed) && parsed >= 0
+      ? Number(parsed.toFixed(2))
+      : Math.max(0, Number(item.preco_base) || 0);
+  });
+  const basePrice = precosMap.Tradicional ?? Math.max(0, Number(item.preco_base) || 0);
+
   const saved: PizzaTamanho = {
     id: item.id || makeId(`${parceiroId}-tam`),
     parceiro_id: parceiroId,
     nome: item.nome.trim(),
     fatias: Math.max(1, Math.round(Number(item.fatias) || 4)),
     max_sabores: Math.max(1, Math.min(4, Math.round(Number(item.max_sabores) || 1))),
-    preco_base: Math.max(0, Number(item.preco_base) || 0),
+    preco_base: basePrice,
+    precos_por_categoria: precosMap,
     ativo: item.ativo,
   };
   const exists = ws.pizza_tamanhos.some((t) => t.id === saved.id);
-  writePartnerWorkspace(parceiroId, {
+  const nextWs: PartnerWorkspaceState = {
     ...ws,
     pizza_tamanhos: exists
       ? ws.pizza_tamanhos.map((t) => (t.id === saved.id ? saved : t))
       : [...ws.pizza_tamanhos, saved],
-  });
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
   return saved;
+}
+
+export function deletePizzaTamanho(parceiroId: string, tamanhoId: string): void {
+  const ws = readPartnerWorkspace(parceiroId);
+  const nextWs: PartnerWorkspaceState = {
+    ...ws,
+    pizza_tamanhos: ws.pizza_tamanhos.filter((t) => t.id !== tamanhoId),
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
 }
 
 export function savePizzaSabor(
@@ -694,23 +1000,42 @@ export function savePizzaSabor(
   item: Omit<PizzaSabor, 'id' | 'parceiro_id'> & { id?: string }
 ): PizzaSabor {
   const ws = readPartnerWorkspace(parceiroId);
+  const normCat = normalizePizzaCategoryName(item.categoria);
+  const cats = ws.pizza_categorias || [...DEFAULT_PIZZA_CATEGORIAS];
+  const nextCats = cats.some((c) => c.toLowerCase() === normCat.toLowerCase())
+    ? cats
+    : [...cats, normCat];
+
   const saved: PizzaSabor = {
     id: item.id || makeId(`${parceiroId}-sab`),
     parceiro_id: parceiroId,
     nome: item.nome.trim(),
     descricao: item.descricao.trim(),
-    categoria: item.categoria.trim() || 'Tradicionais',
-    preco_adicional: Math.max(0, Number(item.preco_adicional) || 0),
+    categoria: normCat,
+    preco_adicional: 0,
     ativo: item.ativo,
   };
   const exists = ws.pizza_sabores.some((s) => s.id === saved.id);
-  writePartnerWorkspace(parceiroId, {
+  const nextWs: PartnerWorkspaceState = {
     ...ws,
+    pizza_categorias: nextCats,
     pizza_sabores: exists
       ? ws.pizza_sabores.map((s) => (s.id === saved.id ? saved : s))
       : [...ws.pizza_sabores, saved],
-  });
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
   return saved;
+}
+
+export function deletePizzaSabor(parceiroId: string, saborId: string): void {
+  const ws = readPartnerWorkspace(parceiroId);
+  const nextWs: PartnerWorkspaceState = {
+    ...ws,
+    pizza_sabores: ws.pizza_sabores.filter((s) => s.id !== saborId),
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
 }
 
 export function savePizzaBorda(
@@ -726,13 +1051,25 @@ export function savePizzaBorda(
     ativo: item.ativo,
   };
   const exists = ws.pizza_bordas.some((b) => b.id === saved.id);
-  writePartnerWorkspace(parceiroId, {
+  const nextWs: PartnerWorkspaceState = {
     ...ws,
     pizza_bordas: exists
       ? ws.pizza_bordas.map((b) => (b.id === saved.id ? saved : b))
       : [...ws.pizza_bordas, saved],
-  });
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
   return saved;
+}
+
+export function deletePizzaBorda(parceiroId: string, bordaId: string): void {
+  const ws = readPartnerWorkspace(parceiroId);
+  const nextWs: PartnerWorkspaceState = {
+    ...ws,
+    pizza_bordas: ws.pizza_bordas.filter((b) => b.id !== bordaId),
+  };
+  writePartnerWorkspace(parceiroId, nextWs);
+  syncPizzaCatalogBestEffort(parceiroId, nextWs);
 }
 
 function isUuid(val: string): boolean {

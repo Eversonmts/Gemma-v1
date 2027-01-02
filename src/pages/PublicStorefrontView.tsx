@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Copy,
   CreditCard,
@@ -21,6 +22,7 @@ import {
   Minus,
   Package,
   Phone,
+  Pizza,
   Plus,
   QrCode,
   Search,
@@ -92,6 +94,11 @@ import {
 import { StorefrontNationalNotice } from '../components/storefront/StorefrontNationalNotice';
 import { StorefrontPwaInstallBanner } from '../components/storefront/StorefrontPwaInstallBanner';
 import { StorefrontCheckoutWizard } from '../components/storefront/StorefrontCheckoutWizard';
+import {
+  ExternalPizzaFlavorInput,
+  PizzaBuilderModal,
+} from '../components/portal/PizzaBuilderModal';
+import { PizzaBuildSelection } from '../lib/partnerConfigApi';
 import { CustomerPhoneAuthModal } from '../components/storefront/CustomerPhoneAuthModal';
 import {
   CheckoutSavedAddress,
@@ -159,6 +166,45 @@ type InformativePayment = 'dinheiro' | 'cartao' | 'pix';
 type CatalogFilter = 'inicio' | 'kits' | 'avulsos';
 type InfoModalKind = null | 'entregas' | 'informacoes';
 
+const PIZZA_CART_PREFIX = '__pizza__:';
+
+interface BuiltPizzaCartItem {
+  key: string;
+  quantidade: number;
+  selection: PizzaBuildSelection;
+}
+
+const isPizzaMenuProduct = (p: Produto): boolean => {
+  const cat = String((p as { categoria?: string | null }).categoria || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const nome = String(p.nome || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (cat.includes('pizza') || nome.includes('pizza')) return true;
+  const nonPizzaTokens = [
+    'bebida',
+    'refrigerante',
+    'agua',
+    'suco',
+    'cerveja',
+    'vinho',
+    'energetico',
+    'porcao',
+    'porcoes',
+    'batata',
+    'lanche',
+    'hamburguer',
+    'esfiha',
+    'combo',
+    'sobremesa',
+  ];
+  if (nonPizzaTokens.some((tok) => cat.includes(tok))) return false;
+  return true;
+};
+
 export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   empresaSlug: empresaSlugProp = null,
   sellerSlug = null,
@@ -186,6 +232,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     [resolvedPartner]
   );
   const isPartnerStore = storeSource === 'parceiro_portal';
+  const isPizzariaPartner =
+    isPartnerStore && resolvedPartner?.tipo_preview === 'pizzaria';
   const matchingCtxEmpresa =
     ctxEmpresa &&
     empresaSlug &&
@@ -236,6 +284,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [products, setProducts] = useState<Produto[]>([]);
   const [deliveryFees, setDeliveryFees] = useState<TaxaEntregaBairro[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [builtPizzas, setBuiltPizzas] = useState<BuiltPizzaCartItem[]>([]);
+  const [pizzaBuilderProduct, setPizzaBuilderProduct] = useState<Produto | null>(null);
+  const [showBuiltPizzasDrawer, setShowBuiltPizzasDrawer] = useState(false);
 
   // Identificação & Rastreio / Área Minha Conta (login rápido por telefone, isolado por empresa)
   const [lookupPhoneInput, setLookupPhoneInput] = useState('');
@@ -443,6 +494,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setAllProducts([]);
     setProducts([]);
     setDeliveryFees([]);
+    setBuiltPizzas([]);
+    setPizzaBuilderProduct(null);
+    setShowBuiltPizzasDrawer(false);
 
     // 1. Só executa a busca se slug && slug.trim().length > 0 (evita erro "query: Too small")
     if (!cleanSlug) {
@@ -1124,6 +1178,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     // Limpa apenas o carrinho e a etapa de checkout, mantendo sessão e endereços salvos da empresa atual
     setConfirmation(null);
     setQuantities({});
+    setBuiltPizzas([]);
+    setPizzaBuilderProduct(null);
+    setShowBuiltPizzasDrawer(false);
     setIsCheckoutOpen(false);
     setIsTrackerOpen(false);
     setTrackingTokenParam(null);
@@ -1392,14 +1449,47 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     });
   }, [products, activeFilter, activeCategory, searchQuery]);
 
+  const externalPizzaFlavors = useMemo<ExternalPizzaFlavorInput[]>(() => {
+    if (!isPizzariaPartner) return [];
+    return products.filter(isPizzaMenuProduct).map((p) => ({
+      id: p.id,
+      nome: p.nome,
+      descricao: (p as { descricao?: string | null }).descricao || p.variacao || null,
+      categoria: String((p as { categoria?: string | null }).categoria || '').trim() || null,
+    }));
+  }, [isPizzariaPartner, products]);
+
+  const builtPizzaSelectedItems = useMemo<
+    Array<{ produto: Produto; quantidade: number }>
+  >(() => {
+    if (!isPizzariaPartner) return [];
+    return builtPizzas.map((bp) => ({
+      quantidade: bp.quantidade,
+      produto: {
+        id: `${PIZZA_CART_PREFIX}${bp.key}`,
+        created_at: new Date().toISOString(),
+        nome: bp.selection.resumo_cozinha,
+        variacao: null,
+        preco_custo: 0,
+        preco_venda: bp.selection.preco_total,
+        estoque_atual: 99,
+        ativo: true,
+        tipo_produto: 'raiz',
+        exibir_loja_virtual: true,
+        empresa_id: resolvedPartner?.id || null,
+      },
+    }));
+  }, [isPizzariaPartner, builtPizzas, resolvedPartner?.id]);
+
   const selectedItems = useMemo(() => {
-    return products
+    const regular = products
       .map((p) => ({
         produto: p,
         quantidade: Math.max(0, quantities[p.id] || 0),
       }))
       .filter((it) => it.quantidade > 0);
-  }, [products, quantities]);
+    return isPizzariaPartner ? [...regular, ...builtPizzaSelectedItems] : regular;
+  }, [products, quantities, isPizzariaPartner, builtPizzaSelectedItems]);
 
   const totalItemsCount = useMemo(
     () => selectedItems.reduce((sum, it) => sum + it.quantidade, 0),
@@ -1474,7 +1564,43 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     );
   }, [settings.nome_loja]);
 
+  const updateBuiltPizzaQty = (key: string, delta: number) => {
+    setBuiltPizzas((prev) =>
+      prev
+        .map((bp) =>
+          bp.key === key
+            ? { ...bp, quantidade: Math.max(0, Math.min(99, bp.quantidade + delta)) }
+            : bp
+        )
+        .filter((bp) => bp.quantidade > 0)
+    );
+  };
+
+  const removeBuiltPizza = (key: string) => {
+    setBuiltPizzas((prev) => prev.filter((bp) => bp.key !== key));
+  };
+
+  const handleConfirmBuiltPizza = (selection: PizzaBuildSelection) => {
+    const signature = `${selection.resumo_cozinha}__${selection.preco_total.toFixed(2)}`;
+    setBuiltPizzas((prev) => {
+      const existing = prev.find((bp) => bp.key === signature);
+      if (existing) {
+        return prev.map((bp) =>
+          bp.key === signature ? { ...bp, quantidade: Math.min(99, bp.quantidade + 1) } : bp
+        );
+      }
+      return [...prev, { key: signature, quantidade: 1, selection }];
+    });
+    setPizzaBuilderProduct(null);
+    toast.success(`Pizza adicionada: ${formatBRL(selection.preco_total)}`);
+  };
+
   const updateQty = (product: Produto, delta: number) => {
+    if (product.id.startsWith(PIZZA_CART_PREFIX)) {
+      const key = product.id.slice(PIZZA_CART_PREFIX.length);
+      updateBuiltPizzaQty(key, delta);
+      return;
+    }
     const maxStock = getProductAvailableStock(product, allProducts);
     setQuantities((prev) => {
       const current = prev[product.id] || 0;
@@ -1484,6 +1610,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   };
 
   const removeProductFromCart = (productId: string) => {
+    if (productId.startsWith(PIZZA_CART_PREFIX)) {
+      const key = productId.slice(PIZZA_CART_PREFIX.length);
+      removeBuiltPizza(key);
+      return;
+    }
     setQuantities((prev) => {
       const next = { ...prev };
       delete next[productId];
@@ -2561,6 +2692,18 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
                   {filteredProducts.map((p) => {
+                    const isPizzaItem = isPizzariaPartner && isPizzaMenuProduct(p);
+                    const flavorInCartCount = isPizzaItem
+                      ? builtPizzas.reduce((sum, bp) => {
+                          const targetName = p.nome.trim().toLowerCase();
+                          const matched = bp.selection.sabores.some(
+                            (s) =>
+                              s.id === p.id ||
+                              s.nome.trim().toLowerCase() === targetName
+                          );
+                          return matched ? sum + bp.quantidade : sum;
+                        }, 0)
+                      : 0;
                     const qty = quantities[p.id] || 0;
                     const maxStock = getProductAvailableStock(p, allProducts);
                     const isKit = p.tipo_produto === 'kit';
@@ -2586,18 +2729,30 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         tabIndex={maxStock > 0 ? 0 : undefined}
                         aria-label={
                           maxStock > 0
-                            ? `Adicionar ${p.nome} ao pedido`
+                            ? isPizzaItem
+                              ? `Montar pizza com sabor ${p.nome}`
+                              : `Adicionar ${p.nome} ao pedido`
                             : `${p.nome} esgotado`
                         }
                         onClick={() => {
-                          if (maxStock > 0 && qty < maxStock) {
+                          if (maxStock <= 0) return;
+                          if (isPizzaItem) {
+                            setPizzaBuilderProduct(p);
+                            return;
+                          }
+                          if (qty < maxStock) {
                             updateQty(p, 1);
                           }
                         }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            if (maxStock > 0 && qty < maxStock) {
+                            if (maxStock <= 0) return;
+                            if (isPizzaItem) {
+                              setPizzaBuilderProduct(p);
+                              return;
+                            }
+                            if (qty < maxStock) {
                               updateQty(p, 1);
                             }
                           }
@@ -2607,7 +2762,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(15,23,42,0.07)] active:scale-[0.99]'
                             : 'opacity-75 cursor-not-allowed'
                         } ${
-                          qty > 0
+                          (isPizzaItem ? flavorInCartCount > 0 : qty > 0)
                             ? 'border-[#166534] ring-1 ring-[#166534]/20'
                             : 'border-[#E7E2D8]'
                         }`}
@@ -2678,44 +2833,65 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                               {formatBRL(p.preco_venda)}
                             </span>
 
-                            {/* Stepper "- 0 +" confortável para toque */}
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center h-9 bg-[#F6F5F2] border border-[#E2DDD3] rounded-full p-0.5 gap-0.5 shrink-0"
-                            >
+                            {isPizzaItem ? (
                               <button
                                 type="button"
+                                disabled={maxStock <= 0}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  updateQty(p, -1);
+                                  if (maxStock > 0) setPizzaBuilderProduct(p);
                                 }}
-                                disabled={qty <= 0}
-                                aria-label={`Remover uma unidade de ${p.nome}`}
-                                className="w-8 h-8 rounded-full flex items-center justify-center text-[#1C211E] hover:bg-white disabled:opacity-35 cursor-pointer transition-colors"
+                                aria-label={`Montar pizza com ${p.nome}`}
+                                className="h-9 px-3.5 rounded-full text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-40 shrink-0"
+                                style={{ backgroundColor: storePrimary }}
                               >
-                                <Minus className="w-3.5 h-3.5" />
+                                <Pizza className="w-3.5 h-3.5" />
+                                <span>
+                                  {flavorInCartCount > 0
+                                    ? `Montar · ${flavorInCartCount}`
+                                    : 'Montar'}
+                                </span>
                               </button>
-                              <span className="w-6 text-center tabular-nums text-sm font-extrabold text-[#1C211E]">
-                                {qty}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  updateQty(p, 1);
-                                }}
-                                disabled={qty >= maxStock}
-                                aria-label={`Adicionar uma unidade de ${p.nome}`}
-                                className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors disabled:opacity-35 ${
-                                  qty > 0
-                                    ? 'text-white shadow-xs'
-                                    : 'text-[#1C211E] hover:bg-white'
-                                }`}
-                                style={qty > 0 ? { backgroundColor: storePrimary } : undefined}
+                            ) : (
+                              /* Stepper "- 0 +" confortável para toque */
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center h-9 bg-[#F6F5F2] border border-[#E2DDD3] rounded-full p-0.5 gap-0.5 shrink-0"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateQty(p, -1);
+                                  }}
+                                  disabled={qty <= 0}
+                                  aria-label={`Remover uma unidade de ${p.nome}`}
+                                  className="w-8 h-8 rounded-full flex items-center justify-center text-[#1C211E] hover:bg-white disabled:opacity-35 cursor-pointer transition-colors"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="w-6 text-center tabular-nums text-sm font-extrabold text-[#1C211E]">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateQty(p, 1);
+                                  }}
+                                  disabled={qty >= maxStock}
+                                  aria-label={`Adicionar uma unidade de ${p.nome}`}
+                                  className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-colors disabled:opacity-35 ${
+                                    qty > 0
+                                      ? 'text-white shadow-xs'
+                                      : 'text-[#1C211E] hover:bg-white'
+                                  }`}
+                                  style={qty > 0 ? { backgroundColor: storePrimary } : undefined}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </article>
@@ -2744,11 +2920,94 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             {/* Barra fixa inferior do carrinho (Clique 1 -> Clique 2) */}
             {totalItemsCount > 0 && (
               <div className="fixed inset-x-0 bottom-0 z-30">
+                {isPizzariaPartner && showBuiltPizzasDrawer && builtPizzas.length > 0 && (
+                  <div className="max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto bg-white border-t border-x border-[#E5E0D7] rounded-t-2xl px-4 sm:px-6 py-3 shadow-[0_-12px_28px_rgba(15,23,42,0.12)] max-h-[45vh] overflow-y-auto space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-[#5C645E]">
+                        Pizzas montadas ({builtPizzas.reduce((s, b) => s + b.quantidade, 0)})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowBuiltPizzasDrawer(false)}
+                        className="text-xs font-bold text-[#5C645E] hover:text-[#1C211E] cursor-pointer"
+                      >
+                        Fechar
+                      </button>
+                    </div>
+                    {builtPizzas.map((bp) => (
+                      <div
+                        key={bp.key}
+                        className="flex items-start justify-between gap-3 rounded-xl border border-[#EAE5DC] bg-[#FAF8F5] px-3 py-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-[#1C211E] leading-snug">
+                            {bp.selection.resumo_cozinha}
+                          </p>
+                          <p className="text-xs font-extrabold text-[#15803D] tabular-nums mt-0.5">
+                            {formatBRL(bp.selection.preco_total * bp.quantidade)}
+                            {bp.quantidade > 1 && (
+                              <span className="text-[10px] font-semibold text-[#5C645E] ml-1">
+                                ({formatBRL(bp.selection.preco_total)} cada)
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <div className="inline-flex items-center h-8 bg-white border border-[#E2DDD3] rounded-full px-0.5 gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => updateBuiltPizzaQty(bp.key, -1)}
+                              aria-label="Remover uma pizza"
+                              className="w-6 h-6 rounded-full flex items-center justify-center text-[#1C211E] hover:bg-[#F6F5F2] cursor-pointer"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="w-5 text-center tabular-nums text-xs font-extrabold text-[#1C211E]">
+                              {bp.quantidade}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateBuiltPizzaQty(bp.key, 1)}
+                              aria-label="Adicionar uma pizza"
+                              className="w-6 h-6 rounded-full flex items-center justify-center text-[#1C211E] hover:bg-[#F6F5F2] cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeBuiltPizza(bp.key)}
+                            aria-label="Excluir pizza do carrinho"
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="max-w-xl md:max-w-4xl lg:max-w-5xl mx-auto bg-white/95 backdrop-blur-md border-t border-[#E5E0D7] px-4 sm:px-6 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(15,23,42,0.1)] flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm sm:text-[15px] font-extrabold text-[#1C211E] tabular-nums truncate">
-                      {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'itens'} · {formatBRL(subtotal)}
-                    </p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-sm sm:text-[15px] font-extrabold text-[#1C211E] tabular-nums truncate">
+                        {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'itens'} · {formatBRL(subtotal)}
+                      </p>
+                      {isPizzariaPartner && builtPizzas.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowBuiltPizzasDrawer((v) => !v)}
+                          className="text-[11px] font-bold text-[#166534] inline-flex items-center gap-0.5 shrink-0 cursor-pointer hover:underline"
+                        >
+                          <span>{showBuiltPizzasDrawer ? 'Ocultar' : 'Ver itens'}</span>
+                          {showBuiltPizzasDrawer ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#5C645E] truncate">
                       {isNationalMode
                         ? 'Frete a confirmar'
@@ -3143,6 +3402,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 if (saved) setSavedCheckoutAddress(saved);
               }}
             />
+
+            {isPizzariaPartner && resolvedPartner && (
+              <PizzaBuilderModal
+                open={Boolean(pizzaBuilderProduct)}
+                parceiroId={resolvedPartner.id}
+                parceiroNome={resolvedPartner.nome}
+                initialFlavorId={pizzaBuilderProduct?.id || null}
+                initialFlavorName={pizzaBuilderProduct?.nome || null}
+                externalFlavors={externalPizzaFlavors}
+                confirmLabel="Adicionar ao carrinho"
+                onClose={() => setPizzaBuilderProduct(null)}
+                onConfirm={handleConfirmBuiltPizza}
+              />
+            )}
           </>
         )}
       </div>

@@ -724,6 +724,15 @@ export const DemoPartnerPanelView: React.FC<DemoPartnerPanelViewProps> = ({
               parceiroId={session.empresaId}
               workspace={workspace}
               isPizzaria={isPizzaria}
+              tipoPreview={
+                isPizzaria
+                  ? 'pizzaria'
+                  : session.slug.includes('gas')
+                    ? 'distribuidora_gas'
+                    : session.slug.includes('caipira')
+                      ? 'aviario'
+                      : 'padrao'
+              }
               onChanged={() => setWsTick((t) => t + 1)}
             />
           )}
