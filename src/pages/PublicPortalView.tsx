@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Calendar,
   CheckCircle2,
   Clock,
   Eye,
   EyeOff,
+  KeyRound,
   LogIn,
   LogOut,
   MapPin,
@@ -15,7 +17,6 @@ import {
   Sparkles,
   Store,
   Truck,
-  User,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -24,27 +25,23 @@ import { supabase } from '../lib/supabase';
 import { applyGlobalLojakyIdentity } from '../lib/systemBranding';
 import { getTrackedOrderStatusMeta } from '../lib/storefrontTracking';
 import {
-  authenticateDemoAccount,
   clearDemoCustomerSession,
-  DEMO_CUSTOMERS,
-  DEMO_PARTNER_STORES,
   DemoOrder,
-  getDemoCustomerById,
-  getDemoCustomerSession,
   getDemoOrders,
   getPortalOverrideForCompany,
   getSelectedPortalCity,
   PORTAL_CATEGORIES,
   PORTAL_CITIES,
   saveSelectedPortalCity,
-  startDemoCustomerSession,
   startDemoPartnerSession,
   subscribePortalDemoState,
 } from '../lib/portalDemoData';
 import {
+  authenticatePartnerBySimpleLogin,
   findAnyExistingLojakyCustomerSession,
   getTipoPreviewMeta,
   lookupLojakyCustomerByPhone,
+  normalizePartnerLogin,
   normalizeTipoPreview,
   portalListarParceiros,
   portalToggleParceiroCliente,
@@ -52,6 +49,7 @@ import {
   saveLocalPartnerVisibility,
   type PortalParceiro,
 } from '../lib/portalApi';
+import { readPartnerWorkspace } from '../lib/partnerConfigApi';
 import { ParceiroPreviewModal } from '../components/portal/ParceiroPreviewModal';
 
 interface ActivePortalUser {
@@ -60,10 +58,9 @@ interface ActivePortalUser {
   email: string;
   telefone: string;
   enderecoResumo?: string | null;
-  source: 'lojaky_base' | 'demo';
 }
 
-const LOJAKY_PORTAL_BASE_USER_KEY = 'lojaky_portal_base_user_v1';
+const LOJAKY_PORTAL_BASE_USER_KEY = 'lojaky_portal_base_user_v2';
 
 function readSavedBaseUser(): ActivePortalUser | null {
   if (typeof window === 'undefined') return null;
@@ -122,13 +119,13 @@ export const PublicPortalView: React.FC = () => {
   const [rpcStores, setRpcStores] = useState<PortalParceiro[]>([]);
   const [realStores, setRealStores] = useState<PortalParceiro[]>([]);
   const [loadingStores, setLoadingStores] = useState(true);
+  const [storesError, setStoresError] = useState<string | null>(null);
   const [stateVersion, setStateVersion] = useState(0);
 
   // Preview Modal
   const [previewParceiro, setPreviewParceiro] = useState<PortalParceiro | null>(null);
 
-  // Usuário ativo: prioriza sessão real da base Lojaky (sem novo cadastro), depois sessão demo
-  const [demoCustomerSession, setDemoCustomerSession] = useState(() => getDemoCustomerSession());
+  // Usuário ativo exclusivamente real (base Lojaky)
   const [baseUser, setBaseUser] = useState<ActivePortalUser | null>(() => {
     const existingSession = findAnyExistingLojakyCustomerSession();
     if (existingSession?.clienteId) {
@@ -140,64 +137,47 @@ export const PublicPortalView: React.FC = () => {
         enderecoResumo: existingSession.endereco
           ? `${existingSession.endereco.endereco}, ${existingSession.endereco.numero} · ${existingSession.endereco.bairro}, ${existingSession.endereco.cidade}`
           : null,
-        source: 'lojaky_base',
       };
     }
     return readSavedBaseUser();
   });
 
-  const activeUser = useMemo<ActivePortalUser | null>(() => {
-    if (baseUser) return baseUser;
-    if (demoCustomerSession) {
-      const cust = getDemoCustomerById(demoCustomerSession.clienteId);
-      return {
-        clienteId: demoCustomerSession.clienteId,
-        nome: demoCustomerSession.nome,
-        email: demoCustomerSession.email,
-        telefone: demoCustomerSession.telefone,
-        enderecoResumo: cust?.endereco_resumo || null,
-        source: 'demo',
-      };
-    }
-    return null;
-  }, [baseUser, demoCustomerSession]);
-
   // Mapa de visibilidade de parceiros para o cliente ativo
   const [visibilityMap, setVisibilityMap] = useState<Record<string, boolean>>({});
   const [togglingPartnerId, setTogglingPartnerId] = useState<string | null>(null);
 
-  // Modal Minha Conta / Login
+  // Modal Minha Conta / Login Cliente (Telefone) / Login Parceiro (Login + Senha 4–6 dígitos)
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [orderStatusTab, setOrderStatusTab] = useState<'ativos' | 'todos'>('ativos');
   const [phoneLookup, setPhoneLookup] = useState('');
   const [phoneLoading, setPhoneLoading] = useState(false);
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  const [partnerLogin, setPartnerLogin] = useState('');
+  const [partnerSenha, setPartnerSenha] = useState('');
+  const [partnerLoading, setPartnerLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
   useEffect(() => {
     applyGlobalLojakyIdentity('Lojaky — Portal Local da sua Região');
     const unsub = subscribePortalDemoState(() => {
       setStateVersion((v) => v + 1);
-      setDemoCustomerSession(getDemoCustomerSession());
       setSelectedCity(getSelectedPortalCity());
     });
     return unsub;
   }, []);
 
-  // Sincroniza mapa de visibilidade quando troca usuário
   useEffect(() => {
-    if (!activeUser?.clienteId) {
+    if (!baseUser?.clienteId) {
       setVisibilityMap({});
       return;
     }
-    setVisibilityMap(readLocalPartnerVisibilityMap(activeUser.clienteId));
-  }, [activeUser?.clienteId, stateVersion]);
+    setVisibilityMap(readLocalPartnerVisibilityMap(baseUser.clienteId));
+  }, [baseUser?.clienteId, stateVersion]);
 
-  // Carrega parceiros via RPC oficial + empresas públicas (sem vazar identidade global)
+  // Carrega parceiros reais via RPC oficial + empresas ativas (zero dados fictícios)
   useEffect(() => {
     let active = true;
     setLoadingStores(true);
+    setStoresError(null);
 
     const loadAllStores = async () => {
       try {
@@ -206,7 +186,7 @@ export const PublicPortalView: React.FC = () => {
           supabase
             .from('empresas')
             .select(
-              'id, nome, slug, logo_url, seo_imagem_url, cor_primaria, cor_secundaria, loja_descricao, seo_descricao, status_assinatura, excluida_em'
+              'id, nome, slug, logo_url, favicon_url, seo_imagem_url, cor_primaria, cor_secundaria, loja_descricao, seo_descricao, status_assinatura, excluida_em'
             )
             .is('excluida_em', null)
             .limit(30),
@@ -214,15 +194,20 @@ export const PublicPortalView: React.FC = () => {
 
         if (!active) return;
 
+        const errs: string[] = [];
         if (rpcRes.ok && Array.isArray(rpcRes.data)) {
           setRpcStores(rpcRes.data);
         } else {
           setRpcStores([]);
+          if (rpcRes.error) errs.push(rpcRes.error);
         }
 
         if (!empRes.error && Array.isArray(empRes.data)) {
           const mapped: PortalParceiro[] = empRes.data
-            .filter((row: any) => row?.slug && row?.nome && row?.status_assinatura !== 'bloqueada')
+            .filter(
+              (row: any) =>
+                row?.slug && row?.nome && row?.status_assinatura !== 'bloqueada'
+            )
             .map((row: any) => {
               const slug = String(row.slug).trim().toLowerCase();
               const ov = getPortalOverrideForCompany(slug);
@@ -247,6 +232,7 @@ export const PublicPortalView: React.FC = () => {
                 cor_secundaria: String(row.cor_secundaria || '#0F3F26'),
                 logo_url: row.logo_url || null,
                 capa_url: row.seo_imagem_url || null,
+                favicon_url: row.favicon_url || null,
                 ativo_no_portal: ov.ativo_no_portal,
                 origem: 'empresa',
               };
@@ -254,11 +240,21 @@ export const PublicPortalView: React.FC = () => {
           setRealStores(mapped);
         } else {
           setRealStores([]);
+          if (empRes.error) errs.push(empRes.error.message);
         }
-      } catch {
+
+        if (errs.length > 0) {
+          const msg = errs.join(' | ');
+          setStoresError(msg);
+          toast.error(msg);
+        }
+      } catch (err: any) {
         if (active) {
+          const msg = err?.message || 'Erro ao carregar parceiros da região.';
+          setStoresError(msg);
           setRpcStores([]);
           setRealStores([]);
+          toast.error(msg);
         }
       } finally {
         if (active) setLoadingStores(false);
@@ -278,7 +274,20 @@ export const PublicPortalView: React.FC = () => {
     for (const st of rpcStores) {
       if (!st.slug || seen.has(st.slug)) continue;
       seen.add(st.slug);
-      combined.push(st);
+      const ws = readPartnerWorkspace(st.id, {
+        nome: st.nome,
+        slug: st.slug,
+        descricao: st.descricao_curta,
+        tipo: st.tipo_preview,
+      });
+      combined.push({
+        ...st,
+        nome: ws.config.nome_exibicao || st.nome,
+        descricao_curta: ws.config.descricao_completa || st.descricao_curta,
+        logo_url: ws.config.logo_url || st.logo_url,
+        capa_url: ws.config.capa_url || st.capa_url,
+        favicon_url: ws.config.favicon_url || st.favicon_url,
+      });
     }
 
     for (const st of realStores) {
@@ -287,50 +296,20 @@ export const PublicPortalView: React.FC = () => {
       combined.push(st);
     }
 
-    for (const store of DEMO_PARTNER_STORES) {
-      if (seen.has(store.slug)) continue;
-      const ov = getPortalOverrideForCompany(store.slug, {
-        ativo_no_portal: store.ativo_no_portal,
-        categoria: store.categoria,
-        cidades_atendidas: store.cidades_atendidas,
-      });
-      seen.add(store.slug);
-      combined.push({
-        id: store.id,
-        slug: store.slug,
-        nome: store.nome,
-        tipo_preview: normalizeTipoPreview(null, `${store.nome} ${ov.categoria}`),
-        cidade_base: ov.cidades_atendidas[0] || 'Pinhais',
-        cidades_atendidas: ov.cidades_atendidas,
-        descricao_curta: store.descricao,
-        taxa_entrega_padrao: store.taxa_entrega_padrao,
-        categoria: ov.categoria,
-        prazo_estimado: store.prazo_estimado,
-        cor_primaria: store.cor_primaria,
-        cor_secundaria: store.cor_secundaria,
-        logo_url: null,
-        capa_url: null,
-        ativo_no_portal: ov.ativo_no_portal,
-        origem: 'demo',
-      });
-    }
-
     return combined;
   }, [rpcStores, realStores, stateVersion]);
 
   const isPartnerVisibleForUser = (store: PortalParceiro): boolean => {
-    if (!activeUser) return true;
+    if (!baseUser) return true;
     if (typeof visibilityMap[store.id] === 'boolean') {
       return visibilityMap[store.id];
     }
     if (typeof store.visivel_cliente === 'boolean') {
       return store.visivel_cliente;
     }
-    // Por padrão, exibe parceiros ativos no painel até que o cliente oculte
     return true;
   };
 
-  // Parceiros disponíveis na cidade + filtro de categoria e busca
   const regionalStores = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const cityNorm = selectedCity.trim().toLowerCase();
@@ -343,38 +322,39 @@ export const PublicPortalView: React.FC = () => {
       if (!servesCity) return false;
       if (selectedCategory !== 'Todos' && store.categoria !== selectedCategory) return false;
       if (!q) return true;
-      const demoProdMatch = DEMO_PARTNER_STORES.find((d) => d.slug === store.slug)?.produtos.some(
-        (p) => p.nome.toLowerCase().includes(q) || p.categoria.toLowerCase().includes(q)
-      );
       return (
         store.nome.toLowerCase().includes(q) ||
         store.categoria.toLowerCase().includes(q) ||
-        store.descricao_curta.toLowerCase().includes(q) ||
-        Boolean(demoProdMatch)
+        store.descricao_curta.toLowerCase().includes(q)
       );
     });
   }, [allPortalStores, selectedCity, selectedCategory, searchQuery]);
 
   const myPanelStores = useMemo(
     () => regionalStores.filter((s) => isPartnerVisibleForUser(s)),
-    [regionalStores, visibilityMap, activeUser]
+    [regionalStores, visibilityMap, baseUser]
   );
 
   const displayedStores =
     portalTab === 'meu_painel' ? myPanelStores : regionalStores;
 
   const customerOrders = useMemo<DemoOrder[]>(() => {
-    if (!activeUser) return [];
+    if (!baseUser) return [];
     return getDemoOrders({
-      clienteId: activeUser.clienteId,
-      telefone: activeUser.telefone,
+      clienteId: baseUser.clienteId,
+      telefone: baseUser.telefone,
     });
-  }, [activeUser, stateVersion]);
+  }, [baseUser, stateVersion]);
 
   const activeOrders = useMemo(
     () =>
       customerOrders.filter(
-        (o) => o.status === 'em_analise' || o.status === 'pendente' || o.status === 'em_rota'
+        (o) =>
+          o.status === 'em_analise' ||
+          o.status === 'em_producao' ||
+          o.status === 'pronto' ||
+          o.status === 'pendente' ||
+          o.status === 'em_rota'
       ),
     [customerOrders]
   );
@@ -388,7 +368,7 @@ export const PublicPortalView: React.FC = () => {
   };
 
   const handleTogglePartnerVisibility = async (store: PortalParceiro) => {
-    if (!activeUser) {
+    if (!baseUser) {
       setIsAccountModalOpen(true);
       toast('Entre na sua conta para personalizar seu painel.', { icon: 'ℹ️' });
       return;
@@ -400,15 +380,14 @@ export const PublicPortalView: React.FC = () => {
 
     try {
       const rpcRes = await portalToggleParceiroCliente(
-        activeUser.clienteId,
+        baseUser.clienteId,
         store.id,
         nextVisivel
       );
 
-      // Atualiza estado local em caso de sucesso ou para lojas demo/preview
-      if (rpcRes.ok || store.origem === 'demo' || activeUser.source === 'demo') {
-        const effective = rpcRes.ok ? rpcRes.data?.visivel ?? nextVisivel : nextVisivel;
-        saveLocalPartnerVisibility(activeUser.clienteId, store.id, effective);
+      if (rpcRes.ok) {
+        const effective = rpcRes.data?.visivel ?? nextVisivel;
+        saveLocalPartnerVisibility(baseUser.clienteId, store.id, effective);
         setVisibilityMap((prev) => ({ ...prev, [store.id]: effective }));
         toast.success(
           effective
@@ -416,7 +395,9 @@ export const PublicPortalView: React.FC = () => {
             : `${store.nome} ocultado do seu painel.`
         );
       } else {
-        toast.error(rpcRes.error || 'Não foi possível atualizar a visibilidade.');
+        toast.error(
+          rpcRes.error || 'Não foi possível atualizar a visibilidade no Supabase.'
+        );
       }
     } finally {
       setTogglingPartnerId(null);
@@ -431,7 +412,7 @@ export const PublicPortalView: React.FC = () => {
       const found = await lookupLojakyCustomerByPhone(phoneLookup);
       if (!found.found || !found.clienteId) {
         setLoginError(
-          'Telefone não localizado na base Lojaky. Confira o DDD ou use uma conta demo abaixo.'
+          'Telefone não localizado na base Lojaky. Confira o DDD e tente novamente.'
         );
         return;
       }
@@ -441,15 +422,16 @@ export const PublicPortalView: React.FC = () => {
         email: '',
         telefone: found.telefone || phoneLookup,
         enderecoResumo: found.enderecoResumo || null,
-        source: 'lojaky_base',
       };
       clearDemoCustomerSession();
       saveBaseUser(user);
       setBaseUser(user);
-      setDemoCustomerSession(null);
       setPhoneLookup('');
       setIsAccountModalOpen(false);
-      if (found.cidade && PORTAL_CITIES.some((c) => c.toLowerCase() === found.cidade!.toLowerCase())) {
+      if (
+        found.cidade &&
+        PORTAL_CITIES.some((c) => c.toLowerCase() === found.cidade!.toLowerCase())
+      ) {
         handleCityChange(
           PORTAL_CITIES.find((c) => c.toLowerCase() === found.cidade!.toLowerCase())!
         );
@@ -460,40 +442,30 @@ export const PublicPortalView: React.FC = () => {
     }
   };
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handlePartnerSimpleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    const result = authenticateDemoAccount(loginEmail, loginPassword);
-    if (!result) {
-      setLoginError('E-mail ou senha inválidos. Use seu telefone da base Lojaky ou um acesso demo.');
-      return;
-    }
-    if (result.kind === 'partner') {
-      startDemoPartnerSession(result.store);
-      toast.success(`Acessando painel demo: ${result.store.nome}`);
+    setPartnerLoading(true);
+    try {
+      const res = await authenticatePartnerBySimpleLogin(partnerLogin, partnerSenha);
+      if (!res.ok || !res.data) {
+        const msg = res.error || 'Login ou senha inválidos.';
+        setLoginError(msg);
+        toast.error(msg);
+        return;
+      }
+      const cred = res.data;
+      startDemoPartnerSession({
+        id: cred.parceiro_id,
+        slug: cred.slug,
+        nome: cred.nome,
+        login: cred.login,
+        modoEspelhadoAdmin: false,
+      });
+      toast.success(`Acessando painel: ${cred.nome}`);
       window.location.href = '/';
-      return;
-    }
-    saveBaseUser(null);
-    setBaseUser(null);
-    const session = startDemoCustomerSession(result.customer);
-    setDemoCustomerSession(session);
-    setLoginEmail('');
-    setLoginPassword('');
-    setOrderStatusTab('ativos');
-    toast.success(`Bem-vindo(a), ${result.customer.nome}!`);
-  };
-
-  const handleQuickCustomerDemo = (email: string, password: string) => {
-    const result = authenticateDemoAccount(email, password);
-    if (result?.kind === 'customer') {
-      saveBaseUser(null);
-      setBaseUser(null);
-      const session = startDemoCustomerSession(result.customer);
-      setDemoCustomerSession(session);
-      setLoginError(null);
-      setOrderStatusTab('ativos');
-      toast.success(`Entrou como ${result.customer.nome} (DEMO)`);
+    } finally {
+      setPartnerLoading(false);
     }
   };
 
@@ -501,7 +473,6 @@ export const PublicPortalView: React.FC = () => {
     clearDemoCustomerSession();
     saveBaseUser(null);
     setBaseUser(null);
-    setDemoCustomerSession(null);
     setIsAccountModalOpen(false);
     toast.success('Você saiu da sua conta.');
   };
@@ -512,7 +483,9 @@ export const PublicPortalView: React.FC = () => {
   return (
     <div
       className="min-h-screen bg-[#F6F7FA] text-[#14181F] flex flex-col"
-      style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif" }}
+      style={{
+        fontFamily: "'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif",
+      }}
     >
       {/* Cabeçalho Global Lojaky */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E6E9EF]">
@@ -532,7 +505,7 @@ export const PublicPortalView: React.FC = () => {
             </div>
           </div>
 
-          {/* Seletor de Cidade em Destaque */}
+          {/* Seletor de Cidade */}
           <div className="flex items-center gap-1.5 min-w-0 bg-[#F1F4F9] hover:bg-[#E7ECF4] border border-[#DCE2EC] rounded-xl px-2.5 h-10 transition-colors">
             <MapPin className="w-4 h-4 text-[#0052FF] shrink-0" />
             <label htmlFor="portal-city-select" className="sr-only">
@@ -555,20 +528,23 @@ export const PublicPortalView: React.FC = () => {
           {/* Botão compacto Entrar / Minha conta */}
           <button
             type="button"
-            onClick={() => setIsAccountModalOpen(true)}
+            onClick={() => {
+              setLoginError(null);
+              setIsAccountModalOpen(true);
+            }}
             className={`h-10 px-3 sm:px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 shrink-0 cursor-pointer transition-colors ${
-              activeUser
+              baseUser
                 ? 'bg-[#0F172A] text-white hover:bg-[#1E293B]'
                 : 'bg-white border border-[#D4DAE4] text-[#0F172A] hover:bg-[#F8FAFC]'
             }`}
           >
-            {activeUser ? (
+            {baseUser ? (
               <>
                 <span className="w-6 h-6 rounded-full bg-[#0052FF] text-white text-[10px] font-extrabold inline-flex items-center justify-center">
-                  {getStoreInitials(activeUser.nome)}
+                  {getStoreInitials(baseUser.nome)}
                 </span>
                 <span className="hidden sm:inline max-w-[110px] truncate">
-                  {activeUser.nome.split(' ')[0]}
+                  {baseUser.nome.split(' ')[0]}
                 </span>
                 {activeOrders.length > 0 && (
                   <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-[#0F172A] text-[10px] font-extrabold tabular-nums">
@@ -580,7 +556,9 @@ export const PublicPortalView: React.FC = () => {
               <>
                 <LogIn className="w-3.5 h-3.5 text-[#0052FF]" />
                 <span>Entrar</span>
-                <span className="hidden sm:inline text-[#64748B] font-medium">/ Minha conta</span>
+                <span className="hidden sm:inline text-[#64748B] font-medium">
+                  / Minha conta
+                </span>
               </>
             )}
           </button>
@@ -599,13 +577,12 @@ export const PublicPortalView: React.FC = () => {
               O comércio da sua região em um só lugar
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              {activeUser
-                ? `Olá, ${activeUser.nome.split(' ')[0]}! Gerencie as lojas do seu painel ou explore novos parceiros na região.`
+              {baseUser
+                ? `Olá, ${baseUser.nome.split(' ')[0]}! Gerencie as lojas do seu painel ou explore novos parceiros na região.`
                 : 'Escolha sua loja favorita, personalize seu painel e acompanhe seus pedidos em tempo real.'}
             </p>
           </div>
 
-          {/* Barra de busca */}
           <div className="max-w-xl relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -617,7 +594,6 @@ export const PublicPortalView: React.FC = () => {
             />
           </div>
 
-          {/* Chips horizontais de categoria */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {categoryChips.map((cat) => {
               const active = selectedCategory === cat;
@@ -642,7 +618,14 @@ export const PublicPortalView: React.FC = () => {
 
       {/* Grade de Parceiros */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7 space-y-5">
-        {activeUser && activeOrders.length > 0 && (
+        {storesError && (
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>Erro ao carregar parceiros: {storesError}</span>
+          </div>
+        )}
+
+        {baseUser && activeOrders.length > 0 && (
           <button
             type="button"
             onClick={() => {
@@ -658,7 +641,7 @@ export const PublicPortalView: React.FC = () => {
                 {activeOrders.length === 1
                   ? '1 pedido em andamento'
                   : `${activeOrders.length} pedidos em andamento`}{' '}
-                ({activeUser.nome.split(' ')[0]})
+                ({baseUser.nome.split(' ')[0]})
               </span>
             </span>
             <span className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
@@ -680,7 +663,7 @@ export const PublicPortalView: React.FC = () => {
               {displayedStores.length}{' '}
               {displayedStores.length === 1 ? 'loja exibida' : 'lojas exibidas'}
               {selectedCategory !== 'Todos' ? ` em ${selectedCategory}` : ''}
-              {portalTab === 'meu_painel' && hiddenCount > 0 && activeUser
+              {portalTab === 'meu_painel' && hiddenCount > 0 && baseUser
                 ? ` · ${hiddenCount} ${hiddenCount === 1 ? 'oculta' : 'ocultas'} do painel`
                 : ''}
             </p>
@@ -779,7 +762,7 @@ export const PublicPortalView: React.FC = () => {
                       : 'border-dashed border-[#CBD5E1] opacity-90'
                   }`}
                 >
-                  {/* Capa da loja */}
+                  {/* Capa exclusiva da loja */}
                   <div className="relative h-28 w-full overflow-hidden" style={coverStyle}>
                     {store.capa_url && (
                       <img
@@ -790,17 +773,10 @@ export const PublicPortalView: React.FC = () => {
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
                     <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/90 text-emerald-800 backdrop-blur-xs">
-                          Aberto
-                        </span>
-                        {store.origem === 'demo' && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-300/95 text-amber-950">
-                            DEMO
-                          </span>
-                        )}
-                      </div>
-                      {activeUser && !visibleInPanel && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/90 text-emerald-800 backdrop-blur-xs">
+                        Aberto
+                      </span>
+                      {baseUser && !visibleInPanel && (
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-900/80 text-white">
                           Oculta no painel
                         </span>
@@ -849,7 +825,6 @@ export const PublicPortalView: React.FC = () => {
                       </span>
                     </div>
 
-                    {/* Botão de visibilidade na aba Buscar na região */}
                     {portalTab === 'buscar_regiao' && (
                       <button
                         type="button"
@@ -917,11 +892,11 @@ export const PublicPortalView: React.FC = () => {
       {/* Modal de Prévia por Segmento */}
       <ParceiroPreviewModal
         parceiro={previewParceiro}
-        clienteId={activeUser?.clienteId || null}
+        clienteId={baseUser?.clienteId || null}
         onClose={() => setPreviewParceiro(null)}
       />
 
-      {/* Modal Minha Conta / Meus Pedidos / Login Direto Base Lojaky */}
+      {/* Modal Minha Conta / Login Cliente (Telefone) / Login Parceiro (Login + Senha 4–6 dígitos) */}
       {isAccountModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -936,12 +911,12 @@ export const PublicPortalView: React.FC = () => {
             <div className="px-5 py-4 border-b border-[#E6E9EF] flex items-center justify-between gap-3 bg-[#F8FAFC]">
               <div className="min-w-0">
                 <h2 className="text-base font-extrabold text-[#0F172A] truncate">
-                  {activeUser ? `Minha conta · ${activeUser.nome}` : 'Entrar no Portal Lojaky'}
+                  {baseUser ? `Minha conta · ${baseUser.nome}` : 'Entrar no Portal Lojaky'}
                 </h2>
                 <p className="text-[11px] text-[#64748B]">
-                  {activeUser
-                    ? activeUser.enderecoResumo || activeUser.telefone || activeUser.email
-                    : 'Já é cliente Lojaky? Entre direto pelo seu telefone, sem novo cadastro.'}
+                  {baseUser
+                    ? baseUser.enderecoResumo || baseUser.telefone
+                    : 'Cliente entra pelo telefone; parceiro entra com login da loja e senha simples.'}
                 </p>
               </div>
               <button
@@ -955,11 +930,12 @@ export const PublicPortalView: React.FC = () => {
             </div>
 
             <div className="p-5 overflow-y-auto space-y-5">
-              {!activeUser ? (
+              {!baseUser ? (
                 <>
                   {loginError && (
-                    <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
-                      {loginError}
+                    <div className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{loginError}</span>
                     </div>
                   )}
 
@@ -996,67 +972,52 @@ export const PublicPortalView: React.FC = () => {
                     </div>
                   </form>
 
-                  <form onSubmit={handleLoginSubmit} className="space-y-3">
-                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B]">
-                      Ou entrar com e-mail e senha
-                    </p>
+                  {/* Acesso Simplificado do Parceiro */}
+                  <form
+                    onSubmit={(e) => void handlePartnerSimpleLogin(e)}
+                    className="p-4 rounded-2xl border border-[#E2E8F0] bg-[#FAFBFD] space-y-3"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-extrabold text-[#0F172A] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[#0F172A]" />
+                        <span>Sou Parceiro (Login simplificado)</span>
+                      </p>
+                      <p className="text-[11px] text-[#64748B]">
+                        Use o primeiro nome da loja e a senha numérica (4 a 6 dígitos) definida no Admin Master.
+                      </p>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
-                        type="email"
+                        type="text"
                         required
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="seu@email.com"
-                        className="w-full h-10 px-3.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF]"
+                        value={partnerLogin}
+                        onChange={(e) =>
+                          setPartnerLogin(normalizePartnerLogin(e.target.value))
+                        }
+                        placeholder="Login (ex: pinhais)"
+                        className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-sm font-mono focus:outline-none focus:border-[#0052FF]"
                       />
                       <input
                         type="password"
+                        inputMode="numeric"
+                        maxLength={6}
                         required
-                        value={loginPassword}
-                        onChange={(e) => setLoginPassword(e.target.value)}
-                        placeholder="Sua senha"
-                        className="w-full h-10 px-3.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF]"
+                        value={partnerSenha}
+                        onChange={(e) =>
+                          setPartnerSenha(e.target.value.replace(/\s/g, '').slice(0, 6))
+                        }
+                        placeholder="Senha (4–6 dígitos)"
+                        className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0052FF]"
                       />
                     </div>
                     <button
                       type="submit"
-                      className="w-full h-10 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                      disabled={partnerLoading}
+                      className="w-full h-10 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                     >
-                      Entrar
+                      {partnerLoading ? 'Entrando...' : 'Acessar Painel da Loja'}
                     </button>
                   </form>
-
-                  <div className="pt-3 border-t border-[#E6E9EF] space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B]">
-                        Contas de Demonstração (Teste rápido)
-                      </p>
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                        DEMO
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {DEMO_CUSTOMERS.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => handleQuickCustomerDemo(c.email, c.senha)}
-                          className="p-3 rounded-xl border border-[#E2E8F0] hover:border-[#0052FF] hover:bg-blue-50/40 text-left space-y-0.5 cursor-pointer transition-colors"
-                        >
-                          <span className="flex items-center gap-1.5 text-xs font-extrabold text-[#0F172A]">
-                            <User className="w-3.5 h-3.5 text-[#0052FF]" />
-                            {c.nome}
-                          </span>
-                          <span className="block text-[11px] text-[#64748B] truncate">
-                            {c.email}
-                          </span>
-                          <span className="block text-[10.5px] font-bold text-[#0052FF]">
-                            Entrar como cliente →
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 </>
               ) : (
                 <>
@@ -1128,13 +1089,11 @@ export const PublicPortalView: React.FC = () => {
                                   <span className="text-xs font-bold text-[#0052FF]">
                                     {ord.empresa_nome}
                                   </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-[#475569] text-[10px] font-bold uppercase">
-                                    {ord.canal === 'portal'
-                                      ? 'Portal'
-                                      : ord.canal === 'pdv'
-                                        ? 'PDV'
-                                        : 'Loja Virtual'}
-                                  </span>
+                                  {ord.codigo_entrega && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-300 text-amber-950 text-[10px] font-extrabold tabular-nums">
+                                      Código #{ord.codigo_entrega}
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-[11px] text-[#64748B] tabular-nums mt-0.5">
                                   {formatOrderDateTime(ord.created_at)}

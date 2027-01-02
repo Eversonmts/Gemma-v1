@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   ExternalLink,
   Eye,
@@ -11,6 +10,7 @@ import {
   MapPin,
   Package,
   Plus,
+  Shield,
   Store,
   Users,
   X,
@@ -22,9 +22,6 @@ import { useEmpresaAtiva } from '../contexts/EmpresaContext';
 import { getTrackedOrderStatusMeta } from '../lib/storefrontTracking';
 import {
   countTodayPortalOrders,
-  DEMO_CUSTOMERS,
-  DEMO_PARTNER_STORES,
-  DemoCustomer,
   DemoOrder,
   DemoPartnerStore,
   getDemoOrders,
@@ -32,26 +29,40 @@ import {
   PORTAL_CATEGORIES,
   PORTAL_CITIES,
   savePortalOverrideForCompany,
-  startDemoCustomerSession,
   startDemoPartnerSession,
   subscribePortalDemoState,
 } from '../lib/portalDemoData';
 import {
+  deriveDefaultPartnerLogin,
+  getPartnerSimpleCredentials,
   getTipoPreviewMeta,
+  isValidSimplePassword,
+  listRealPortalCustomers,
+  normalizePartnerLogin,
   normalizeTipoPreview,
   PORTAL_TIPO_PREVIEW_OPTIONS,
   portalCriarParceiro,
   portalListarParceiros,
+  savePartnerSimpleCredentials,
   slugifyPartnerName,
   type PortalParceiro,
   type PortalTipoPreview,
 } from '../lib/portalApi';
+import { readPartnerWorkspace } from '../lib/partnerConfigApi';
 import { ParceiroPreviewModal } from '../components/portal/ParceiroPreviewModal';
 import type { EmpresaAtiva } from '../types/gema';
 
 interface PortalPartnersAdminViewProps {
   onTenantSwitched?: () => void;
   onEnterDemoPartner?: (store: DemoPartnerStore) => void;
+}
+
+interface RealPortalCustomer {
+  id: string;
+  nome: string;
+  telefone: string;
+  cidade: string;
+  endereco_resumo: string;
 }
 
 interface UnifiedPartnerRow {
@@ -66,13 +77,12 @@ interface UnifiedPartnerRow {
   cor_secundaria: string;
   logo_url: string | null;
   capa_url: string | null;
+  favicon_url: string | null;
   prazo_estimado: string;
-  origem: 'rpc' | 'empresa' | 'demo';
-  isDemo: boolean;
+  origem: 'rpc' | 'empresa';
   ativo_no_portal: boolean;
   categoria: string;
   cidades_atendidas: string[];
-  demoStore?: DemoPartnerStore;
 }
 
 function rowToPortalParceiro(row: UnifiedPartnerRow): PortalParceiro {
@@ -91,6 +101,7 @@ function rowToPortalParceiro(row: UnifiedPartnerRow): PortalParceiro {
     cor_secundaria: row.cor_secundaria,
     logo_url: row.logo_url,
     capa_url: row.capa_url,
+    favicon_url: row.favicon_url,
     ativo_no_portal: row.ativo_no_portal,
     origem: row.origem,
   };
@@ -104,22 +115,27 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
   const [subTab, setSubTab] = useState<'visao_geral' | 'lojas' | 'clientes'>('visao_geral');
   const [rpcParceiros, setRpcParceiros] = useState<PortalParceiro[]>([]);
   const [realEmpresas, setRealEmpresas] = useState<EmpresaAtiva[]>([]);
+  const [realCustomers, setRealCustomers] = useState<RealPortalCustomer[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [customersError, setCustomersError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [demoAccessOpen, setDemoAccessOpen] = useState(true);
-  const [inspectedCustomer, setInspectedCustomer] = useState<DemoCustomer | null>(null);
+  const [inspectedCustomer, setInspectedCustomer] = useState<RealPortalCustomer | null>(null);
   const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
 
   // Preview Modal
   const [previewParceiro, setPreviewParceiro] = useState<PortalParceiro | null>(null);
 
-  // Modal Novo Parceiro (portal_criar_parceiro)
+  // Modal Novo Parceiro (portal_criar_parceiro + login/senha simples)
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [slugTouched, setSlugTouched] = useState(false);
+  const [loginTouched, setLoginTouched] = useState(false);
   const [formNome, setFormNome] = useState('');
   const [formSlug, setFormSlug] = useState('');
+  const [formLogin, setFormLogin] = useState('');
+  const [formSenha, setFormSenha] = useState('');
   const [formTipo, setFormTipo] = useState<PortalTipoPreview>('pizzaria');
   const [formCidadeBase, setFormCidadeBase] = useState<string>(PORTAL_CITIES[0]);
   const [formCidades, setFormCidades] = useState<string[]>([PORTAL_CITIES[0]]);
@@ -129,20 +145,45 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
 
   const loadCompanies = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
+    setCustomersError(null);
     try {
-      const [rpcRes, empRes] = await Promise.all([
+      const [rpcRes, empRes, custRes] = await Promise.all([
         portalListarParceiros(null),
         fetchResumoSaasEmpresas(),
+        listRealPortalCustomers(),
       ]);
 
+      const errs: string[] = [];
       if (rpcRes.ok && Array.isArray(rpcRes.data)) {
         setRpcParceiros(rpcRes.data);
+      } else {
+        setRpcParceiros([]);
+        if (rpcRes.error) errs.push(`portal_listar_parceiros: ${rpcRes.error}`);
       }
+
       if (!empRes.error && Array.isArray(empRes.data)) {
         setRealEmpresas(empRes.data.filter((e) => !e.excluida_em));
+      } else if (empRes.error) {
+        errs.push(`Empresas SaaS: ${String(empRes.error)}`);
       }
-    } catch {
-      // Fallback silencioso
+
+      if (custRes.ok && Array.isArray(custRes.data)) {
+        setRealCustomers(custRes.data);
+      } else {
+        setRealCustomers([]);
+        if (custRes.error) setCustomersError(custRes.error);
+      }
+
+      if (errs.length > 0) {
+        const msg = errs.join(' | ');
+        setLoadError(msg);
+        toast.error(msg);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Falha ao carregar dados do portal no Supabase.';
+      setLoadError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -166,24 +207,31 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
         categoria: rp.categoria,
         cidades_atendidas: rp.cidades_atendidas,
       });
+      const ws = readPartnerWorkspace(rp.id, {
+        nome: rp.nome,
+        slug: rp.slug,
+        descricao: rp.descricao_curta,
+        tipo: rp.tipo_preview,
+      });
       list.push({
         id: rp.id,
         slug: rp.slug,
-        nome: rp.nome,
-        descricao_curta: rp.descricao_curta,
+        nome: ws.config.nome_exibicao || rp.nome,
+        descricao_curta: ws.config.descricao_completa || rp.descricao_curta,
         tipo_preview: rp.tipo_preview,
         cidade_base: rp.cidade_base,
         taxa_entrega_padrao: rp.taxa_entrega_padrao,
         cor_primaria: rp.cor_primaria,
         cor_secundaria: rp.cor_secundaria,
-        logo_url: rp.logo_url,
-        capa_url: rp.capa_url,
+        logo_url: ws.config.logo_url || rp.logo_url,
+        capa_url: ws.config.capa_url || rp.capa_url,
+        favicon_url: ws.config.favicon_url || rp.favicon_url,
         prazo_estimado: rp.prazo_estimado,
         origem: 'rpc',
-        isDemo: false,
         ativo_no_portal: ov.ativo_no_portal,
         categoria: ov.categoria,
-        cidades_atendidas: rp.cidades_atendidas.length > 0 ? rp.cidades_atendidas : ov.cidades_atendidas,
+        cidades_atendidas:
+          rp.cidades_atendidas.length > 0 ? rp.cidades_atendidas : ov.cidades_atendidas,
       });
     }
 
@@ -200,7 +248,8 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
         id: emp.id,
         slug: emp.slug,
         nome: emp.nome,
-        descricao_curta: emp.loja_descricao || emp.seo_descricao || 'Loja parceira Lojaky.',
+        descricao_curta:
+          emp.loja_descricao || emp.seo_descricao || 'Loja parceira Lojaky.',
         tipo_preview: tipo,
         cidade_base: ov.cidades_atendidas[0] || 'Pinhais',
         taxa_entrega_padrao: emp.slug.includes('caipira') ? 10 : 8,
@@ -208,43 +257,12 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
         cor_secundaria: emp.cor_secundaria || '#0F3F26',
         logo_url: emp.logo_url || null,
         capa_url: null,
+        favicon_url: emp.favicon_url || null,
         prazo_estimado: 'Entrega regional',
         origem: 'empresa',
-        isDemo: false,
         ativo_no_portal: ov.ativo_no_portal,
         categoria: ov.categoria,
         cidades_atendidas: ov.cidades_atendidas,
-      });
-    }
-
-    for (const store of DEMO_PARTNER_STORES) {
-      const key = store.slug.toLowerCase();
-      if (seenSlugs.has(key)) continue;
-      seenSlugs.add(key);
-      const ov = getPortalOverrideForCompany(store.slug, {
-        ativo_no_portal: store.ativo_no_portal,
-        categoria: store.categoria,
-        cidades_atendidas: store.cidades_atendidas,
-      });
-      list.push({
-        id: store.id,
-        slug: store.slug,
-        nome: store.nome,
-        descricao_curta: store.descricao,
-        tipo_preview: normalizeTipoPreview(null, `${store.nome} ${ov.categoria}`),
-        cidade_base: ov.cidades_atendidas[0] || 'Pinhais',
-        taxa_entrega_padrao: store.taxa_entrega_padrao,
-        cor_primaria: store.cor_primaria,
-        cor_secundaria: store.cor_secundaria,
-        logo_url: null,
-        capa_url: null,
-        prazo_estimado: store.prazo_estimado,
-        origem: 'demo',
-        isDemo: true,
-        ativo_no_portal: ov.ativo_no_portal,
-        categoria: ov.categoria,
-        cidades_atendidas: ov.cidades_atendidas,
-        demoStore: store,
       });
     }
 
@@ -297,13 +315,36 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
     setTick((t) => t + 1);
   };
 
-  const handleOpenPartnerPanel = async (row: UnifiedPartnerRow) => {
-    if (row.isDemo && row.demoStore) {
-      startDemoPartnerSession(row.demoStore);
-      onEnterDemoPartner?.(row.demoStore);
-      toast.success(`Abrindo painel demo: ${row.nome}`);
-      return;
-    }
+  const handleOpenMirroredPartner = (row: UnifiedPartnerRow) => {
+    const creds = getPartnerSimpleCredentials(row.id);
+    const mirroredStore: DemoPartnerStore = {
+      id: row.id,
+      slug: row.slug,
+      nome: row.nome,
+      descricao: row.descricao_curta,
+      categoria: row.categoria,
+      cidades_atendidas: row.cidades_atendidas,
+      taxa_entrega_padrao: row.taxa_entrega_padrao,
+      prazo_estimado: row.prazo_estimado,
+      cor_primaria: row.cor_primaria,
+      cor_secundaria: row.cor_secundaria,
+      whatsapp: '',
+      ativo_no_portal: row.ativo_no_portal,
+      isDemo: false,
+      email_demo: '',
+      senha_demo: '',
+      produtos: [],
+    };
+    startDemoPartnerSession({
+      ...mirroredStore,
+      login: creds?.login || deriveDefaultPartnerLogin(row.nome),
+      modoEspelhadoAdmin: true,
+    });
+    onEnterDemoPartner?.(mirroredStore);
+    toast.success(`Gestão espelhada aberta: ${row.nome}`);
+  };
+
+  const handleSwitchRealEmpresa = async (row: UnifiedPartnerRow) => {
     setSwitchingSlug(row.slug);
     try {
       await switchEmpresa(row.slug);
@@ -314,16 +355,13 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
     }
   };
 
-  const handleEnterAsCustomer = (customer: DemoCustomer) => {
-    startDemoCustomerSession(customer);
-    toast.success(`Entrando no portal como ${customer.nome} (DEMO)`);
-    window.open(`/portal?cidade=${encodeURIComponent(customer.cidade)}`, '_blank', 'noopener,noreferrer');
-  };
-
   const openCreateModal = () => {
     setFormNome('');
     setFormSlug('');
+    setFormLogin('');
+    setFormSenha('');
     setSlugTouched(false);
+    setLoginTouched(false);
     setFormTipo('pizzaria');
     setFormCidadeBase(PORTAL_CITIES[0]);
     setFormCidades([PORTAL_CITIES[0]]);
@@ -351,6 +389,16 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
       setFormError('Informe uma taxa de entrega válida.');
       return;
     }
+    const cleanLogin =
+      normalizePartnerLogin(formLogin) || deriveDefaultPartnerLogin(formNome);
+    if (!cleanLogin) {
+      setFormError('Informe um login da loja válido.');
+      return;
+    }
+    if (formSenha.trim() && !isValidSimplePassword(formSenha)) {
+      setFormError('A senha simples da loja deve ter entre 4 e 6 dígitos.');
+      return;
+    }
 
     setCreating(true);
     try {
@@ -366,11 +414,23 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
       });
 
       if (!res.ok || !res.data) {
-        setFormError(res.error || 'Não foi possível criar o parceiro.');
+        const msg = res.error || 'Não foi possível criar o parceiro no Supabase.';
+        setFormError(msg);
+        toast.error(msg);
         return;
       }
 
       const created = res.data;
+      if (formSenha.trim()) {
+        savePartnerSimpleCredentials({
+          parceiro_id: created.id,
+          slug: created.slug,
+          nome: created.nome,
+          login: cleanLogin,
+          senha: formSenha.trim(),
+        });
+      }
+
       setRpcParceiros((prev) => [
         created,
         ...prev.filter((p) => p.slug !== created.slug),
@@ -382,8 +442,10 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
       });
       setIsCreateOpen(false);
       setSubTab('lojas');
-      setPreviewParceiro(created);
-      toast.success(`Parceiro "${created.nome}" criado no schema parceiro_portal!`);
+      setTick((t) => t + 1);
+      toast.success(
+        `Parceiro "${created.nome}" criado! parceiro_id: ${created.id.slice(0, 8)}...`
+      );
     } finally {
       setCreating(false);
     }
@@ -393,7 +455,7 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
     if (!inspectedCustomer) return [];
     return getDemoOrders({
       clienteId: inspectedCustomer.id,
-      telefone: inspectedCustomer.telefone_normalizado,
+      telefone: inspectedCustomer.telefone.replace(/\D/g, ''),
     });
   }, [inspectedCustomer, tick]);
 
@@ -407,7 +469,7 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
             <span>Portal & Parceiros</span>
           </h1>
           <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
-            Controle centralizado da vitrine regional Lojaky (portal.lojaky.com.br) e das lojas parceiras.
+            Gestão espelhada dos parceiros reais (<code>parceiro_portal</code>), mídias, catálogo e login simplificado.
           </p>
         </div>
 
@@ -432,13 +494,35 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
         </div>
       </div>
 
+      {/* Erro real do Supabase */}
+      {loadError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="font-extrabold">Erro retornado pelo Supabase</p>
+            <p className="break-words">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadCompanies()}
+            className="h-8 px-3 rounded-lg bg-white border border-rose-200 text-rose-800 text-[11px] font-bold shrink-0 cursor-pointer"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
+
       {/* Sub-abas */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {(
           [
             { id: 'visao_geral', label: 'Visão Geral do Portal', icon: Globe },
             { id: 'lojas', label: `Lojas Parceiras (${partners.length})`, icon: Store },
-            { id: 'clientes', label: `Clientes do Portal (${DEMO_CUSTOMERS.length})`, icon: Users },
+            {
+              id: 'clientes',
+              label: `Clientes Reais (${realCustomers.length})`,
+              icon: Users,
+            },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -508,11 +592,12 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
 
           <div className="bg-white dark:bg-slate-900 border border-[#E6E9EF] dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
-              <h2 className="text-sm font-extrabold text-[#0F172A] dark:text-white">
-                Identidade global Lojaky protegida
+              <h2 className="text-sm font-extrabold text-[#0F172A] dark:text-white flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-[#0052FF]" />
+                <span>Isolamento real e Gestão Espelhada ativos</span>
               </h2>
               <p className="text-xs text-[#64748B] dark:text-slate-400">
-                O portal público (/portal) e o Painel Master exibem apenas a marca <strong>Lojaky</strong>. Cada parceiro possui catálogo isolado e prévia por segmento (Pizzaria, Gás & Água, Aviário ou Padrão).
+                Cada parceiro opera exclusivamente com seu <code>parceiro_id</code> UUID real. Sem dados fictícios nem fallback cruzado entre tenants.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -522,7 +607,7 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                 className="h-9 px-3.5 rounded-xl bg-[#0052FF] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Criar parceiro</span>
+                <span>Novo parceiro</span>
               </button>
               <button
                 type="button"
@@ -540,13 +625,29 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
       {subTab === 'lojas' && (
         <div className="space-y-4">
           {loading && partners.length === 0 ? (
-            <p className="text-xs text-[#64748B]">Carregando empresas...</p>
+            <p className="text-xs text-[#64748B]">Carregando parceiros reais do Supabase...</p>
+          ) : partners.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-[#CBD5E1] rounded-2xl p-10 text-center space-y-3">
+              <Store className="w-8 h-8 text-[#94A3B8] mx-auto" />
+              <p className="text-sm font-bold text-[#334155] dark:text-white">
+                Nenhum parceiro cadastrado ainda
+              </p>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="h-9 px-4 rounded-xl bg-[#0052FF] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Criar primeiro parceiro</span>
+              </button>
+            </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
               {partners.map((row) => {
                 const pathUrl = `/lojavirtual/${row.slug}`;
                 const subUrl = `https://${row.slug}.lojaky.com.br`;
                 const tipoMeta = getTipoPreviewMeta(row.tipo_preview);
+                const creds = getPartnerSimpleCredentials(row.id);
 
                 return (
                   <article
@@ -556,35 +657,40 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <div
-                          className="w-11 h-11 rounded-xl text-white font-extrabold text-sm flex items-center justify-center shrink-0"
+                          className="w-11 h-11 rounded-xl text-white font-extrabold text-sm flex items-center justify-center shrink-0 overflow-hidden"
                           style={{ backgroundColor: row.cor_primaria }}
                         >
-                          {row.nome.slice(0, 2).toUpperCase()}
+                          {row.logo_url ? (
+                            <img
+                              src={row.logo_url}
+                              alt={row.nome}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            row.nome.slice(0, 2).toUpperCase()
+                          )}
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="text-sm font-extrabold text-[#0F172A] dark:text-white truncate">
                               {row.nome}
                             </h3>
-                            {row.origem === 'rpc' ? (
-                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#0052FF] border border-blue-200 text-[10px] font-bold">
-                                Portal DB
-                              </span>
-                            ) : row.isDemo ? (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold">
-                                DEMO
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
-                                Real
-                              </span>
-                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                row.origem === 'rpc'
+                                  ? 'bg-blue-50 text-[#0052FF] border-blue-200'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              {row.origem === 'rpc' ? 'Portal DB' : 'SaaS Real'}
+                            </span>
                             <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
                               {tipoMeta.label}
                             </span>
                           </div>
-                          <p className="text-[11px] text-[#64748B] truncate">
-                            slug: {row.slug} · taxa {formatBRL(row.taxa_entrega_padrao)}
+                          <p className="text-[11px] text-[#64748B] truncate font-mono">
+                            ID: {row.id.slice(0, 8)}... · {row.slug} · taxa{' '}
+                            {formatBRL(row.taxa_entrega_padrao)}
                           </p>
                         </div>
                       </div>
@@ -601,6 +707,45 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                         />
                       </label>
                     </div>
+
+                    {/* Credenciais simples salvas (se houver) */}
+                    {row.origem === 'rpc' && (
+                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E2E8F0] dark:border-slate-700 flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 text-xs min-w-0">
+                          <KeyRound className="w-3.5 h-3.5 text-[#0052FF] shrink-0" />
+                          {creds ? (
+                            <span className="text-[#334155] dark:text-slate-200 truncate">
+                              Login: <strong className="font-mono">{creds.login}</strong> · Senha:{' '}
+                              <strong className="font-mono tabular-nums">{creds.senha}</strong>
+                            </span>
+                          ) : (
+                            <span className="text-[#64748B]">
+                              Login simples não definido (defina em Gerenciar / Espelhar → Configurações).
+                            </span>
+                          )}
+                        </div>
+                        {creds && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(
+                                `${row.id}-cred`,
+                                `Login: ${creds.login} | Senha: ${creds.senha}`,
+                                'Credenciais'
+                              )
+                            }
+                            className="h-7 px-2.5 rounded-lg bg-white border border-[#DCE2EC] text-[11px] font-bold text-[#0F172A] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            {copiedKey === `${row.id}-cred` ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>Copiar</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Categoria */}
                     <div className="space-y-1">
@@ -651,7 +796,13 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                       <button
                         type="button"
-                        onClick={() => void copyText(`${row.id}-path`, `${window.location.origin}${pathUrl}`, 'Link relativo')}
+                        onClick={() =>
+                          void copyText(
+                            `${row.id}-path`,
+                            `${window.location.origin}${pathUrl}`,
+                            'Link relativo'
+                          )
+                        }
                         className="h-9 px-3 rounded-xl border border-[#E2E8F0] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F5F9] flex items-center justify-between gap-2 cursor-pointer"
                       >
                         <span className="truncate font-semibold text-[#334155] dark:text-slate-200">
@@ -694,38 +845,18 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                         type="button"
                         disabled={switchingSlug === row.slug}
                         onClick={() => {
-                          if (row.origem === 'rpc' || row.isDemo) {
-                            const targetStore: DemoPartnerStore = row.demoStore || {
-                              id: row.id,
-                              slug: row.slug,
-                              nome: row.nome,
-                              descricao: row.descricao_curta,
-                              categoria: (row.categoria as any) || 'Mercado',
-                              cidades_atendidas: row.cidades_atendidas,
-                              taxa_entrega_padrao: row.taxa_entrega_padrao,
-                              prazo_estimado: row.prazo_estimado,
-                              cor_primaria: row.cor_primaria,
-                              cor_secundaria: row.cor_secundaria,
-                              whatsapp: '',
-                              ativo_no_portal: row.ativo_no_portal,
-                              isDemo: true,
-                              email_demo: `parceiro.${row.slug}@lojaky.demo`,
-                              senha_demo: 'Demo@2027',
-                              produtos: [],
-                            };
-                            startDemoPartnerSession(targetStore);
-                            onEnterDemoPartner?.(targetStore);
-                            toast.success(`Abrindo configuração de ${row.nome}.`);
+                          if (row.origem === 'rpc') {
+                            handleOpenMirroredPartner(row);
                           } else {
-                            void handleOpenPartnerPanel(row);
+                            void handleSwitchRealEmpresa(row);
                           }
                         }}
                         className="flex-1 h-9 px-3 rounded-xl bg-[#0F172A] hover:bg-[#0052FF] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                       >
                         {switchingSlug === row.slug
                           ? 'Trocando contexto...'
-                          : row.origem === 'rpc' || row.isDemo
-                            ? 'Configurar / Operar'
+                          : row.origem === 'rpc'
+                            ? 'Gerenciar / Espelhar'
                             : 'Acessar Painel da Loja'}
                       </button>
                       <a
@@ -746,199 +877,73 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
         </div>
       )}
 
-      {/* CLIENTES DO PORTAL */}
+      {/* CLIENTES REAIS DO SUPABASE */}
       {subTab === 'clientes' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {DEMO_CUSTOMERS.map((customer) => {
-            const orders = getDemoOrders({
-              clienteId: customer.id,
-              telefone: customer.telefone_normalizado,
-            });
-            return (
-              <div
-                key={customer.id}
-                className="bg-white dark:bg-slate-900 border border-[#E6E9EF] dark:border-slate-800 rounded-2xl p-5 space-y-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-extrabold text-[#0F172A] dark:text-white">
-                        {customer.nome}
-                      </h3>
-                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold">
-                        DEMO
+        <div className="space-y-4">
+          {customersError && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{customersError}</span>
+            </div>
+          )}
+
+          {realCustomers.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-[#CBD5E1] rounded-2xl p-10 text-center space-y-2">
+              <Users className="w-8 h-8 text-[#94A3B8] mx-auto" />
+              <p className="text-sm font-bold text-[#334155] dark:text-white">
+                Nenhum cliente encontrado na tabela clientes
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {realCustomers.map((customer) => {
+                const orders = getDemoOrders({
+                  clienteId: customer.id,
+                  telefone: customer.telefone.replace(/\D/g, ''),
+                });
+                return (
+                  <div
+                    key={customer.id}
+                    className="bg-white dark:bg-slate-900 border border-[#E6E9EF] dark:border-slate-800 rounded-2xl p-5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-extrabold text-[#0F172A] dark:text-white truncate">
+                          {customer.nome}
+                        </h3>
+                        <p className="text-xs text-[#64748B] tabular-nums">
+                          {customer.telefone || 'Sem telefone'}
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-[#F1F5F9] text-[#0F172A] text-xs font-bold tabular-nums">
+                        {orders.length} pedidos
                       </span>
                     </div>
-                    <p className="text-xs text-[#64748B]">{customer.email}</p>
-                    <p className="text-xs text-[#64748B] tabular-nums">{customer.telefone}</p>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-[#F1F5F9] text-[#0F172A] text-xs font-bold tabular-nums">
-                    {orders.length} pedidos
-                  </span>
-                </div>
 
-                <p className="text-xs text-[#475569] dark:text-slate-300 flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#0052FF] shrink-0" />
-                  <span>{customer.endereco_resumo}</span>
-                </p>
+                    <p className="text-xs text-[#475569] dark:text-slate-300 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#0052FF] shrink-0" />
+                      <span>{customer.endereco_resumo}</span>
+                    </p>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {orders.slice(0, 3).map((ord) => {
-                    const meta = getTrackedOrderStatusMeta(ord.status);
-                    return (
-                      <span
-                        key={ord.id}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${meta.badgeClass}`}
+                    <div className="flex items-center gap-2 pt-2 border-t border-[#F1F5F9] dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setInspectedCustomer(customer)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-[#0F172A] text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5"
                       >
-                        {ord.empresa_nome}: {meta.label}
-                      </span>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-2 pt-2 border-t border-[#F1F5F9] dark:border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setInspectedCustomer(customer)}
-                    className="flex-1 h-9 px-3 rounded-xl bg-[#0F172A] text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Package className="w-3.5 h-3.5" />
-                    <span>Ver pedidos</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleEnterAsCustomer(customer)}
-                    className="h-9 px-3 rounded-xl border border-[#DCE2EC] bg-white hover:bg-[#F8FAFC] text-xs font-bold text-[#0F172A] cursor-pointer"
-                  >
-                    Entrar como cliente
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+                        <Package className="w-3.5 h-3.5" />
+                        <span>Ver pedidos</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      {/* CARD RECOLHÍVEL: ACESSOS DEMO (TESTAR POR DENTRO) */}
-      <section className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 rounded-2xl overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setDemoAccessOpen((v) => !v)}
-          className="w-full px-5 py-3.5 bg-amber-50/80 dark:bg-amber-950/30 flex items-center justify-between gap-3 cursor-pointer text-left"
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <KeyRound className="w-4 h-4 text-amber-700" />
-            <span className="text-sm font-extrabold text-[#0F172A] dark:text-white">
-              Acessos Demo (Testar por dentro)
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-extrabold">
-              DEMO
-            </span>
-          </span>
-          {demoAccessOpen ? (
-            <ChevronUp className="w-4 h-4 text-amber-900" />
-          ) : (
-            <ChevronDown className="w-4 h-4 text-amber-900" />
-          )}
-        </button>
-
-        {demoAccessOpen && (
-          <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Logins de Parceiros */}
-            <div className="space-y-3">
-              <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B]">
-                Lojas Parceiras (Painel isolado)
-              </p>
-              {DEMO_PARTNER_STORES.map((store) => (
-                <div
-                  key={store.id}
-                  className="p-3.5 rounded-xl border border-[#E6E9EF] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800/60 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-[#0F172A] dark:text-white">
-                      {store.nome}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        startDemoPartnerSession(store);
-                        onEnterDemoPartner?.(store);
-                      }}
-                      className="h-7 px-2.5 rounded-lg bg-[#0052FF] hover:bg-[#0041CC] text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      Entrar como...
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => void copyText(`${store.id}-em`, store.email_demo, 'E-mail')}
-                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#DCE2EC] dark:border-slate-700 flex items-center justify-between gap-1.5 cursor-pointer"
-                    >
-                      <span className="truncate font-semibold">{store.email_demo}</span>
-                      <Copy className="w-3 h-3 text-[#64748B] shrink-0" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(`${store.id}-pw`, store.senha_demo, 'Senha')}
-                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#DCE2EC] dark:border-slate-700 flex items-center justify-between gap-1.5 cursor-pointer"
-                    >
-                      <span className="truncate font-semibold tabular-nums">{store.senha_demo}</span>
-                      <Copy className="w-3 h-3 text-[#64748B] shrink-0" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Logins de Clientes */}
-            <div className="space-y-3">
-              <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B]">
-                Clientes do Portal (Acompanhar pedidos)
-              </p>
-              {DEMO_CUSTOMERS.map((cust) => (
-                <div
-                  key={cust.id}
-                  className="p-3.5 rounded-xl border border-[#E6E9EF] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800/60 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-[#0F172A] dark:text-white">
-                      {cust.nome}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleEnterAsCustomer(cust)}
-                      className="h-7 px-2.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      Entrar como...
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => void copyText(`${cust.id}-em`, cust.email, 'E-mail')}
-                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#DCE2EC] dark:border-slate-700 flex items-center justify-between gap-1.5 cursor-pointer"
-                    >
-                      <span className="truncate font-semibold">{cust.email}</span>
-                      <Copy className="w-3 h-3 text-[#64748B] shrink-0" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(`${cust.id}-pw`, cust.senha, 'Senha')}
-                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#DCE2EC] dark:border-slate-700 flex items-center justify-between gap-1.5 cursor-pointer"
-                    >
-                      <span className="truncate font-semibold tabular-nums">{cust.senha}</span>
-                      <Copy className="w-3 h-3 text-[#64748B] shrink-0" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Modal Criar Parceiro Isolado (RPC portal_criar_parceiro) */}
+      {/* Modal Criar Parceiro Isolado (RPC portal_criar_parceiro + Login/Senha simples) */}
       {isCreateOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -959,7 +964,7 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                   Novo parceiro no portal
                 </h2>
                 <p className="text-[11px] text-[#64748B]">
-                  Criação isolada via <code>portal_criar_parceiro</code> (sem alterar lojas existentes).
+                  Criação isolada via <code>portal_criar_parceiro</code> com login simplificado.
                 </p>
               </div>
               <button
@@ -975,8 +980,9 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
 
             <div className="p-5 overflow-y-auto space-y-4">
               {formError && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
-                  {formError}
+                <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
                 </div>
               )}
 
@@ -988,10 +994,12 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                     required
                     value={formNome}
                     onChange={(e) => {
-                      setFormNome(e.target.value);
-                      if (!slugTouched) setFormSlug(slugifyPartnerName(e.target.value));
+                      const val = e.target.value;
+                      setFormNome(val);
+                      if (!slugTouched) setFormSlug(slugifyPartnerName(val));
+                      if (!loginTouched) setFormLogin(deriveDefaultPartnerLogin(val));
                     }}
-                    placeholder="Ex: Pizzaria Bella Napoli"
+                    placeholder="Ex: Pinhais Gás"
                     className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF]"
                   />
                 </div>
@@ -1005,9 +1013,51 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                       setSlugTouched(true);
                       setFormSlug(slugifyPartnerName(e.target.value));
                     }}
-                    placeholder="pizzaria-bella-napoli"
+                    placeholder="pinhais-gas"
                     className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm font-mono focus:outline-none focus:border-[#0052FF]"
                   />
+                </div>
+              </div>
+
+              {/* Login Simplificado da Loja */}
+              <div className="p-3.5 rounded-2xl bg-blue-50/50 border border-blue-200 space-y-3">
+                <p className="text-xs font-extrabold text-[#0F172A] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#0052FF]" />
+                  <span>Acesso simples do parceiro (sem e-mail obrigatório)</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-[#334155]">
+                      Login da loja (1º nome)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={formLogin}
+                      onChange={(e) => {
+                        setLoginTouched(true);
+                        setFormLogin(normalizePartnerLogin(e.target.value));
+                      }}
+                      placeholder="pinhais"
+                      className="w-full h-10 px-3 rounded-xl bg-white border border-[#CBD5E1] text-sm font-mono focus:outline-none focus:border-[#0052FF]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-[#334155]">
+                      Senha simples (4 a 6 dígitos)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={formSenha}
+                      onChange={(e) =>
+                        setFormSenha(e.target.value.replace(/\s/g, '').slice(0, 6))
+                      }
+                      placeholder="Ex: 1234"
+                      className="w-full h-10 px-3 rounded-xl bg-white border border-[#CBD5E1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0052FF]"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1108,7 +1158,7 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                   rows={2}
                   value={formDescricao}
                   onChange={(e) => setFormDescricao(e.target.value)}
-                  placeholder="Ex: Pizzas artesanais em forno à lenha com entrega rápida na região."
+                  placeholder="Ex: Entrega rápida de gás e água mineral na região."
                   className="w-full p-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF] resize-none"
                 />
               </div>
@@ -1128,14 +1178,14 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
                 disabled={creating}
                 className="h-10 px-5 rounded-xl bg-[#0052FF] hover:bg-[#0041CC] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
               >
-                {creating ? 'Criando...' : 'Criar e abrir prévia'}
+                {creating ? 'Criando...' : 'Criar parceiro'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal de Prévia por Segmento (mesmo componente do Portal público) */}
+      {/* Modal de Prévia por Segmento */}
       <ParceiroPreviewModal
         parceiro={previewParceiro}
         onClose={() => setPreviewParceiro(null)}
@@ -1171,38 +1221,46 @@ export const PortalPartnersAdminView: React.FC<PortalPartnersAdminViewProps> = (
               </button>
             </div>
             <div className="p-5 overflow-y-auto space-y-3">
-              {inspectedOrders.map((ord) => {
-                const meta = getTrackedOrderStatusMeta(ord.status);
-                return (
-                  <div
-                    key={ord.id}
-                    className="p-3.5 rounded-2xl border border-[#E6E9EF] bg-[#FAFBFD] space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-[#0F172A]">
-                        #{ord.codigo_curto} · {ord.empresa_nome}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${meta.badgeClass}`}
-                      >
-                        {meta.label}
-                      </span>
+              {inspectedOrders.length === 0 ? (
+                <p className="text-xs text-[#64748B] text-center py-6">
+                  Nenhum pedido registrado no portal para este cliente.
+                </p>
+              ) : (
+                inspectedOrders.map((ord) => {
+                  const meta = getTrackedOrderStatusMeta(ord.status);
+                  return (
+                    <div
+                      key={ord.id}
+                      className="p-3.5 rounded-2xl border border-[#E6E9EF] bg-[#FAFBFD] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-[#0F172A]">
+                          #{ord.codigo_curto} · {ord.empresa_nome}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${meta.badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#334155]">
+                        {ord.itens.map((it) => `${it.quantidade}x ${it.nome}`).join(', ')}
+                      </p>
+                      <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                        <span>
+                          {ord.previsao_entrega_texto ||
+                            (ord.status === 'em_analise'
+                              ? 'Em análise para agendamento'
+                              : '—')}
+                        </span>
+                        <span className="tabular-nums text-xs font-extrabold text-[#15803D]">
+                          {formatBRL(ord.valor_total)}
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-xs text-[#334155]">
-                      {ord.itens.map((it) => `${it.quantidade}x ${it.nome}`).join(', ')}
-                    </p>
-                    <div className="flex items-center justify-between text-[11px] text-[#64748B]">
-                      <span>
-                        {ord.previsao_entrega_texto ||
-                          (ord.status === 'em_analise' ? 'Em análise para agendamento' : '—')}
-                      </span>
-                      <span className="tabular-nums text-xs font-extrabold text-[#15803D]">
-                        {formatBRL(ord.valor_total)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

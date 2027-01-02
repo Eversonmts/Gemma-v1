@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import type { PortalTipoPreview } from './portalApi';
-import { DEMO_PARTNER_STORES, type DemoOrder } from './portalDemoData';
+import type { DemoOrder } from './portalDemoData';
 
 export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'telefone' | 'aleatoria';
 
@@ -58,6 +58,7 @@ export interface PartnerStoreConfig {
   descricao_completa: string;
   capa_url: string;
   logo_url: string;
+  favicon_url: string;
   chave_pix: string;
   tipo_chave_pix: PixKeyType;
   formas_pagamento: {
@@ -188,7 +189,7 @@ export const EXCLUSION_CHIPS = [
   'Pouco queijo',
 ] as const;
 
-const WORKSPACE_PREFIX = 'lojaky_parceiro_workspace_v1:';
+const WORKSPACE_PREFIX = 'lojaky_parceiro_workspace_v2:';
 const WORKSPACE_EVENT = 'lojaky-parceiro-workspace-changed';
 
 export function getPrintDestinationLabel(dest: PrintDestination): string {
@@ -236,13 +237,11 @@ export function buildDefaultWorkspace(
     slug?: string;
     logo_url?: string | null;
     capa_url?: string | null;
+    favicon_url?: string | null;
   }
 ): PartnerWorkspaceState {
-  const demoStore = DEMO_PARTNER_STORES.find(
-    (s) => s.id === parceiroId || (meta?.slug && s.slug === meta.slug)
-  );
-  const nome = meta?.nome || demoStore?.nome || 'Loja Parceira';
-  const slug = meta?.slug || demoStore?.slug || 'parceiro';
+  const nome = meta?.nome || 'Loja Parceira';
+  const slug = meta?.slug || 'parceiro';
   const tipo: PortalTipoPreview =
     meta?.tipo ||
     (slug.includes('pizza')
@@ -341,17 +340,17 @@ export function buildDefaultWorkspace(
     nome_exibicao: nome,
     descricao_completa:
       meta?.descricao ||
-      demoStore?.descricao ||
       'Atendimento rápido e entrega cuidadosa na sua região.',
     capa_url: meta?.capa_url || '',
     logo_url: meta?.logo_url || '',
-    chave_pix: `${slug}@lojaky.com.br`,
-    tipo_chave_pix: 'email',
+    favicon_url: meta?.favicon_url || '',
+    chave_pix: '',
+    tipo_chave_pix: 'telefone',
     formas_pagamento: {
       pix: true,
       dinheiro: true,
       cartao_entrega: true,
-      link: tipo === 'pizzaria',
+      link: false,
     },
     tempo_preparo_entrega_min: tipo === 'pizzaria' ? 45 : tipo === 'distribuidora_gas' ? 30 : 40,
     tempo_preparo_retirada_min: tipo === 'pizzaria' ? 25 : tipo === 'distribuidora_gas' ? 10 : 20,
@@ -361,93 +360,10 @@ export function buildDefaultWorkspace(
     updated_at: new Date().toISOString(),
   };
 
-  const produtos: PartnerCatalogItem[] = demoStore
-    ? demoStore.produtos.map((p) => {
-        const matchedCat =
-          categorias.find((c) =>
-            c.nome.toLowerCase().includes(p.categoria.toLowerCase().slice(0, 4))
-          ) || categorias[0];
-        return {
-          id: p.id,
-          parceiro_id: parceiroId,
-          categoria_id: matchedCat.id,
-          categoria_nome: matchedCat.nome,
-          nome: p.nome,
-          descricao: p.descricao,
-          preco: p.preco_venda,
-          variacao: p.variacao,
-          estoque_atual: p.estoque_atual,
-          ativo: true,
-        };
-      })
-    : tipo === 'pizzaria'
-      ? [
-          {
-            id: `${parceiroId}-prod-calabresa`,
-            parceiro_id: parceiroId,
-            categoria_id: catPizzasId,
-            categoria_nome: 'Pizzas',
-            nome: 'Pizza Calabresa Artesanal',
-            descricao: 'Molho artesanal, mussarela, calabresa curada e cebola roxa.',
-            preco: 55,
-            variacao: 'Grande · 8 fatias',
-            estoque_atual: null,
-            ativo: true,
-          },
-          {
-            id: `${parceiroId}-prod-refri`,
-            parceiro_id: parceiroId,
-            categoria_id: catBebidasId,
-            categoria_nome: 'Bebidas',
-            nome: 'Refrigerante Guaraná 2L',
-            descricao: 'Bem gelado, pronto para servir.',
-            preco: 14,
-            variacao: '2 litros',
-            estoque_atual: 30,
-            ativo: true,
-          },
-        ]
-      : [];
-
-  const combos: PartnerCombo[] =
-    tipo === 'pizzaria'
-      ? [
-          {
-            id: `${parceiroId}-combo-familia`,
-            parceiro_id: parceiroId,
-            categoria_id: catCombosId,
-            categoria_nome: 'Combos',
-            nome: 'Combo Família 2 Pizzas + Refri 2L',
-            descricao: 'Duas pizzas grandes à escolha + refrigerante 2L.',
-            preco_original: 129,
-            preco_promocional: 109,
-            itens_incluidos: [
-              { nome: 'Pizza Grande (8 fatias)', quantidade: 2 },
-              { nome: 'Refrigerante 2L', quantidade: 1 },
-            ],
-            ativo: true,
-          },
-        ]
-      : [
-          {
-            id: `${parceiroId}-combo-casa`,
-            parceiro_id: parceiroId,
-            categoria_id: catCombosId,
-            categoria_nome: 'Combos',
-            nome: tipo === 'distribuidora_gas' ? 'Combo P13 + Água 20L' : 'Combo Econômico',
-            descricao: 'Oferta especial com desconto no pacote.',
-            preco_original: tipo === 'distribuidora_gas' ? 119 : 99,
-            preco_promocional: tipo === 'distribuidora_gas' ? 112 : 89,
-            itens_incluidos:
-              tipo === 'distribuidora_gas'
-                ? [
-                    { nome: 'Botijão P13', quantidade: 1 },
-                    { nome: 'Galão Água 20L', quantidade: 1 },
-                  ]
-                : [{ nome: 'Item principal', quantidade: 2 }],
-            ativo: true,
-          },
-        ];
+  // ISOLAMENTO ESTRITO: novos parceiros começam com catálogo e combos vazios.
+  // Produtos reais vêm exclusivamente de public.portal_listar_produtos_parceiro(parceiro_id).
+  const produtos: PartnerCatalogItem[] = [];
+  const combos: PartnerCombo[] = [];
 
   const pizza_tamanhos: PizzaTamanho[] = [
     { id: `${parceiroId}-tam-p`, parceiro_id: parceiroId, nome: 'Broto', fatias: 4, max_sabores: 1, preco_base: 34, ativo: true },

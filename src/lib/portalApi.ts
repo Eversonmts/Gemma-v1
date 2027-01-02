@@ -1,9 +1,5 @@
 import { supabase } from './supabase';
-import {
-  DEMO_PARTNER_STORES,
-  PORTAL_CITIES,
-  type DemoPartnerStore,
-} from './portalDemoData';
+import { PORTAL_CITIES } from './portalDemoData';
 import type { CustomerSessionInfo } from './customerAccountApi';
 
 export type PortalTipoPreview =
@@ -61,10 +57,10 @@ export interface PortalParceiro {
   cor_secundaria: string;
   logo_url: string | null;
   capa_url: string | null;
+  favicon_url: string | null;
   ativo_no_portal: boolean;
-  /** Quando vindo da listagem contextual do cliente */
   visivel_cliente?: boolean;
-  origem: 'rpc' | 'empresa' | 'demo';
+  origem: 'rpc' | 'empresa';
   raw?: Record<string, any>;
 }
 
@@ -72,16 +68,16 @@ export interface PortalProduto {
   id: string;
   parceiro_id: string;
   nome: string;
+  sku: string | null;
   descricao: string;
   categoria: string;
   preco: number;
-  unidade: string | null;
+  unidade: string;
   variacao: string | null;
   estoque_disponivel: number | null;
   disponivel: boolean;
   imagem_url: string | null;
   favorito: boolean;
-  // Campos opcionais de preview por segmento
   tamanho?: string | null;
   tempo_forno?: string | null;
   permite_meio_a_meio?: boolean;
@@ -105,12 +101,41 @@ export interface CreatePortalParceiroInput {
   taxa_entrega_padrao: number;
 }
 
+export interface PortalProdutoUpsertInput {
+  parceiro_id: string;
+  produto_id?: string;
+  nome: string;
+  sku?: string | null;
+  preco: number;
+  unidade: string;
+  categoria: string;
+  estoque?: number | null;
+  descricao?: string | null;
+  imagem_url?: string | null;
+  ativo?: boolean;
+}
+
 export interface PortalRpcResult<T> {
   ok: boolean;
   data?: T;
   error?: string;
   limitReached?: boolean;
   rawError?: any;
+}
+
+export interface PartnerSimpleCredentials {
+  parceiro_id: string;
+  slug: string;
+  nome: string;
+  login: string;
+  senha: string;
+  updated_at: string;
+}
+
+export function isValidUuid(raw?: string | null): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    String(raw || '').trim()
+  );
 }
 
 export function slugifyPartnerName(raw: string): string {
@@ -121,6 +146,34 @@ export function slugifyPartnerName(raw: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
+}
+
+/**
+ * Gera login simplificado: primeiro nome da loja, minúsculo, sem espaços nem acentos.
+ * Ex.: "Pinhais Gás" -> "pinhais"
+ */
+export function deriveDefaultPartnerLogin(storeName: string): string {
+  const firstWord = String(storeName || '').trim().split(/\s+/)[0] || '';
+  return firstWord
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 32);
+}
+
+export function normalizePartnerLogin(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 32);
+}
+
+export function isValidSimplePassword(raw: string): boolean {
+  const clean = String(raw || '').trim();
+  return clean.length >= 4 && clean.length <= 6;
 }
 
 export function normalizeTipoPreview(
@@ -159,8 +212,7 @@ export function normalizeTipoPreview(
     text.includes('aviário') ||
     text.includes('aviario') ||
     text.includes('caipira') ||
-    text.includes('frango') ||
-    text.includes('kit')
+    text.includes('frango')
   ) {
     return 'aviario';
   }
@@ -206,9 +258,7 @@ function extractArray(payload: any, keys: string[]): any[] {
 
 function normalizeCitiesArray(raw: any, fallbackCity?: string): string[] {
   if (Array.isArray(raw)) {
-    const clean = raw
-      .map((c) => String(c || '').trim())
-      .filter(Boolean);
+    const clean = raw.map((c) => String(c || '').trim()).filter(Boolean);
     if (clean.length > 0) return Array.from(new Set(clean));
   }
   if (typeof raw === 'string' && raw.trim()) {
@@ -228,7 +278,7 @@ export function normalizePortalParceiro(row: any): PortalParceiro | null {
   const id = String(row.id || row.parceiro_id || row.empresa_id || '').trim();
   const nome = String(row.nome || row.nome_fantasia || '').trim();
   const slug = String(row.slug || slugifyPartnerName(nome)).trim().toLowerCase();
-  if (!id && !slug) return null;
+  if (!id || !slug) return null;
 
   const tipo = normalizeTipoPreview(
     row.tipo_preview || row.segmento || row.tipo,
@@ -241,7 +291,7 @@ export function normalizePortalParceiro(row: any): PortalParceiro | null {
   const tipoMeta = getTipoPreviewMeta(tipo);
 
   return {
-    id: id || `rpc-${slug}`,
+    id,
     slug,
     nome: nome || slug,
     tipo_preview: tipo,
@@ -257,6 +307,7 @@ export function normalizePortalParceiro(row: any): PortalParceiro | null {
     cor_secundaria: String(row.cor_secundaria || defaults.cor_secundaria).trim(),
     logo_url: row.logo_url || null,
     capa_url: row.capa_url || row.seo_imagem_url || null,
+    favicon_url: row.favicon_url || null,
     ativo_no_portal: row.ativo_no_portal !== false && row.ativo !== false,
     visivel_cliente:
       typeof row.visivel === 'boolean'
@@ -302,18 +353,16 @@ export function normalizePortalProduto(
     id,
     parceiro_id: String(row.parceiro_id || parceiroId),
     nome,
+    sku: row.sku ? String(row.sku).trim() : null,
     descricao: String(row.descricao || row.descricao_curta || '').trim(),
-    categoria: String(row.categoria || 'Itens').trim(),
+    categoria: String(row.categoria || row.categoria_nome || 'Geral').trim(),
     preco: Number.isFinite(precoNum) ? Math.max(0, precoNum) : 0,
-    unidade: row.unidade ? String(row.unidade) : null,
+    unidade: String(row.unidade || 'un').trim(),
     variacao: row.variacao ? String(row.variacao) : null,
     estoque_disponivel:
       estoqueNum !== null && Number.isFinite(estoqueNum) ? estoqueNum : null,
-    disponivel:
-      row.disponivel !== false &&
-      row.ativo !== false &&
-      (estoqueNum === null || estoqueNum > 0),
-    imagem_url: row.imagem_url || null,
+    disponivel: row.disponivel !== false && row.ativo !== false,
+    imagem_url: row.imagem_url || row.foto_url || null,
     favorito: Boolean(row.favorito ?? row.is_favorito ?? row.favoritado ?? false),
     tamanho: row.tamanho || meta.tamanho || row.variacao || null,
     tempo_forno: row.tempo_forno || meta.tempo_forno || null,
@@ -343,7 +392,7 @@ export function isFavoritesLimitError(err: any): boolean {
     msg.includes('até 5') ||
     msg.includes('ate 5') ||
     msg.includes('apenas 5') ||
-    msg.includes('favorit') && msg.includes('5')
+    (msg.includes('favorit') && msg.includes('5'))
   ) {
     return true;
   }
@@ -354,15 +403,13 @@ export function isFavoritesLimitError(err: any): boolean {
 }
 
 function formatRpcErrorMessage(err: any, fallback: string): string {
-  const raw = String(err?.message || err?.error_description || '').trim();
+  const raw = String(err?.message || err?.details || err?.hint || '').trim();
   if (!raw) return fallback;
   return raw;
 }
 
 // ============================================================================
 // 1. CRIAR PARCEIRO ISOLADO
-// portal_criar_parceiro(p_nome, p_slug, p_tipo_preview, p_cidade_base,
-//   p_cidades_atendidas, p_descricao_curta, p_taxa_entrega_padrao)
 // ============================================================================
 export async function portalCriarParceiro(
   input: CreatePortalParceiroInput
@@ -407,7 +454,7 @@ export async function portalCriarParceiro(
       ? data[0]
       : data && typeof data === 'object' && 'parceiro' in data
         ? (data as any).parceiro
-        : data && typeof data === 'object' && 'id' in data
+        : data && typeof data === 'object' && ('id' in data || 'parceiro_id' in data)
           ? data
           : typeof data === 'string'
             ? {
@@ -420,16 +467,15 @@ export async function portalCriarParceiro(
                 descricao_curta: input.descricao_curta,
                 taxa_entrega_padrao: taxa,
               }
-            : {
-                id: `rpc-${slug}`,
-                nome,
-                slug,
-                tipo_preview: input.tipo_preview,
-                cidade_base: input.cidade_base,
-                cidades_atendidas: cidades,
-                descricao_curta: input.descricao_curta,
-                taxa_entrega_padrao: taxa,
-              };
+            : null;
+
+    if (!rawRow) {
+      return {
+        ok: false,
+        error: 'O servidor não retornou o parceiro_id criado.',
+        rawError: data,
+      };
+    }
 
     const normalized = normalizePortalParceiro(rawRow);
     if (!normalized) {
@@ -452,7 +498,6 @@ export async function portalCriarParceiro(
 
 // ============================================================================
 // 2. LISTAR PARCEIROS POR CIDADE
-// portal_listar_parceiros(p_cidade)
 // ============================================================================
 export async function portalListarParceiros(
   cidade?: string | null
@@ -487,14 +532,59 @@ export async function portalListarParceiros(
 }
 
 // ============================================================================
-// 3. LISTAR PRODUTOS ISOLADOS DO PARCEIRO
-// portal_listar_produtos_parceiro(p_parceiro_id)
+// 3. ATUALIZAR MÍDIA DO PARCEIRO (CAPA / LOGO / FAVICON)
+// ============================================================================
+export async function portalAtualizarMidiaParceiro(params: {
+  parceiro_id: string;
+  logo_url?: string | null;
+  capa_url?: string | null;
+  favicon_url?: string | null;
+}): Promise<PortalRpcResult<any>> {
+  const pId = String(params.parceiro_id || '').trim();
+  if (!isValidUuid(pId)) {
+    return { ok: false, error: 'parceiro_id inválido (UUID obrigatório).' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('portal_atualizar_midia_parceiro', {
+      p_parceiro_id: pId,
+      p_logo_url: params.logo_url ?? null,
+      p_capa_url: params.capa_url ?? null,
+    });
+
+    if (error) {
+      // Exibe o erro real retornado pelo Supabase — sem falha silenciosa
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Erro ao salvar mídia do parceiro no Supabase.'
+        ),
+        rawError: error,
+      };
+    }
+
+    return { ok: true, data };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao salvar mídia.'),
+      rawError: err,
+    };
+  }
+}
+
+// ============================================================================
+// 4. CRUD DE PRODUTOS ISOLADOS DO PARCEIRO (EXCLUSIVO POR parceiro_id UUID)
 // ============================================================================
 export async function portalListarProdutosParceiro(
   parceiroId: string
 ): Promise<PortalRpcResult<PortalProduto[]>> {
   const cleanId = String(parceiroId || '').trim();
   if (!cleanId) return { ok: false, error: 'Parceiro inválido.' };
+  if (!isValidUuid(cleanId)) {
+    return { ok: false, error: `parceiro_id inválido para consulta (${cleanId}).` };
+  }
 
   try {
     const { data, error } = await supabase.rpc('portal_listar_produtos_parceiro', {
@@ -524,9 +614,203 @@ export async function portalListarProdutosParceiro(
   }
 }
 
+export async function portalCriarProdutoParceiro(
+  input: PortalProdutoUpsertInput
+): Promise<PortalRpcResult<PortalProduto>> {
+  const pId = String(input.parceiro_id || '').trim();
+  if (!isValidUuid(pId)) {
+    return { ok: false, error: 'parceiro_id inválido (UUID obrigatório).' };
+  }
+  if (!input.nome.trim()) {
+    return { ok: false, error: 'Informe o nome do produto.' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('portal_criar_produto_parceiro', {
+      p_parceiro_id: pId,
+      p_nome: input.nome.trim(),
+      p_sku: input.sku?.trim() || null,
+      p_preco: Math.max(0, Number(input.preco) || 0),
+      p_unidade: input.unidade.trim() || 'un',
+      p_categoria: input.categoria.trim() || 'Geral',
+      p_estoque:
+        input.estoque === null || input.estoque === undefined
+          ? 0
+          : Math.max(0, Number(input.estoque) || 0),
+      p_descricao: input.descricao?.trim() || null,
+      p_imagem_url: input.imagem_url?.trim() || null,
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Erro ao criar produto no Supabase.'
+        ),
+        rawError: error,
+      };
+    }
+
+    const rawRow = Array.isArray(data)
+      ? data[0]
+      : data && typeof data === 'object' && 'produto' in data
+        ? (data as any).produto
+        : data && typeof data === 'object'
+          ? data
+          : typeof data === 'string'
+            ? {
+                id: data,
+                parceiro_id: pId,
+                nome: input.nome.trim(),
+                sku: input.sku?.trim() || null,
+                preco: input.preco,
+                unidade: input.unidade,
+                categoria: input.categoria,
+                estoque_atual: input.estoque ?? 0,
+                descricao: input.descricao || '',
+                imagem_url: input.imagem_url || null,
+              }
+            : null;
+
+    const normalized = normalizePortalProduto(rawRow, pId);
+    if (!normalized) {
+      return {
+        ok: true,
+        data: {
+          id: String((rawRow as any)?.id || (rawRow as any)?.produto_id || ''),
+          parceiro_id: pId,
+          nome: input.nome.trim(),
+          sku: input.sku?.trim() || null,
+          descricao: input.descricao?.trim() || '',
+          categoria: input.categoria.trim() || 'Geral',
+          preco: Math.max(0, Number(input.preco) || 0),
+          unidade: input.unidade.trim() || 'un',
+          variacao: null,
+          estoque_disponivel: input.estoque ?? 0,
+          disponivel: true,
+          imagem_url: input.imagem_url?.trim() || null,
+          favorito: false,
+        },
+      };
+    }
+    return { ok: true, data: normalized };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao criar produto.'),
+      rawError: err,
+    };
+  }
+}
+
+export async function portalAtualizarProdutoParceiro(
+  input: PortalProdutoUpsertInput & { produto_id: string }
+): Promise<PortalRpcResult<PortalProduto>> {
+  const pId = String(input.parceiro_id || '').trim();
+  const prodId = String(input.produto_id || '').trim();
+  if (!isValidUuid(pId) || !isValidUuid(prodId)) {
+    return { ok: false, error: 'parceiro_id ou produto_id inválido (UUID obrigatório).' };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('portal_atualizar_produto_parceiro', {
+      p_parceiro_id: pId,
+      p_produto_id: prodId,
+      p_nome: input.nome.trim(),
+      p_sku: input.sku?.trim() || null,
+      p_preco: Math.max(0, Number(input.preco) || 0),
+      p_unidade: input.unidade.trim() || 'un',
+      p_categoria: input.categoria.trim() || 'Geral',
+      p_estoque:
+        input.estoque === null || input.estoque === undefined
+          ? 0
+          : Math.max(0, Number(input.estoque) || 0),
+      p_descricao: input.descricao?.trim() || null,
+      p_imagem_url: input.imagem_url?.trim() || null,
+      p_ativo: input.ativo !== false,
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Erro ao atualizar produto no Supabase.'
+        ),
+        rawError: error,
+      };
+    }
+
+    const rawRow = Array.isArray(data)
+      ? data[0]
+      : data && typeof data === 'object' && 'produto' in data
+        ? (data as any).produto
+        : data;
+    const normalized = normalizePortalProduto(
+      rawRow || {
+        id: prodId,
+        parceiro_id: pId,
+        nome: input.nome,
+        sku: input.sku,
+        preco: input.preco,
+        unidade: input.unidade,
+        categoria: input.categoria,
+        estoque_atual: input.estoque,
+        descricao: input.descricao,
+        imagem_url: input.imagem_url,
+        ativo: input.ativo !== false,
+      },
+      pId
+    );
+    return { ok: true, data: normalized || undefined };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao atualizar produto.'),
+      rawError: err,
+    };
+  }
+}
+
+export async function portalExcluirProdutoParceiro(
+  parceiroId: string,
+  produtoId: string
+): Promise<PortalRpcResult<boolean>> {
+  const pId = String(parceiroId || '').trim();
+  const prodId = String(produtoId || '').trim();
+  if (!isValidUuid(pId) || !isValidUuid(prodId)) {
+    return { ok: false, error: 'parceiro_id ou produto_id inválido (UUID obrigatório).' };
+  }
+
+  try {
+    const { error } = await supabase.rpc('portal_excluir_produto_parceiro', {
+      p_parceiro_id: pId,
+      p_produto_id: prodId,
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(
+          error,
+          'Erro ao excluir produto no Supabase.'
+        ),
+        rawError: error,
+      };
+    }
+    return { ok: true, data: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha de conexão ao excluir produto.'),
+      rawError: err,
+    };
+  }
+}
+
 // ============================================================================
-// 4. ALTERNAR VISIBILIDADE DO PARCEIRO NO PAINEL DO CLIENTE
-// portal_toggle_parceiro_cliente(p_cliente_id, p_parceiro_id, p_visivel)
+// 5. VISIBILIDADE & FAVORITOS DO CLIENTE
 // ============================================================================
 export async function portalToggleParceiroCliente(
   clienteId: string,
@@ -571,10 +855,6 @@ export async function portalToggleParceiroCliente(
   }
 }
 
-// ============================================================================
-// 5. SEED INICIAL DE FAVORITOS PELAS ÚLTIMAS COMPRAS
-// portal_seed_favoritos(p_cliente_id, p_parceiro_id)
-// ============================================================================
 export async function portalSeedFavoritos(
   clienteId: string,
   parceiroId: string
@@ -591,10 +871,7 @@ export async function portalSeedFavoritos(
     if (error) {
       return {
         ok: false,
-        error: formatRpcErrorMessage(
-          error,
-          'Não foi possível sugerir favoritos.'
-        ),
+        error: formatRpcErrorMessage(error, 'Não foi possível carregar favoritos.'),
         rawError: error,
       };
     }
@@ -616,10 +893,6 @@ export async function portalSeedFavoritos(
   }
 }
 
-// ============================================================================
-// 6. ALTERNAR FAVORITO (LIMITE MÁXIMO DE 5)
-// portal_toggle_favorito(p_cliente_id, p_parceiro_id, p_produto_id)
-// ============================================================================
 export async function portalToggleFavorito(
   clienteId: string,
   parceiroId: string,
@@ -685,7 +958,84 @@ export async function portalToggleFavorito(
 }
 
 // ============================================================================
-// DETECÇÃO DE CLIENTE EXISTENTE NA BASE LOJAKY (SEM NOVO CADASTRO)
+// 6. CREDENCIAIS SIMPLIFICADAS DO PARCEIRO (PRIMEIRO NOME + SENHA 4–6 DÍGITOS)
+// Vinculadas EXCLUSIVAMENTE ao parceiro_id UUID real.
+// ============================================================================
+const SIMPLE_CREDENTIALS_KEY = 'lojaky_parceiro_credenciais_v1';
+
+function readAllSimpleCredentials(): Record<string, PartnerSimpleCredentials> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SIMPLE_CREDENTIALS_KEY);
+    if (!raw) return {};
+    return (JSON.parse(raw) as Record<string, PartnerSimpleCredentials>) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function getPartnerSimpleCredentials(
+  parceiroId: string
+): PartnerSimpleCredentials | null {
+  const all = readAllSimpleCredentials();
+  return all[String(parceiroId || '').trim()] || null;
+}
+
+export function savePartnerSimpleCredentials(input: {
+  parceiro_id: string;
+  slug: string;
+  nome: string;
+  login: string;
+  senha: string;
+}): PartnerSimpleCredentials {
+  const normalizedLogin = normalizePartnerLogin(input.login) || deriveDefaultPartnerLogin(input.nome);
+  const cleanSenha = String(input.senha || '').trim();
+  const record: PartnerSimpleCredentials = {
+    parceiro_id: input.parceiro_id,
+    slug: input.slug,
+    nome: input.nome,
+    login: normalizedLogin,
+    senha: cleanSenha,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (typeof window !== 'undefined') {
+    const all = readAllSimpleCredentials();
+    all[input.parceiro_id] = record;
+    window.localStorage.setItem(SIMPLE_CREDENTIALS_KEY, JSON.stringify(all));
+  }
+
+  return record;
+}
+
+export async function authenticatePartnerBySimpleLogin(
+  loginRaw: string,
+  senhaRaw: string
+): Promise<PortalRpcResult<PartnerSimpleCredentials>> {
+  const login = normalizePartnerLogin(loginRaw);
+  const senha = String(senhaRaw || '').trim();
+  if (!login || !senha) {
+    return { ok: false, error: 'Informe o login da loja e a senha (4 a 6 dígitos).' };
+  }
+
+  // Valida nas credenciais cadastradas no painel (vinculadas ao parceiro_id UUID real)
+  const all = readAllSimpleCredentials();
+  const found = Object.values(all).find(
+    (c) => normalizePartnerLogin(c.login) === login && c.senha === senha && isValidUuid(c.parceiro_id)
+  );
+
+  if (found) {
+    return { ok: true, data: found };
+  }
+
+  return {
+    ok: false,
+    error: 'Login ou senha inválidos. Verifique as credenciais definidas no Admin Master.',
+  };
+}
+
+// ============================================================================
+// 7. DETECÇÃO DE CLIENTE EXISTENTE NA BASE LOJAKY
 // ============================================================================
 export function findAnyExistingLojakyCustomerSession(): CustomerSessionInfo | null {
   if (typeof window === 'undefined') return null;
@@ -709,7 +1059,7 @@ export function findAnyExistingLojakyCustomerSession(): CustomerSessionInfo | nu
           best = parsed as CustomerSessionInfo;
         }
       } catch {
-        // ignora chave inválida
+        // ignore
       }
     }
   } catch {
@@ -759,8 +1109,58 @@ export async function lookupLojakyCustomerByPhone(rawPhone: string): Promise<{
   }
 }
 
+export async function listRealPortalCustomers(): Promise<
+  PortalRpcResult<
+    {
+      id: string;
+      nome: string;
+      telefone: string;
+      cidade: string;
+      endereco_resumo: string;
+    }[]
+  >
+> {
+  try {
+    const { data, error } = await supabase
+      .from('clientes')
+      .select('id, nome, telefone, whatsapp, cidade, endereco, numero, bairro')
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      return {
+        ok: false,
+        error: formatRpcErrorMessage(error, 'Erro ao listar clientes reais do Supabase.'),
+        rawError: error,
+      };
+    }
+
+    const mapped = (data || []).map((row: any) => {
+      const addrParts = [row.endereco, row.numero].filter(Boolean).join(', ');
+      const resumo = [addrParts, [row.bairro, row.cidade].filter(Boolean).join(', ')]
+        .filter(Boolean)
+        .join(' · ');
+      return {
+        id: String(row.id),
+        nome: String(row.nome || 'Cliente'),
+        telefone: String(row.telefone || row.whatsapp || ''),
+        cidade: String(row.cidade || ''),
+        endereco_resumo: resumo || 'Endereço não informado',
+      };
+    });
+
+    return { ok: true, data: mapped };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: formatRpcErrorMessage(err, 'Falha ao carregar clientes.'),
+      rawError: err,
+    };
+  }
+}
+
 // ============================================================================
-// PREFERÊNCIAS LOCAIS DE VISIBILIDADE E FAVORITOS (ESPELHO/FALLBACK DEMO)
+// PREFERÊNCIAS LOCAIS DE VISIBILIDADE E FAVORITOS (POR UUID REAL)
 // ============================================================================
 const PORTAL_VISIBILITY_KEY = 'lojaky_portal_cliente_visibilidade_v1';
 const PORTAL_FAVS_KEY = 'lojaky_portal_favoritos_v1';
@@ -831,178 +1231,4 @@ export function saveLocalFavorites(
   } catch {
     // ignore
   }
-}
-
-// ============================================================================
-// BUILDER DE PRODUTOS DEMO ENRIQUECIDOS POR SEGMENTO (PARA LOJAS DEMO)
-// ============================================================================
-export function buildDemoProdutosForParceiro(
-  parceiro: PortalParceiro
-): PortalProduto[] {
-  const demoStore: DemoPartnerStore | undefined = DEMO_PARTNER_STORES.find(
-    (s) => s.id === parceiro.id || s.slug === parceiro.slug
-  );
-
-  if (parceiro.tipo_preview === 'pizzaria') {
-    const source = demoStore?.produtos || [
-      {
-        id: `${parceiro.id}-p1`,
-        nome: 'Pizza Calabresa Artesanal',
-        variacao: 'Grande · 8 fatias',
-        categoria: 'Pizzas',
-        descricao: 'Molho de tomate pelado, mussarela, calabresa curada e cebola roxa.',
-        preco_venda: 55,
-        estoque_atual: 30,
-      },
-      {
-        id: `${parceiro.id}-p2`,
-        nome: 'Pizza Frango com Catupiry',
-        variacao: 'Grande · 8 fatias',
-        categoria: 'Pizzas',
-        descricao: 'Frango desfiado temperado, Catupiry original e orégano fresco.',
-        preco_venda: 62,
-        estoque_atual: 25,
-      },
-      {
-        id: `${parceiro.id}-p3`,
-        nome: 'Pizza Quatro Queijos',
-        variacao: 'Média · 6 fatias',
-        categoria: 'Pizzas',
-        descricao: 'Mussarela, provolone, parmesão maturado e gorgonzola.',
-        preco_venda: 52,
-        estoque_atual: 20,
-      },
-    ];
-    return source.map((p: any, idx: number) => ({
-      id: p.id,
-      parceiro_id: parceiro.id,
-      nome: p.nome,
-      descricao: p.descricao,
-      categoria: p.categoria || 'Pizzas',
-      preco: Number(p.preco_venda || 0),
-      unidade: 'un',
-      variacao: p.variacao || 'Grande · 8 fatias',
-      estoque_disponivel: p.estoque_atual ?? 20,
-      disponivel: true,
-      imagem_url: p.imagem_url || null,
-      favorito: false,
-      tamanho: idx === 2 ? 'Média (6 fatias)' : 'Grande (8 fatias)',
-      tempo_forno: '12–15 min no forno à lenha',
-      permite_meio_a_meio: true,
-      opcoes_borda: ['Tradicional', 'Catupiry', 'Cheddar', 'Chocolate'],
-    }));
-  }
-
-  if (parceiro.tipo_preview === 'distribuidora_gas') {
-    const source = demoStore?.produtos || [
-      {
-        id: `${parceiro.id}-g1`,
-        nome: 'Botijão P13',
-        variacao: '13kg · Lacrado',
-        categoria: 'Gás',
-        descricao: 'Botijão lacrado de fábrica com verificação e instalação segura.',
-        preco_venda: 105,
-        estoque_atual: 40,
-      },
-      {
-        id: `${parceiro.id}-g2`,
-        nome: 'Galão Água Mineral 20L',
-        variacao: '20 litros',
-        categoria: 'Água',
-        descricao: 'Água mineral natural com lacre higiênico.',
-        preco_venda: 14,
-        estoque_atual: 60,
-      },
-      {
-        id: `${parceiro.id}-g3`,
-        nome: 'Combo P13 + Água 20L',
-        variacao: 'Kit econômico',
-        categoria: 'Combos',
-        descricao: 'Botijão de gás P13 + galão de água mineral 20L.',
-        preco_venda: 115,
-        estoque_atual: 25,
-      },
-    ];
-    return source.map((p: any, idx: number) => ({
-      id: p.id,
-      parceiro_id: parceiro.id,
-      nome: p.nome,
-      descricao: p.descricao,
-      categoria: p.categoria || 'Gás & Água',
-      preco: Number(p.preco_venda || 0),
-      unidade: 'un',
-      variacao: p.variacao || null,
-      estoque_disponivel: p.estoque_atual ?? 30,
-      disponivel: true,
-      imagem_url: p.imagem_url || null,
-      favorito: false,
-      troca_vasilhame: true,
-      status_cilindro: idx === 1 ? 'Lacre higienizado · OK' : 'Cheio · Lacrado · Inspecionado',
-      previsao_rota: idx === 0 ? 'Rota saindo em 15 min' : 'Rota expressa · 25–40 min',
-    }));
-  }
-
-  if (parceiro.tipo_preview === 'aviario') {
-    const source = demoStore?.produtos || [
-      {
-        id: `${parceiro.id}-a1`,
-        nome: 'Kit Frango Caipira Família',
-        variacao: '3 unidades',
-        categoria: 'Kits',
-        descricao: 'Aves criadas livres, selecionadas e embaladas a vácuo.',
-        preco_venda: 135,
-        estoque_atual: 18,
-      },
-      {
-        id: `${parceiro.id}-a2`,
-        nome: 'Frango Caipira Inteiro Limpo',
-        variacao: 'Peça única',
-        categoria: 'Aves',
-        descricao: 'Pronto para preparo, resfriado e rastreado por lote.',
-        preco_venda: 48,
-        estoque_atual: 24,
-      },
-      {
-        id: `${parceiro.id}-a3`,
-        nome: 'Kit Ovos Caipiras + Frango',
-        variacao: '30 ovos + 1 ave',
-        categoria: 'Kits',
-        descricao: 'Combinação semanal fresca direto da produção.',
-        preco_venda: 72,
-        estoque_atual: 12,
-      },
-    ];
-    return source.map((p: any, idx: number) => ({
-      id: p.id,
-      parceiro_id: parceiro.id,
-      nome: p.nome,
-      descricao: p.descricao,
-      categoria: p.categoria || 'Kits',
-      preco: Number(p.preco_venda || 0),
-      unidade: 'kit',
-      variacao: p.variacao || null,
-      estoque_disponivel: p.estoque_atual ?? 15,
-      disponivel: (p.estoque_atual ?? 15) > 0,
-      imagem_url: p.imagem_url || null,
-      favorito: false,
-      peso_medio: idx === 0 ? '6,6 kg (aprox. 2,2 kg/un)' : idx === 1 ? '2,2 kg' : '2,2 kg + 30 ovos',
-      limpeza_preparo: idx === 1 ? 'Eviscerado e sem pés/cabeça' : 'Limpo, picado e embalado a vácuo',
-      lote: `LT-2027-0${idx + 4}`,
-    }));
-  }
-
-  return (demoStore?.produtos || []).map((p) => ({
-    id: p.id,
-    parceiro_id: parceiro.id,
-    nome: p.nome,
-    descricao: p.descricao,
-    categoria: p.categoria,
-    preco: Number(p.preco_venda || 0),
-    unidade: 'un',
-    variacao: p.variacao,
-    estoque_disponivel: p.estoque_atual,
-    disponivel: p.estoque_atual > 0,
-    imagem_url: p.imagem_url || null,
-    favorito: false,
-  }));
 }

@@ -1,7 +1,11 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertCircle,
+  Edit3,
   Flame,
+  Image as ImageIcon,
   Layers,
+  Loader2,
   Package,
   Plus,
   Sparkles,
@@ -12,11 +16,9 @@ import {
 import toast from 'react-hot-toast';
 import { formatBRL } from '../../lib/format';
 import {
-  addOrUpdateCatalogItem,
   addOrUpdateCombo,
   CATEGORY_FLOW_OPTIONS,
   createInlinePartnerCategory,
-  deleteCatalogItem,
   deleteCombo,
   getCategoryFlowLabel,
   getPrintDestinationLabel,
@@ -25,13 +27,19 @@ import {
   savePizzaSabor,
   savePizzaTamanho,
   type CategoryFlowType,
-  type PartnerCatalogItem,
-  type PartnerCategory,
   type PartnerCombo,
   type PartnerComboItem,
   type PartnerWorkspaceState,
   type PrintDestination,
 } from '../../lib/partnerConfigApi';
+import {
+  portalAtualizarProdutoParceiro,
+  portalCriarProdutoParceiro,
+  portalExcluirProdutoParceiro,
+  portalListarProdutosParceiro,
+  type PortalProduto,
+} from '../../lib/portalApi';
+import { AutoCropImageUploader } from './AutoCropImageUploader';
 
 interface PartnerCatalogTabProps {
   parceiroId: string;
@@ -48,13 +56,28 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'produtos' | 'combos' | 'categorias' | 'pizza'>('produtos');
 
-  // Novo produto modal
+  // Produtos REAIS do banco via portal_listar_produtos_parceiro(parceiro_id)
+  const [produtos, setProdutos] = useState<PortalProduto[]>([]);
+  const [loadingProdutos, setLoadingProdutos] = useState(true);
+  const [produtosError, setProdutosError] = useState<string | null>(null);
+
+  // Modal Criar / Editar Produto
   const [showProdModal, setShowProdModal] = useState(false);
+  const [editingProduto, setEditingProduto] = useState<PortalProduto | null>(null);
+  const [savingProd, setSavingProd] = useState(false);
+  const [prodError, setProdError] = useState<string | null>(null);
+
   const [prodNome, setProdNome] = useState('');
+  const [prodSku, setProdSku] = useState('');
   const [prodDesc, setProdDesc] = useState('');
   const [prodPreco, setProdPreco] = useState('');
-  const [prodVariacao, setProdVariacao] = useState('');
-  const [prodCatId, setProdCatId] = useState(workspace.categorias[0]?.id || '');
+  const [prodUnidade, setProdUnidade] = useState('un');
+  const [prodEstoque, setProdEstoque] = useState('0');
+  const [prodCategoria, setProdCategoria] = useState('');
+  const [prodImagemUrl, setProdImagemUrl] = useState('');
+
+  // Deleting id
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Novo combo modal
   const [showComboModal, setShowComboModal] = useState(false);
@@ -71,7 +94,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
     { nome: '', quantidade: 1 },
   ]);
 
-  // Criação inline de categoria (reutilizável em produto, combo e aba categorias)
+  // Criação inline de categoria
   const [showInlineCat, setShowInlineCat] = useState(false);
   const [inlineCatNome, setInlineCatNome] = useState('');
   const [inlineCatFluxo, setInlineCatFluxo] = useState<CategoryFlowType>('padrao');
@@ -90,6 +113,56 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
   const [saborDesc, setSaborDesc] = useState('');
   const [saborAdicional, setSaborAdicional] = useState('0');
 
+  const loadRealProdutos = useCallback(async () => {
+    setLoadingProdutos(true);
+    setProdutosError(null);
+    const res = await portalListarProdutosParceiro(parceiroId);
+    if (!res.ok) {
+      setProdutos([]);
+      setProdutosError(res.error || 'Erro ao carregar produtos deste parceiro.');
+      toast.error(res.error || 'Erro ao listar produtos.');
+    } else {
+      setProdutos(res.data || []);
+    }
+    setLoadingProdutos(false);
+  }, [parceiroId]);
+
+  useEffect(() => {
+    void loadRealProdutos();
+  }, [loadRealProdutos]);
+
+  const openCreateProduto = () => {
+    setEditingProduto(null);
+    setProdNome('');
+    setProdSku('');
+    setProdDesc('');
+    setProdPreco('');
+    setProdUnidade('un');
+    setProdEstoque('0');
+    setProdCategoria(workspace.categorias[0]?.nome || 'Geral');
+    setProdImagemUrl('');
+    setProdError(null);
+    setShowInlineCat(false);
+    setShowProdModal(true);
+  };
+
+  const openEditProduto = (prod: PortalProduto) => {
+    setEditingProduto(prod);
+    setProdNome(prod.nome);
+    setProdSku(prod.sku || '');
+    setProdDesc(prod.descricao || '');
+    setProdPreco(String(prod.preco));
+    setProdUnidade(prod.unidade || 'un');
+    setProdEstoque(
+      prod.estoque_disponivel !== null ? String(prod.estoque_disponivel) : '0'
+    );
+    setProdCategoria(prod.categoria || workspace.categorias[0]?.nome || 'Geral');
+    setProdImagemUrl(prod.imagem_url || '');
+    setProdError(null);
+    setShowInlineCat(false);
+    setShowProdModal(true);
+  };
+
   const handleCreateInlineCategory = (
     target?: 'produto' | 'combo' | 'standalone'
   ) => {
@@ -102,7 +175,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
       tipo_fluxo: inlineCatFluxo,
       destino_impressao: inlineCatDest,
     });
-    if (target === 'produto') setProdCatId(created.id);
+    if (target === 'produto') setProdCategoria(created.nome);
     if (target === 'combo') setComboCatId(created.id);
     setInlineCatNome('');
     setShowInlineCat(false);
@@ -110,31 +183,84 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
     toast.success(`Categoria "${created.nome}" criada na hora!`);
   };
 
-  const handleSaveProduct = (e: React.FormEvent) => {
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    setProdError(null);
     if (!prodNome.trim()) {
-      toast.error('Informe o nome do produto.');
+      setProdError('Informe o nome do produto.');
       return;
     }
-    const cat: PartnerCategory | undefined =
-      workspace.categorias.find((c) => c.id === prodCatId) || workspace.categorias[0];
-    addOrUpdateCatalogItem(parceiroId, {
-      categoria_id: cat?.id || 'geral',
-      categoria_nome: cat?.nome || 'Catálogo',
-      nome: prodNome,
-      descricao: prodDesc,
-      preco: Number(prodPreco.replace(',', '.')) || 0,
-      variacao: prodVariacao || 'Unidade',
-      estoque_atual: null,
-      ativo: true,
-    });
-    setProdNome('');
-    setProdDesc('');
-    setProdPreco('');
-    setProdVariacao('');
-    setShowProdModal(false);
-    onChanged();
-    toast.success('Produto salvo no catálogo!');
+    const precoNum = Number(prodPreco.replace(',', '.'));
+    if (!Number.isFinite(precoNum) || precoNum < 0) {
+      setProdError('Informe um preço válido.');
+      return;
+    }
+    const estoqueNum = Math.max(0, Number(prodEstoque.replace(',', '.')) || 0);
+
+    setSavingProd(true);
+    try {
+      if (editingProduto) {
+        const res = await portalAtualizarProdutoParceiro({
+          parceiro_id: parceiroId,
+          produto_id: editingProduto.id,
+          nome: prodNome.trim(),
+          sku: prodSku.trim() || null,
+          preco: precoNum,
+          unidade: prodUnidade.trim() || 'un',
+          categoria: prodCategoria.trim() || 'Geral',
+          estoque: estoqueNum,
+          descricao: prodDesc.trim() || null,
+          imagem_url: prodImagemUrl.trim() || null,
+          ativo: true,
+        });
+        if (!res.ok) {
+          setProdError(res.error || 'Erro ao atualizar produto.');
+          toast.error(res.error || 'Erro ao atualizar produto.');
+          return;
+        }
+        toast.success(`Produto "${prodNome.trim()}" atualizado!`);
+      } else {
+        const res = await portalCriarProdutoParceiro({
+          parceiro_id: parceiroId,
+          nome: prodNome.trim(),
+          sku: prodSku.trim() || null,
+          preco: precoNum,
+          unidade: prodUnidade.trim() || 'un',
+          categoria: prodCategoria.trim() || 'Geral',
+          estoque: estoqueNum,
+          descricao: prodDesc.trim() || null,
+          imagem_url: prodImagemUrl.trim() || null,
+        });
+        if (!res.ok) {
+          setProdError(res.error || 'Erro ao criar produto.');
+          toast.error(res.error || 'Erro ao criar produto.');
+          return;
+        }
+        toast.success(`Produto "${prodNome.trim()}" criado!`);
+      }
+
+      setShowProdModal(false);
+      await loadRealProdutos();
+      onChanged();
+    } finally {
+      setSavingProd(false);
+    }
+  };
+
+  const handleDeleteProduto = async (prod: PortalProduto) => {
+    setDeletingId(prod.id);
+    try {
+      const res = await portalExcluirProdutoParceiro(parceiroId, prod.id);
+      if (!res.ok) {
+        toast.error(res.error || 'Erro ao excluir produto.');
+        return;
+      }
+      toast.success(`Produto "${prod.nome}" removido.`);
+      await loadRealProdutos();
+      onChanged();
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const handleSaveCombo = (e: React.FormEvent) => {
@@ -222,7 +348,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {(
             [
-              { id: 'produtos', label: `Produtos (${workspace.produtos.length})`, icon: Package },
+              { id: 'produtos', label: `Produtos (${produtos.length})`, icon: Package },
               { id: 'combos', label: `Combos (${workspace.combos.length})`, icon: Sparkles },
               { id: 'categorias', label: `Categorias (${workspace.categorias.length})`, icon: Layers },
               ...(isPizzaria
@@ -254,11 +380,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
           {subTab === 'produtos' && (
             <button
               type="button"
-              onClick={() => {
-                setProdCatId(workspace.categorias[0]?.id || '');
-                setShowInlineCat(false);
-                setShowProdModal(true);
-              }}
+              onClick={openCreateProduto}
               className="h-9 px-3.5 rounded-xl bg-[#0052FF] hover:bg-[#0041CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -286,101 +408,202 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
         </div>
       </div>
 
-      {/* PRODUTOS */}
+      {/* PRODUTOS (100% isolado via portal_listar_produtos_parceiro) */}
       {subTab === 'produtos' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {workspace.produtos.map((p: PartnerCatalogItem) => (
-            <div
-              key={p.id}
-              className="border border-[#E6E9EF] rounded-2xl p-4 space-y-2 bg-[#FAFBFD]"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="px-2 py-0.5 rounded bg-blue-50 text-[#0052FF] text-[10px] font-bold">
-                    {p.categoria_nome}
-                  </span>
-                  <h3 className="text-sm font-extrabold text-[#0F172A] mt-1">
-                    {p.nome}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteCatalogItem(parceiroId, p.id);
-                    onChanged();
-                    toast.success('Produto removido.');
-                  }}
-                  className="p-1.5 rounded-lg text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                  aria-label={`Remover ${p.nome}`}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              {p.descricao && <p className="text-xs text-[#64748B]">{p.descricao}</p>}
-              <div className="flex items-center justify-between pt-2 border-t border-[#E6E9EF]">
-                <span className="text-xs text-[#64748B]">{p.variacao || 'Unidade'}</span>
-                <span className="tabular-nums text-base font-extrabold text-[#15803D]">
-                  {formatBRL(p.preco)}
-                </span>
+        <div className="space-y-4">
+          {produtosError && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-extrabold">Erro real retornado pelo Supabase:</p>
+                <p>{produtosError}</p>
               </div>
             </div>
-          ))}
+          )}
+
+          {loadingProdutos ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2">
+              <Loader2 className="w-6 h-6 text-[#0052FF] animate-spin" />
+              <span className="text-xs font-semibold text-[#64748B]">
+                Carregando produtos exclusivos deste parceiro...
+              </span>
+            </div>
+          ) : produtos.length === 0 ? (
+            <div className="py-14 px-6 text-center border border-dashed border-[#CBD5E1] rounded-3xl bg-[#FAFBFD] space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-white border border-[#E2E8F0] flex items-center justify-center mx-auto text-[#94A3B8]">
+                <Package className="w-6 h-6" />
+              </div>
+              <h3 className="text-sm font-extrabold text-[#0F172A]">
+                Nenhum produto cadastrado ainda
+              </h3>
+              <p className="text-xs text-[#64748B] max-w-sm mx-auto">
+                Este catálogo é isolado exclusivamente para este parceiro. Clique em{' '}
+                <strong>+ Novo produto</strong> para adicionar o primeiro item.
+              </p>
+              <button
+                type="button"
+                onClick={openCreateProduto}
+                className="h-9 px-4 rounded-xl bg-[#0052FF] hover:bg-[#0041CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Cadastrar primeiro produto</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {produtos.map((p) => (
+                <div
+                  key={p.id}
+                  className="border border-[#E6E9EF] rounded-2xl overflow-hidden bg-white flex flex-col"
+                >
+                  <div className="h-36 w-full bg-[#F1F5F9] flex items-center justify-center overflow-hidden relative">
+                    {p.imagem_url ? (
+                      <img
+                        src={p.imagem_url}
+                        alt={p.nome}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center justify-center text-[#94A3B8]">
+                        <ImageIcon className="w-7 h-7" />
+                        <span className="text-[10px] font-semibold mt-1">Sem foto</span>
+                      </div>
+                    )}
+                    <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-white/95 text-[#0052FF] text-[10px] font-extrabold shadow-xs">
+                      {p.categoria}
+                    </span>
+                  </div>
+
+                  <div className="p-4 flex-1 flex flex-col gap-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-extrabold text-[#0F172A] truncate">
+                          {p.nome}
+                        </h3>
+                        {p.sku && (
+                          <p className="text-[10.5px] font-mono text-[#64748B]">
+                            SKU: {p.sku}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditProduto(p)}
+                          className="h-7 px-2 rounded-lg border border-[#DCE2EC] bg-[#F8FAFC] hover:bg-blue-50 hover:border-blue-300 text-[#0F172A] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          title="Editar produto"
+                        >
+                          <Edit3 className="w-3 h-3 text-[#0052FF]" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === p.id}
+                          onClick={() => void handleDeleteProduto(p)}
+                          className="h-7 w-7 rounded-lg text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                          aria-label={`Excluir ${p.nome}`}
+                        >
+                          {deletingId === p.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {p.descricao && (
+                      <p className="text-xs text-[#64748B] line-clamp-2 flex-1">
+                        {p.descricao}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between pt-2 border-t border-[#F1F5F9] mt-auto">
+                      <span className="text-[11px] text-[#64748B] tabular-nums">
+                        {p.unidade} · Est:{' '}
+                        <strong className="text-[#0F172A]">
+                          {p.estoque_disponivel ?? '—'}
+                        </strong>
+                      </span>
+                      <span className="tabular-nums text-base font-extrabold text-[#15803D]">
+                        {formatBRL(p.preco)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {/* COMBOS PROMOCIONAIS */}
       {subTab === 'combos' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {workspace.combos.map((combo: PartnerCombo) => (
-            <div
-              key={combo.id}
-              className="border border-emerald-200 bg-emerald-50/30 rounded-2xl p-4 space-y-2.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-extrabold">
-                    <Tag className="w-2.5 h-2.5" />
-                    <span>COMBO PROMOCIONAL</span>
-                  </span>
-                  <h3 className="text-sm font-extrabold text-[#0F172A] mt-1">
-                    {combo.nome}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteCombo(parceiroId, combo.id);
-                    onChanged();
-                    toast.success('Combo removido.');
-                  }}
-                  className="p-1.5 rounded-lg text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                  aria-label={`Remover ${combo.nome}`}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              {combo.descricao && (
-                <p className="text-xs text-[#475569]">{combo.descricao}</p>
-              )}
-              <ul className="space-y-1 text-xs text-[#334155]">
-                {combo.itens_incluidos.map((it, idx) => (
-                  <li key={idx} className="font-medium">
-                    • {it.quantidade}x {it.nome}
-                  </li>
-                ))}
-              </ul>
-              <div className="flex items-baseline justify-between pt-2 border-t border-emerald-200/70">
-                <span className="text-xs text-[#64748B] line-through tabular-nums">
-                  {combo.preco_original > combo.preco_promocional
-                    ? formatBRL(combo.preco_original)
-                    : ''}
-                </span>
-                <span className="text-lg font-extrabold text-[#15803D] tabular-nums">
-                  {formatBRL(combo.preco_promocional)}
-                </span>
-              </div>
+        <div className="space-y-4">
+          {workspace.combos.length === 0 ? (
+            <div className="py-12 text-center border border-dashed border-[#CBD5E1] rounded-3xl bg-[#FAFBFD] space-y-2">
+              <Sparkles className="w-7 h-7 text-[#94A3B8] mx-auto" />
+              <p className="text-sm font-extrabold text-[#0F172A]">
+                Nenhum combo promocional cadastrado ainda
+              </p>
+              <p className="text-xs text-[#64748B]">
+                Crie combos promocionais exclusivos para este parceiro.
+              </p>
             </div>
-          ))}
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {workspace.combos.map((combo: PartnerCombo) => (
+                <div
+                  key={combo.id}
+                  className="border border-emerald-200 bg-emerald-50/30 rounded-2xl p-4 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-extrabold">
+                        <Tag className="w-2.5 h-2.5" />
+                        <span>COMBO PROMOCIONAL</span>
+                      </span>
+                      <h3 className="text-sm font-extrabold text-[#0F172A] mt-1">
+                        {combo.nome}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteCombo(parceiroId, combo.id);
+                        onChanged();
+                        toast.success('Combo removido.');
+                      }}
+                      className="p-1.5 rounded-lg text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      aria-label={`Remover ${combo.nome}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {combo.descricao && (
+                    <p className="text-xs text-[#475569]">{combo.descricao}</p>
+                  )}
+                  <ul className="space-y-1 text-xs text-[#334155]">
+                    {combo.itens_incluidos.map((it, idx) => (
+                      <li key={idx} className="font-medium">
+                        • {it.quantidade}x {it.nome}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex items-baseline justify-between pt-2 border-t border-emerald-200/70">
+                    <span className="text-xs text-[#64748B] line-through tabular-nums">
+                      {combo.preco_original > combo.preco_promocional
+                        ? formatBRL(combo.preco_original)
+                        : ''}
+                    </span>
+                    <span className="text-lg font-extrabold text-[#15803D] tabular-nums">
+                      {formatBRL(combo.preco_promocional)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -396,7 +619,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                 type="text"
                 value={inlineCatNome}
                 onChange={(e) => setInlineCatNome(e.target.value)}
-                placeholder="Ex: Pizzas Doces"
+                placeholder="Ex: Botijões, Galões, Pizzas Doces"
                 className="sm:col-span-2 h-9 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs"
               />
               <select
@@ -451,10 +674,9 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
         </div>
       )}
 
-      {/* PIZZA ADMIN: TAMANHOS, SABORES E BORDAS */}
+      {/* PIZZA ADMIN */}
       {subTab === 'pizza' && isPizzaria && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Tamanhos */}
           <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
               Tamanhos (pizza_tamanhos)
@@ -521,7 +743,6 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
             </form>
           </div>
 
-          {/* Sabores */}
           <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
               Sabores ({workspace.pizza_sabores.length})
@@ -577,7 +798,6 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
             </form>
           </div>
 
-          {/* Bordas */}
           <div className="bg-white border border-[#E6E9EF] rounded-2xl p-4 space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-900">
               Bordas (pizza_bordas)
@@ -626,31 +846,114 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
         </div>
       )}
 
-      {/* Modal Novo Produto (com Categoria Inline) */}
+      {/* Modal Criar / Editar Produto (CRUD REAL + Auto-enquadramento 800x800) */}
       {showProdModal && (
         <div
-          className="fixed inset-0 z-[65] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowProdModal(false);
+            if (e.target === e.currentTarget && !savingProd) setShowProdModal(false);
           }}
         >
           <form
-            onSubmit={handleSaveProduct}
-            className="w-full max-w-lg bg-white rounded-3xl border border-[#E6E9EF] shadow-2xl overflow-hidden"
+            onSubmit={(e) => void handleSaveProduct(e)}
+            className="w-full sm:max-w-xl bg-white rounded-t-3xl sm:rounded-3xl border border-[#E6E9EF] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
           >
             <div className="px-5 py-4 border-b border-[#E6E9EF] flex items-center justify-between bg-[#F8FAFC]">
-              <h3 className="text-sm font-extrabold text-[#0F172A]">
-                Novo produto no catálogo
-              </h3>
+              <div>
+                <h3 className="text-sm font-extrabold text-[#0F172A]">
+                  {editingProduto ? `Editar produto: ${editingProduto.nome}` : 'Novo produto no catálogo'}
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Isolado exclusivamente em <code>parceiro_id: {parceiroId}</code>
+                </p>
+              </div>
               <button
                 type="button"
+                disabled={savingProd}
                 onClick={() => setShowProdModal(false)}
                 className="w-8 h-8 rounded-full border border-[#DCE2EC] bg-white inline-flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3">
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {prodError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{prodError}</span>
+                </div>
+              )}
+
+              <AutoCropImageUploader
+                parceiroId={parceiroId}
+                kind="produto"
+                produtoId={editingProduto?.id || null}
+                value={prodImagemUrl}
+                onChangeUrl={setProdImagemUrl}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-xs font-bold text-[#334155]">Nome *</label>
+                  <input
+                    type="text"
+                    required
+                    value={prodNome}
+                    onChange={(e) => setProdNome(e.target.value)}
+                    placeholder="Ex: Botijão P13"
+                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-[#334155]">SKU</label>
+                  <input
+                    type="text"
+                    value={prodSku}
+                    onChange={(e) => setProdSku(e.target.value)}
+                    placeholder="Ex: GAS-P13"
+                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm font-mono focus:outline-none focus:border-[#0052FF]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-[#334155]">Preço (R$) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={prodPreco}
+                    onChange={(e) => setProdPreco(e.target.value)}
+                    placeholder="0,00"
+                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-[#334155]">Unidade *</label>
+                  <input
+                    type="text"
+                    required
+                    value={prodUnidade}
+                    onChange={(e) => setProdUnidade(e.target.value)}
+                    placeholder="un, kg, L, kit"
+                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-[#334155]">Estoque</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={prodEstoque}
+                    onChange={(e) => setProdEstoque(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-[#334155]">Categoria</label>
@@ -663,15 +966,19 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                   </button>
                 </div>
                 <select
-                  value={prodCatId}
-                  onChange={(e) => setProdCatId(e.target.value)}
+                  value={prodCategoria}
+                  onChange={(e) => setProdCategoria(e.target.value)}
                   className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] bg-white text-sm"
                 >
                   {workspace.categorias.map((c) => (
-                    <option key={c.id} value={c.id}>
+                    <option key={c.id} value={c.nome}>
                       {c.nome} ({getPrintDestinationLabel(c.destino_impressao)})
                     </option>
                   ))}
+                  {prodCategoria &&
+                    !workspace.categorias.some((c) => c.nome === prodCategoria) && (
+                      <option value={prodCategoria}>{prodCategoria}</option>
+                    )}
                 </select>
               </div>
 
@@ -681,7 +988,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                     type="text"
                     value={inlineCatNome}
                     onChange={(e) => setInlineCatNome(e.target.value)}
-                    placeholder="Nome da nova categoria (ex: Porções)"
+                    placeholder="Nome da nova categoria"
                     className="w-full h-9 px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs"
                   />
                   <div className="grid grid-cols-2 gap-2">
@@ -718,61 +1025,41 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                 </div>
               )}
 
-              <input
-                type="text"
-                required
-                value={prodNome}
-                onChange={(e) => setProdNome(e.target.value)}
-                placeholder="Nome do produto"
-                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm"
-              />
-              <div className="grid grid-cols-2 gap-2.5">
-                <input
-                  type="number"
-                  step="0.50"
-                  min="0"
-                  required
-                  value={prodPreco}
-                  onChange={(e) => setProdPreco(e.target.value)}
-                  placeholder="Preço R$"
-                  className="h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums"
-                />
-                <input
-                  type="text"
-                  value={prodVariacao}
-                  onChange={(e) => setProdVariacao(e.target.value)}
-                  placeholder="Variação (ex: 2L / Grande)"
-                  className="h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm"
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-[#334155]">Descrição</label>
+                <textarea
+                  rows={2}
+                  value={prodDesc}
+                  onChange={(e) => setProdDesc(e.target.value)}
+                  placeholder="Descrição curta do produto"
+                  className="w-full p-3 rounded-xl border border-[#CBD5E1] text-sm resize-none"
                 />
               </div>
-              <textarea
-                rows={2}
-                value={prodDesc}
-                onChange={(e) => setProdDesc(e.target.value)}
-                placeholder="Descrição curta"
-                className="w-full p-3 rounded-xl border border-[#CBD5E1] text-sm resize-none"
-              />
             </div>
+
             <div className="px-5 py-3.5 border-t border-[#E6E9EF] bg-[#F8FAFC] flex justify-end gap-2">
               <button
                 type="button"
+                disabled={savingProd}
                 onClick={() => setShowProdModal(false)}
-                className="h-9 px-4 rounded-xl border border-[#DCE2EC] bg-white text-xs font-bold cursor-pointer"
+                className="h-10 px-4 rounded-xl border border-[#DCE2EC] bg-white text-xs font-bold cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="h-9 px-4 rounded-xl bg-[#0052FF] text-white text-xs font-extrabold cursor-pointer"
+                disabled={savingProd}
+                className="h-10 px-5 rounded-xl bg-[#0052FF] hover:bg-[#0041CC] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                Salvar produto
+                {savingProd && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{editingProduto ? 'Salvar alterações' : 'Salvar produto'}</span>
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal Novo Combo Promocional (com Categoria Inline) */}
+      {/* Modal Novo Combo Promocional */}
       {showComboModal && (
         <div
           className="fixed inset-0 z-[65] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
@@ -934,7 +1221,7 @@ export const PartnerCatalogTab: React.FC<PartnerCatalogTabProps> = ({
                           )
                         )
                       }
-                      placeholder="Ex: Pizza Grande"
+                      placeholder="Ex: Botijão P13"
                       className="flex-1 h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs"
                     />
                   </div>

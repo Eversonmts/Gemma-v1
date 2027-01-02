@@ -847,6 +847,20 @@ export function getTrackedOrderStatusMeta(status: string): {
         badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
         stepIndex: 0,
       };
+    case 'em_producao':
+    case 'na_cozinha':
+    case 'preparando':
+      return {
+        label: 'Na cozinha',
+        badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+        stepIndex: 1,
+      };
+    case 'pronto':
+      return {
+        label: 'Pronto',
+        badgeClass: 'bg-teal-100 text-teal-900 border-teal-300',
+        stepIndex: 2,
+      };
     case 'pendente':
       return {
         label: 'Pendente',
@@ -855,9 +869,9 @@ export function getTrackedOrderStatusMeta(status: string): {
       };
     case 'em_rota':
       return {
-        label: 'Em rota',
+        label: 'Saiu para entrega',
         badgeClass: 'bg-violet-100 text-violet-800 border-violet-300',
-        stepIndex: 2,
+        stepIndex: 3,
       };
     case 'proxima':
       return {

@@ -5,9 +5,9 @@ import {
   Copy,
   CreditCard,
   Image as ImageIcon,
+  KeyRound,
   Printer,
   Save,
-  Upload,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
@@ -21,9 +21,19 @@ import {
   type PixKeyType,
   type PrintDestination,
 } from '../../lib/partnerConfigApi';
+import {
+  deriveDefaultPartnerLogin,
+  getPartnerSimpleCredentials,
+  isValidSimplePassword,
+  normalizePartnerLogin,
+  portalAtualizarMidiaParceiro,
+  savePartnerSimpleCredentials,
+} from '../../lib/portalApi';
+import { AutoCropImageUploader } from './AutoCropImageUploader';
 
 interface PartnerSettingsTabProps {
   parceiroId: string;
+  parceiroSlug: string;
   config: PartnerStoreConfig;
   categorias: PartnerCategory[];
   onSaved: (next: PartnerStoreConfig) => void;
@@ -31,6 +41,7 @@ interface PartnerSettingsTabProps {
 
 export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
   parceiroId,
+  parceiroSlug,
   config,
   categorias,
   onSaved,
@@ -38,31 +49,56 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
   const [form, setForm] = useState<PartnerStoreConfig>(config);
   const [copiedPix, setCopiedPix] = useState(false);
 
+  const [loginLoja, setLoginLoja] = useState<string>(() => {
+    const creds = getPartnerSimpleCredentials(parceiroId);
+    return creds?.login || deriveDefaultPartnerLogin(config.nome_exibicao);
+  });
+  const [senhaSimples, setSenhaSimples] = useState<string>(() => {
+    const creds = getPartnerSimpleCredentials(parceiroId);
+    return creds?.senha || '';
+  });
+
   useEffect(() => {
     setForm(config);
-  }, [config]);
+    const creds = getPartnerSimpleCredentials(parceiroId);
+    if (creds) {
+      setLoginLoja(creds.login);
+      setSenhaSimples(creds.senha);
+    }
+  }, [config, parceiroId]);
 
   const openStatus = getStoreOpenStatus(form);
 
-  const handleImageUpload = (
-    field: 'logo_url' | 'capa_url',
-    file: File | undefined
-  ) => {
-    if (!file) return;
-    if (file.size > 1_500_000) {
-      toast.error('Use uma imagem de até 1,5 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setForm((prev) => ({ ...prev, [field]: reader.result as string }));
-        toast.success(
-          field === 'logo_url' ? 'Logo carregada!' : 'Capa carregada!'
-        );
-      }
+  const persistMediaToRpc = async (patch: {
+    logo_url?: string;
+    capa_url?: string;
+    favicon_url?: string;
+  }) => {
+    const nextLogo = patch.logo_url !== undefined ? patch.logo_url : form.logo_url;
+    const nextCapa = patch.capa_url !== undefined ? patch.capa_url : form.capa_url;
+    const nextFav = patch.favicon_url !== undefined ? patch.favicon_url : form.favicon_url;
+
+    const nextForm: PartnerStoreConfig = {
+      ...form,
+      logo_url: nextLogo,
+      capa_url: nextCapa,
+      favicon_url: nextFav,
     };
-    reader.readAsDataURL(file);
+    setForm(nextForm);
+    savePartnerConfig(parceiroId, nextForm);
+    onSaved(nextForm);
+
+    const res = await portalAtualizarMidiaParceiro({
+      parceiro_id: parceiroId,
+      logo_url: nextLogo || null,
+      capa_url: nextCapa || null,
+      favicon_url: nextFav || null,
+    });
+    if (!res.ok) {
+      toast.error(`Erro Supabase ao salvar mídia: ${res.error}`);
+    } else {
+      toast.success('Mídia atualizada na loja e no banco!');
+    }
   };
 
   const handleCopyPix = async () => {
@@ -99,19 +135,48 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
     }));
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (senhaSimples.trim() && !isValidSimplePassword(senhaSimples)) {
+      toast.error('A senha simples deve ter de 4 a 6 dígitos/caracteres.');
+      return;
+    }
+
     const saved = savePartnerConfig(parceiroId, {
       ...form,
       tempo_preparo_entrega_min: Math.max(5, Number(form.tempo_preparo_entrega_min) || 30),
       tempo_preparo_retirada_min: Math.max(5, Number(form.tempo_preparo_retirada_min) || 15),
     });
+
+    if (loginLoja.trim() && senhaSimples.trim()) {
+      savePartnerSimpleCredentials({
+        parceiro_id: parceiroId,
+        slug: parceiroSlug,
+        nome: saved.nome_exibicao,
+        login: loginLoja,
+        senha: senhaSimples,
+      });
+    }
+
+    if (saved.logo_url || saved.capa_url) {
+      const mediaRes = await portalAtualizarMidiaParceiro({
+        parceiro_id: parceiroId,
+        logo_url: saved.logo_url || null,
+        capa_url: saved.capa_url || null,
+        favicon_url: saved.favicon_url || null,
+      });
+      if (!mediaRes.ok) {
+        toast.error(`Erro Supabase ao sincronizar mídia: ${mediaRes.error}`);
+      }
+    }
+
     onSaved(saved);
     toast.success('Configurações da loja salvas!');
   };
 
   return (
-    <form onSubmit={handleSave} className="space-y-6 pb-8">
+    <form onSubmit={(e) => void handleSave(e)} className="space-y-6 pb-8">
       {/* Status do expediente em tempo real */}
       <div
         className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
@@ -140,15 +205,17 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
         </button>
       </div>
 
-      {/* 1. Identidade */}
-      <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
+      {/* 1. Identidade & Imagens com Auto-Enquadramento + Storage */}
+      <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-5">
         <div className="flex items-center gap-2">
           <ImageIcon className="w-4 h-4 text-[#0052FF]" />
-          <h3 className="text-sm font-extrabold text-[#0F172A]">Identidade da Loja</h3>
+          <h3 className="text-sm font-extrabold text-[#0F172A]">
+            Identidade Visual & Imagens (Auto-enquadradas)
+          </h3>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1">
+          <div className="space-y-1 sm:col-span-2">
             <label className="text-xs font-bold text-[#334155]">Nome de exibição</label>
             <input
               type="text"
@@ -170,80 +237,76 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
               className="w-full p-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:border-[#0052FF] resize-none"
             />
           </div>
+        </div>
 
-          {/* Logo URL / Upload */}
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-[#334155]">Logo (URL ou upload)</label>
-            <div className="flex items-center gap-2">
-              <div className="w-12 h-12 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden flex items-center justify-center shrink-0">
-                {form.logo_url ? (
-                  <img
-                    src={form.logo_url}
-                    alt="Logo"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-xs font-extrabold text-[#64748B]">
-                    {form.nome_exibicao.slice(0, 2).toUpperCase()}
-                  </span>
-                )}
-              </div>
-              <input
-                type="text"
-                value={form.logo_url}
-                onChange={(e) => setForm((p) => ({ ...p, logo_url: e.target.value }))}
-                placeholder="https://... ou envie imagem"
-                className="flex-1 h-10 px-3 rounded-xl border border-[#CBD5E1] text-xs focus:outline-none focus:border-[#0052FF]"
-              />
-              <label className="h-10 px-3 rounded-xl border border-[#DCE2EC] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1 cursor-pointer shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleImageUpload('logo_url', e.target.files?.[0])}
-                />
-              </label>
-            </div>
+        <AutoCropImageUploader
+          parceiroId={parceiroId}
+          kind="capa"
+          value={form.capa_url}
+          onChangeUrl={(url) => setForm((p) => ({ ...p, capa_url: url }))}
+          onUploadedPublicUrl={(url) => persistMediaToRpc({ capa_url: url })}
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2 border-t border-[#F1F5F9]">
+          <AutoCropImageUploader
+            parceiroId={parceiroId}
+            kind="logo"
+            value={form.logo_url}
+            onChangeUrl={(url) => setForm((p) => ({ ...p, logo_url: url }))}
+            onUploadedPublicUrl={(url) => persistMediaToRpc({ logo_url: url })}
+          />
+
+          <AutoCropImageUploader
+            parceiroId={parceiroId}
+            kind="favicon"
+            value={form.favicon_url}
+            onChangeUrl={(url) => setForm((p) => ({ ...p, favicon_url: url }))}
+            onUploadedPublicUrl={(url) => persistMediaToRpc({ favicon_url: url })}
+          />
+        </div>
+      </section>
+
+      {/* 2. Acesso Simples do Lojista */}
+      <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <KeyRound className="w-4 h-4 text-[#0052FF]" />
+          <h3 className="text-sm font-extrabold text-[#0F172A]">
+            Login Simplificado da Loja
+          </h3>
+        </div>
+        <p className="text-xs text-[#64748B]">
+          Permite entrar no painel deste parceiro usando apenas o primeiro nome da loja e uma senha curta (4 a 6 dígitos), sem precisar de e-mail.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-[#334155]">
+              Login da loja (minúsculo, sem acentos)
+            </label>
+            <input
+              type="text"
+              value={loginLoja}
+              onChange={(e) => setLoginLoja(normalizePartnerLogin(e.target.value))}
+              placeholder={deriveDefaultPartnerLogin(form.nome_exibicao) || 'loja'}
+              className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm font-mono focus:outline-none focus:border-[#0052FF]"
+            />
           </div>
-
-          {/* Capa URL / Upload */}
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-[#334155]">Capa (URL ou upload)</label>
-            <div className="flex items-center gap-2">
-              <div className="w-20 h-12 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden flex items-center justify-center shrink-0">
-                {form.capa_url ? (
-                  <img
-                    src={form.capa_url}
-                    alt="Capa"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-[10px] font-bold text-[#94A3B8]">Sem capa</span>
-                )}
-              </div>
-              <input
-                type="text"
-                value={form.capa_url}
-                onChange={(e) => setForm((p) => ({ ...p, capa_url: e.target.value }))}
-                placeholder="https://... ou envie imagem"
-                className="flex-1 h-10 px-3 rounded-xl border border-[#CBD5E1] text-xs focus:outline-none focus:border-[#0052FF]"
-              />
-              <label className="h-10 px-3 rounded-xl border border-[#DCE2EC] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1 cursor-pointer shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleImageUpload('capa_url', e.target.files?.[0])}
-                />
-              </label>
-            </div>
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-[#334155]">
+              Senha simples (4 a 6 dígitos)
+            </label>
+            <input
+              type="text"
+              maxLength={6}
+              value={senhaSimples}
+              onChange={(e) => setSenhaSimples(e.target.value.slice(0, 6))}
+              placeholder="Ex: 1234 ou 123456"
+              className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0052FF]"
+            />
           </div>
         </div>
       </section>
 
-      {/* 2. Pagamentos */}
+      {/* 3. Pagamentos */}
       <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2">
           <CreditCard className="w-4 h-4 text-[#0052FF]" />
@@ -333,7 +396,7 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
         </div>
       </section>
 
-      {/* 3. Tempos de preparo */}
+      {/* 4. Tempos de preparo */}
       <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Clock className="w-4 h-4 text-[#0052FF]" />
@@ -379,9 +442,9 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
         </div>
       </section>
 
-      {/* 4. Expediente semanal */}
+      {/* 5. Expediente semanal */}
       <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h3 className="text-sm font-extrabold text-[#0F172A]">
             Expediente Semanal (Seg a Dom)
           </h3>
@@ -436,7 +499,7 @@ export const PartnerSettingsTab: React.FC<PartnerSettingsTabProps> = ({
         </div>
       </section>
 
-      {/* 5. Impressão */}
+      {/* 6. Impressão */}
       <section className="bg-white border border-[#E6E9EF] rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Printer className="w-4 h-4 text-[#0052FF]" />

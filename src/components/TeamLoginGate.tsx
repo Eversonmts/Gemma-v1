@@ -29,11 +29,14 @@ import {
   SupabaseErrorAlert,
   SupabaseErrorState,
 } from './SupabaseErrorAlert';
+import { Store } from 'lucide-react';
 import {
-  authenticateDemoAccount,
-  startDemoCustomerSession,
   startDemoPartnerSession,
 } from '../lib/portalDemoData';
+import {
+  authenticatePartnerBySimpleLogin,
+  normalizePartnerLogin,
+} from '../lib/portalApi';
 
 function isSafeLogoUrl(raw?: string | null): boolean {
   if (!raw) return false;
@@ -80,6 +83,11 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
   const [logoError, setLogoError] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [supabaseError, setSupabaseError] = useState<SupabaseErrorState | null>(null);
+  const [showPartnerSimple, setShowPartnerSimple] = useState(false);
+  const [partnerLogin, setPartnerLogin] = useState('');
+  const [partnerSenha, setPartnerSenha] = useState('');
+  const [partnerLoading, setPartnerLoading] = useState(false);
+  const [partnerError, setPartnerError] = useState<string | null>(null);
 
   const tenantLogoUrl =
     isTenantSubdomain && isSafeLogoUrl(tenantEmpresa?.logo_url)
@@ -105,18 +113,6 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !password) {
       setErrorMsg('Informe seu e-mail e sua senha.');
-      return;
-    }
-
-    const demoMatch = authenticateDemoAccount(normalizedEmail, password);
-    if (demoMatch) {
-      if (demoMatch.kind === 'partner') {
-        startDemoPartnerSession(demoMatch.store);
-        window.location.href = '/';
-        return;
-      }
-      startDemoCustomerSession(demoMatch.customer);
-      window.location.href = `/portal?cidade=${encodeURIComponent(demoMatch.customer.cidade)}`;
       return;
     }
 
@@ -453,6 +449,81 @@ export const TeamLoginGate: React.FC<TeamLoginGateProps> = ({
         </div>
 
         <div className="pt-2 border-t border-border/70 flex flex-col items-center gap-2 text-[11px] text-muted">
+          <button
+            type="button"
+            onClick={() => {
+              setShowPartnerSimple((v) => !v);
+              setPartnerError(null);
+            }}
+            className="text-xs font-bold text-primary hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Store className="w-3.5 h-3.5" />
+            <span>Acesso rápido de parceiro (Login + senha 4–6 dígitos)</span>
+          </button>
+
+          {showPartnerSimple && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setPartnerError(null);
+                setPartnerLoading(true);
+                try {
+                  const res = await authenticatePartnerBySimpleLogin(partnerLogin, partnerSenha);
+                  if (!res.ok || !res.data) {
+                    setPartnerError(res.error || 'Login ou senha inválidos.');
+                    return;
+                  }
+                  startDemoPartnerSession({
+                    id: res.data.parceiro_id,
+                    slug: res.data.slug,
+                    nome: res.data.nome,
+                    login: res.data.login,
+                    modoEspelhadoAdmin: false,
+                  });
+                  window.location.href = '/';
+                } finally {
+                  setPartnerLoading(false);
+                }
+              }}
+              className="w-full p-3.5 rounded-2xl bg-surface-2 border border-border space-y-2.5 text-left"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={partnerLogin}
+                  onChange={(e) => setPartnerLogin(normalizePartnerLogin(e.target.value))}
+                  placeholder="Login (ex: pinhais)"
+                  className="w-full h-10 px-3 rounded-xl bg-surface border border-border text-xs font-mono text-ink outline-none focus:border-primary"
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={partnerSenha}
+                  onChange={(e) => setPartnerSenha(e.target.value.replace(/\s/g, '').slice(0, 6))}
+                  placeholder="Senha (4–6 dígitos)"
+                  className="w-full h-10 px-3 rounded-xl bg-surface border border-border text-xs font-mono text-ink outline-none focus:border-primary"
+                />
+              </div>
+              {partnerError && (
+                <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                  {partnerError}
+                </p>
+              )}
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                loading={partnerLoading}
+                className="w-full"
+              >
+                {partnerLoading ? 'Entrando...' : 'Entrar no painel do parceiro'}
+              </Button>
+            </form>
+          )}
+
           {isTenantSubdomain && (
             <a
               href="/"

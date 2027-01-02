@@ -21,9 +21,9 @@ import {
 import toast from 'react-hot-toast';
 import { formatBRL } from '../../lib/format';
 import {
-  buildDemoProdutosForParceiro,
   FAVORITOS_MAX_POR_PARCEIRO,
   getTipoPreviewMeta,
+  isValidUuid,
   portalListarProdutosParceiro,
   portalSeedFavoritos,
   portalToggleFavorito,
@@ -56,7 +56,7 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
 }) => {
   const [produtos, setProdutos] = useState<PortalProduto[]>([]);
   const [loading, setLoading] = useState(false);
-  const [dataSource, setDataSource] = useState<'rpc' | 'demo'>('rpc');
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [limitWarning, setLimitWarning] = useState<string | null>(null);
@@ -70,6 +70,8 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
     if (!parceiro) return;
     let active = true;
     setLimitWarning(null);
+    setLoadError(null);
+    setProdutos([]);
     setLoading(true);
     setSelectedBorda('Tradicional');
     setMeioAMeioAtivo(false);
@@ -77,28 +79,28 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
 
     const loadPreview = async () => {
       try {
-        let loadedProducts: PortalProduto[] = [];
-        let source: 'rpc' | 'demo' = 'rpc';
-
-        const isUuid =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-            parceiro.id
-          );
-
-        if (isUuid || !parceiro.id.startsWith('demo-')) {
-          const res = await portalListarProdutosParceiro(parceiro.id);
-          if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-            loadedProducts = res.data;
-            source = 'rpc';
+        // Isolamento estrito: somente consulta por UUID real do parceiro, ZERO fallback cruzado.
+        if (!isValidUuid(parceiro.id)) {
+          if (active) {
+            setLoadError(`parceiro_id inválido para consulta (${parceiro.id}).`);
           }
+          return;
         }
 
-        if (loadedProducts.length === 0) {
-          loadedProducts = buildDemoProdutosForParceiro(parceiro);
-          source = 'demo';
+        const res = await portalListarProdutosParceiro(parceiro.id);
+        if (!active) return;
+
+        if (!res.ok) {
+          const msg = res.error || 'Erro ao carregar catálogo deste parceiro no Supabase.';
+          setLoadError(msg);
+          toast.error(msg);
+          setProdutos([]);
+          return;
         }
 
-        // Favoritos: inicializa com o que veio do banco ou cache local
+        const loadedProducts = Array.isArray(res.data) ? res.data : [];
+
+        // Favoritos reais do banco ou cache local do mesmo parceiro_id
         const favFromProducts = loadedProducts
           .filter((p) => p.favorito)
           .map((p) => p.id);
@@ -109,20 +111,11 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
               ? readLocalFavorites(clienteId, parceiro.id)
               : [];
 
-        // Se cliente está logado e ainda não tem favoritos neste parceiro,
-        // dispara portal_seed_favoritos pelas últimas compras
-        if (clienteId && initialFavs.length === 0) {
+        if (clienteId && initialFavs.length === 0 && loadedProducts.length > 0) {
           const seedRes = await portalSeedFavoritos(clienteId, parceiro.id);
           if (seedRes.ok && Array.isArray(seedRes.data) && seedRes.data.length > 0) {
             initialFavs = seedRes.data;
             saveLocalFavorites(clienteId, parceiro.id, initialFavs);
-          } else if (source === 'demo' && loadedProducts.length > 0) {
-            // Seed leve em demo apenas para demonstrar o contador X/5
-            const firstId = loadedProducts[0]?.id;
-            if (firstId) {
-              initialFavs = [firstId];
-              saveLocalFavorites(clienteId, parceiro.id, initialFavs);
-            }
           }
         }
 
@@ -132,7 +125,6 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
           FAVORITOS_MAX_POR_PARCEIRO
         );
         setProdutos(loadedProducts);
-        setDataSource(source);
         setFavoriteIds(clampedFavs);
         onFavoritesChange?.(parceiro.id, clampedFavs);
       } finally {
@@ -164,18 +156,6 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
     setLimitWarning(null);
     const currentlyFav = favoriteIds.includes(produto.id);
 
-    // Otimismo controlado para evitar chamadas redundantes além do limite quando local
-    if (
-      !currentlyFav &&
-      dataSource === 'demo' &&
-      favoriteIds.length >= FAVORITOS_MAX_POR_PARCEIRO
-    ) {
-      const msg = `Limite atingido: máximo de ${FAVORITOS_MAX_POR_PARCEIRO} favoritos por parceiro. Remova um item para adicionar "${produto.nome}".`;
-      setLimitWarning(msg);
-      toast.error(msg);
-      return;
-    }
-
     setTogglingId(produto.id);
     try {
       const rpcRes = await portalToggleFavorito(
@@ -193,24 +173,7 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
           toast.error(msg);
           return;
         }
-
-        // Fallback local apenas para lojas demo/preview sem registro correspondente no banco
-        if (dataSource === 'demo' || parceiro.origem === 'demo') {
-          const next = currentlyFav
-            ? favoriteIds.filter((id) => id !== produto.id)
-            : [...favoriteIds, produto.id].slice(0, FAVORITOS_MAX_POR_PARCEIRO);
-          setFavoriteIds(next);
-          saveLocalFavorites(clienteId, parceiro.id, next);
-          onFavoritesChange?.(parceiro.id, next);
-          toast.success(
-            currentlyFav
-              ? `${produto.nome} removido dos favoritos.`
-              : `${produto.nome} salvo nos favoritos (${next.length}/${FAVORITOS_MAX_POR_PARCEIRO}).`
-          );
-          return;
-        }
-
-        toast.error(rpcRes.error || 'Não foi possível atualizar favorito.');
+        toast.error(rpcRes.error || 'Não foi possível atualizar favorito no Supabase.');
         return;
       }
 
@@ -240,6 +203,11 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
   });
   const openStatus = getStoreOpenStatus(ws.config);
 
+  // Mídia EXCLUSIVA deste parceiro (zero fallback para outro tenant)
+  const partnerCoverUrl = ws.config.capa_url || parceiro.capa_url || '';
+  const partnerLogoUrl = ws.config.logo_url || parceiro.logo_url || '';
+  const partnerName = ws.config.nome_exibicao || parceiro.nome;
+
   const coverStyle: React.CSSProperties = {
     backgroundImage: `radial-gradient(circle at 20% 25%, rgba(255,255,255,0.22) 0%, transparent 45%), linear-gradient(130deg, ${parceiro.cor_primaria} 0%, ${parceiro.cor_secundaria} 100%)`,
   };
@@ -251,7 +219,7 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
       className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={`Prévia de ${parceiro.nome}`}
+      aria-label={`Prévia de ${partnerName}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -259,34 +227,45 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
       <div className="w-full sm:max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl border border-[#E6E9EF] shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Capa / Header */}
         <div className="relative px-5 pt-5 pb-4 text-white shrink-0" style={coverStyle}>
-          {parceiro.capa_url && (
+          {partnerCoverUrl && (
             <img
-              src={parceiro.capa_url}
-              alt={parceiro.nome}
-              className="absolute inset-0 w-full h-full object-cover opacity-35"
+              src={partnerCoverUrl}
+              alt={partnerName}
+              className="absolute inset-0 w-full h-full object-cover opacity-40"
             />
           )}
           <div className="relative z-10 flex items-start justify-between gap-3">
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="px-2 py-0.5 rounded-md bg-white/20 backdrop-blur-xs text-[10px] font-extrabold uppercase tracking-wider">
-                  {tipoMeta?.label || parceiro.categoria}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-white/90 text-[#0F172A] text-[10px] font-bold">
-                  {parceiro.cidade_base}
-                </span>
-                {dataSource === 'demo' && (
-                  <span className="px-2 py-0.5 rounded-md bg-amber-300 text-amber-950 text-[10px] font-extrabold">
-                    Prévia DEMO
-                  </span>
+            <div className="flex items-start gap-3 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl border-2 border-white/80 shadow-md overflow-hidden flex items-center justify-center text-white font-extrabold text-sm shrink-0"
+                style={{ backgroundColor: parceiro.cor_primaria }}
+              >
+                {partnerLogoUrl ? (
+                  <img
+                    src={partnerLogoUrl}
+                    alt={partnerName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  partnerName.slice(0, 2).toUpperCase()
                 )}
               </div>
-              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight leading-snug">
-                {parceiro.nome}
-              </h2>
-              <p className="text-xs text-white/90 line-clamp-2 max-w-lg">
-                {parceiro.descricao_curta}
-              </p>
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded-md bg-white/20 backdrop-blur-xs text-[10px] font-extrabold uppercase tracking-wider">
+                    {tipoMeta?.label || parceiro.categoria}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-white/90 text-[#0F172A] text-[10px] font-bold">
+                    {parceiro.cidade_base}
+                  </span>
+                </div>
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight leading-snug">
+                  {partnerName}
+                </h2>
+                <p className="text-xs text-white/90 line-clamp-2 max-w-lg">
+                  {ws.config.descricao_completa || parceiro.descricao_curta}
+                </p>
+              </div>
             </div>
             <button
               type="button"
@@ -333,6 +312,14 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
 
         {/* Conteúdo rolável */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-[#F8FAFC]">
+          {/* Erro real do Supabase */}
+          {loadError && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{loadError}</span>
+            </div>
+          )}
+
           {/* Aviso de limite de favoritos */}
           {limitWarning && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-start gap-2">
@@ -513,14 +500,17 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
               <div className="py-12 flex flex-col items-center justify-center gap-2">
                 <div className="w-6 h-6 border-2 border-[#0052FF] border-t-transparent rounded-full animate-spin" />
                 <span className="text-xs font-semibold text-[#64748B]">
-                  Carregando catálogo do parceiro...
+                  Carregando catálogo isolado do parceiro...
                 </span>
               </div>
             ) : produtos.length === 0 ? (
-              <div className="bg-white border border-[#E6E9EF] rounded-2xl p-8 text-center space-y-2">
+              <div className="bg-white border border-dashed border-[#CBD5E1] rounded-2xl p-8 text-center space-y-2">
                 <Store className="w-8 h-8 text-[#94A3B8] mx-auto" />
-                <p className="text-xs font-bold text-[#475569]">
-                  Este parceiro ainda não possui itens cadastrados no portal.
+                <p className="text-sm font-bold text-[#334155]">
+                  Nenhum produto cadastrado ainda
+                </p>
+                <p className="text-xs text-[#64748B]">
+                  Este parceiro ainda não possui itens cadastrados no banco isolado (<code>parceiro_portal</code>).
                 </p>
               </div>
             ) : (
@@ -536,6 +526,18 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
+                        <div className="w-16 h-16 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden shrink-0 flex items-center justify-center">
+                          {prod.imagem_url ? (
+                            <img
+                              src={prod.imagem_url}
+                              alt={prod.nome}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <Package className="w-6 h-6 text-[#94A3B8]" />
+                          )}
+                        </div>
+
                         <div className="min-w-0 space-y-1 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h4 className="text-sm font-extrabold text-[#0F172A]">
@@ -556,7 +558,6 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
                             </p>
                           )}
 
-                          {/* Metadados específicos do segmento */}
                           <div className="flex flex-wrap gap-1.5 pt-1">
                             {parceiro.tipo_preview === 'pizzaria' && (
                               <>
@@ -588,42 +589,20 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
                                 <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold">
                                   {prod.status_cilindro || 'Cilindro lacrado'}
                                 </span>
-                                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10.5px] font-semibold">
-                                  {prod.previsao_rota || parceiro.prazo_estimado}
-                                </span>
                               </>
                             )}
 
-                            {parceiro.tipo_preview === 'aviario' && (
-                              <>
-                                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200 text-[10.5px] font-bold">
-                                  Peso médio: {prod.peso_medio || '2,2 kg'}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200 text-[10.5px] font-bold">
-                                  {prod.limpeza_preparo || 'Limpo e pronto'}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10.5px] font-bold tabular-nums">
-                                  Lote: {prod.lote || 'LT-ATIVO'}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
-                                    prod.disponivel
-                                      ? 'bg-emerald-100 text-emerald-900'
-                                      : 'bg-rose-100 text-rose-800'
-                                  }`}
-                                >
-                                  {prod.disponivel
-                                    ? prod.estoque_disponivel !== null
-                                      ? `${prod.estoque_disponivel} em estoque`
-                                      : 'Disponível'
-                                    : 'Sem estoque'}
-                                </span>
-                              </>
-                            )}
-
-                            {parceiro.tipo_preview === 'padrao' && prod.variacao && (
-                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10.5px] font-semibold">
-                                {prod.variacao}
+                            {prod.estoque_disponivel !== null && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
+                                  prod.disponivel
+                                    ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-800 border border-rose-200'
+                                }`}
+                              >
+                                {prod.disponivel
+                                  ? `${prod.estoque_disponivel} ${prod.unidade}`
+                                  : 'Sem estoque'}
                               </span>
                             )}
                           </div>
@@ -687,7 +666,7 @@ export const ParceiroPreviewModal: React.FC<ParceiroPreviewModalProps> = ({
       <PizzaBuilderModal
         open={isPizzaBuilderOpen}
         parceiroId={parceiro.id}
-        parceiroNome={parceiro.nome}
+        parceiroNome={partnerName}
         allowAdminCreate={false}
         confirmLabel="Confirmar montagem"
         onClose={() => setIsPizzaBuilderOpen(false)}
